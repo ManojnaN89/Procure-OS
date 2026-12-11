@@ -5,3 +5,4 @@
 .mr-count { margin-inline-start: var(--space-1); padding: 0 8px; border-radius: 10px; background: var(--color-surface-sunken); font-size: 12px; font-weight: 500; color: var(--color-text-muted); }
 .mr-section[hidden] { display: none; }
 .mr-section .card-head { padding: var(--space-3) var(--space-4); }
+.mr-status { border-top: 0; }

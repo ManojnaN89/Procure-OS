@@ -198,7 +198,7 @@ export function wirePicks(view, host, r, model) {
       const preview = sent?.ok ? sent.data : null;
       if (preview?.rule_in_force && preview.kind !== "recommended") {
         const first = entries[0];
-        const answer = await askSmallAward({ preview, title, reasons: r.comparison.award_reasons || [],
+        const answer = await askSmallAward({ preview, title: preview.pick && !preview.pick.includes(",") ? `${verb} to ${preview.pick}` : title, reasons: r.comparison.award_reasons || [],
           sub: `${r.id} · ${first.line.name}${entries.length > 1 ? ` and ${plural(entries.length - 1, "more item")}` : ` · ${UI.quantity(first.qty, first.line.uom)}`}` });
         if (!answer || !button.isConnected) return;
         await saveAward(view, host, r, button, note, { ...payload, reason: answer.note, reason_code: answer.code || undefined });

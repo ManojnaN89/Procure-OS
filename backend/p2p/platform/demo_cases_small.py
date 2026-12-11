@@ -46,27 +46,33 @@ def _award_over_the_limit(run: _Run) -> None:
     run.out.cases["Award to another supplier above the Buyer's limit, waiting for the Manager"] = rfq
 
 
-def _late_quote(run: _Run) -> None:
-    """A quote two days late on an item with stock cover is the Buyer's; one on an item with none is the Manager's, who
-    signs it off with a note."""
-    covered = next((i for i in ("RM-06", "RM-07", "RM-08") if (_cover(run, i) or Decimal(0)) >= 3), None)
-    for item, story, expect_manager in (
-        (covered, "Cover for a late quote the Buyer decides.", False),
-        ("SP-01", "No cover for a late quote: production would wait.", True),
-    ):
-        if item is None:
-            continue
-        no = _open_request(run, [(item, 40)], 6, story)
-        rfq, invited, gst = run.open_rfq(no, item)
+def _late_case(run: _Run, items: list[str], story: str, *, manager_signs: bool) -> None:
+    """A quote two days late on the first of these items that has a quotation request: the Buyer awards it with a reason
+    (the limits say who decides), and the Manager signs off a case that is theirs."""
+    for item in items:
+        try:
+            no = _open_request(run, [(item, 40)], 6, story)
+            rfq, invited, gst = run.open_rfq(no, item)
+        except demo.DemoError:
+            continue  # this item is bought some other way today: try the next
         late, other = invited[:2]
         run.quote(rfq, late, {1: "50.00"}, gst, delivery_days=8)  # six working days to the need-by: two or so late
         run.quote(rfq, other, {1: "56.00"}, gst, delivery_days=40)
         pick = {"choices": {"1": late}, "reason_code": "commercial_terms", "reason": "The saving pays for the delay."}
         done = _award(run, rfq, pick)
-        if expect_manager and done.get("proposal_id"):
+        if manager_signs and done.get("proposal_id"):
             run.call(MANAGER, "POST", f"/api/admin/proposals/{done['proposal_id']}/approve",
                      {"note": "Production has another lot to run first."})  # fmt: skip
         run.out.cases[story] = rfq
+        return
+
+
+def _late_quote(run: _Run) -> None:
+    """A late quote the Buyer takes with stock cover, and one with no cover that the Manager decides and signs off."""
+    covered = [i for i in ("RM-06", "RM-07", "RM-08", "SP-01") if (_cover(run, i) or Decimal(0)) >= 3]
+    bare = [i for i in ("SP-02", "SP-03", "PK-01", "RM-09", "RM-10") if (_cover(run, i) or Decimal(0)) < 2]
+    _late_case(run, covered, "Cover for a late quote the Buyer decides.", manager_signs=False)
+    _late_case(run, bare, "No cover for a late quote: production would wait.", manager_signs=True)
 
 
 def _price_rises(run: _Run) -> None:

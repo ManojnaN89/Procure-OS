@@ -84,10 +84,10 @@ const MonthlyReviewView = {
     const row = (key, cells) => ({ key, cells });
     return {
       exceptions: table("Exceptions allowed with a reason",
-        [col("rec", "Record", 184), col("what", "What", 224), col("who", "Who", 136), col("reason", "Reason"), col("rule", "Rule", 232)],
+        [col("rec", "Record", 184), col("what", "What", 248), col("who", "Who", 152), col("reason", "Reason"), col("rule", "Rule", 232)],
         d.exceptions.map((r, i) => row(`${r.record}-${i}`, { rec: this.link(r.record), what: text(r.what), who: text(r.who), reason: text(r.reason), rule: text(r.rule) }))),
       small_decisions: table("Small decisions taken below the limits",
-        [col("rec", "Record", 184), col("kind", "Decision", this.scope === "manager" ? 268 : 120), col("who", "Who", 120), col("amt", "Amount", 120, { numeric: true }),
+        [col("rec", "Record", 184), col("kind", "Decision", 152), col("who", "Who", 152), col("amt", "Amount", 120, { numeric: true }),
           col("extra", "Extra cost", 112, { numeric: true }), col("reason", "Reason")],
         d.small_decisions.map((r, i) => row(`${r.record}-${i}`, { rec: this.link(r.record), kind: text(r.decision), who: this.who(r), amt: this.money(r.amount),
           extra: this.money(r.extra), reason: text(r.reason) }))),
@@ -137,7 +137,7 @@ const MonthlyReviewView = {
       ${manager ? "" : UI.backLink("#/decisions", "Approvals")}
       <header class="page-header page-header-row"><div class="mr-title"><h1>${escapeHtml(title)} · ${escapeHtml(this.monthName(this.month))}</h1>${pill}</div>
         <form data-review-month>${UI.periodSelect(this.months(), this.month).replace('name="period"', 'name="month"')}</form></header>
-      <section class="card"><div class="fin-status-line">${this.statusLine(d)}</div></section>
+      <section class="card"><div class="fin-status-line mr-status">${this.statusLine(d)}</div></section>
       ${chips ? `<div data-review-chips>${chips}</div>` : ""}${body}</div>`;
     const picker = this.container.querySelector("[data-review-month]");
     UI.bindFilters(picker, { onChange: ({ month }) => this.load(month) });
@@ -157,7 +157,7 @@ const MonthlyReviewView = {
       ...d.small_decisions.map((r, i) => ({ key: `s${i}`, cells: { rec: this.link(r.record), what: text(r.decision), who: text(r.who), reason: text(r.reason), rule: text(r.rule) } })),
     ];
     return UI.dataTable({ label: "The Manager's own exceptions", empty: "Nothing this month", rows,
-      columns: [{ key: "rec", label: "Record", width: 184 }, { key: "what", label: "What", width: 268 }, { key: "who", label: "Who", width: 120 },
+      columns: [{ key: "rec", label: "Record", width: 184 }, { key: "what", label: "What", width: 268 }, { key: "who", label: "Who", width: 152 },
         { key: "reason", label: "Reason" }, { key: "rule", label: "Rule", width: 232 }] });
   },
 

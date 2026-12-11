@@ -29,9 +29,15 @@ function figures(preview) {
 
 function limit(preview) {
   const ok = preview.within;
-  const head = ok ? `Within your limit: ${preview.limit}` : preview.decider === "buyer" ? "" : `Above your limit, sends to ${WHO[preview.decider].toLowerCase()} for approval`;
-  const sub = preview.always?.length ? preview.always.join("; ") : preview.words;
-  return `<p class="sp-value ${ok ? "is-ok" : "is-over"}">${esc(head.charAt(0).toUpperCase() + head.slice(1))}</p>
+  const [bounds, ...rest] = String(preview.limit).split("; ");
+  const who = preview.decider === "operations" ? "Operations" : "the Manager";
+  const head = ok ? `Within your limit: ${bounds}` : preview.decider === "buyer" ? "" : `Above your limit, sends to ${who} for approval`;
+  const award = `${money(preview.award_value)}`;
+  const sub = ok
+    ? [rest[0] && `${rest[0].charAt(0).toUpperCase()}${rest[0].slice(1)}`, preview.kind === "late_quote" ? preview.words : `this award ${pct(preview.pct)}, ${award}`].filter(Boolean).join(" · ")
+    : preview.always?.length ? preview.always.join("; ")
+      : `Your limit is ${bounds}${preview.kind === "late_quote" ? "" : ` · this award ${pct(preview.pct)}, ${award}`}`;
+  return `<p class="sp-value ${ok ? "is-ok" : "is-over"}">${esc(head)}</p>
     <p class="sp-note">${esc(sub.charAt(0).toUpperCase() + sub.slice(1))}</p>${preview.share == null ? "" : bar(preview.share, !ok)}`;
 }
 
