@@ -737,10 +737,11 @@ const CloseView = {
     // with someone else, else the check's page; the check's name links to its page whenever there is one
     const actions = (task) => {
       const open = task.state === "open";
-      if (open && task.mayAct && mayAccept) return UI.nextStep("Accept", { data: { checkAccept: task.key }, title: "Accept what is still open, with a written reason", aria: `Accept ${task.label} with a reason` });
+      // a check with someone else offers Remind (owner 11 Dec), even when this person could also do its work
       if (task.canRemind) return UI.nextStep("Remind", task.remindedToday
         ? { data: { checkRemind: task.key, reminded: "" }, title: `${task.with?.name || "They"} was reminded today` }
         : { data: { checkRemind: task.key }, title: `Send ${task.with?.name || "them"} a task` });
+      if (open && task.mayAct && mayAccept) return UI.nextStep("Accept", { data: { checkAccept: task.key }, title: "Accept what is still open, with a written reason", aria: `Accept ${task.label} with a reason` });
       if (task.href) return UI.nextStep(open || task.state === "warning" ? "Review" : "View", { href: task.href });
       return task.check ? "" : this.closeWarningLink(task.href, "Review");
     };

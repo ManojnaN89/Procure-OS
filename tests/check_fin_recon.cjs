@@ -243,6 +243,10 @@ test("period close: order closure, the checklist from the server's checks and th
   assert.match(rowOf(tasks, "bank"), /<a class="suite-cell-text" href="#\/reconciliation\/bank"[^>]*>Bank statement matched</, "the check's name opens its page");
   assert.deepEqual(buttons(tasks, "statements"), ["Remind"], "someone else's open check: Remind, nothing to work on");
   assert.match(rowOf(tasks, "statements"), /data-check-remind="statements"/);
+  // with someone else, Remind stays the button even when this person could also do the check's work
+  const mine = Close.closeTaskTable(Close.orderedTasks(found.map((task) => task.key === "statements"
+    ? { ...task, mayAct: true, href: "#/reconciliation/supplier-statements" } : task), preview));
+  assert.deepEqual(buttons(mine, "statements"), ["Remind"], "a check with another person offers Remind, not Accept");
   assert.deepEqual(buttons(tasks, "prices"), [], "a check nobody can act on has no button");
   assert.deepEqual(buttons(tasks, "tds"), ["View"], "an accepted check can only be looked at");
   assert.deepEqual(buttons(tasks, "receipts"), [], "a done check of another person has nothing to do");
