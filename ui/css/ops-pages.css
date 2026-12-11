@@ -21,6 +21,7 @@
 .ops-flush .suite-table :is(th, td):last-child { padding-inline-end: var(--space-4); }
 
 /* The chips over the parts of a stock check */
-.ops-parts-chips { padding: var(--space-3) var(--space-4); }
+.ops-parts-chips { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3) var(--space-4); }
+.ops-parts-stamp { font-size: var(--type-label, 12px); color: var(--color-text-muted); white-space: nowrap; }
 .ops-parts-chips .suite-filters { margin: 0; }
 .ops-flush .suite-table .is-red { color: var(--color-danger-text); font-weight: var(--weight-medium); }

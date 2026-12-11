@@ -260,22 +260,26 @@ const StoreCheckView = {
       { key: "short", label: "Short", count: check.lines.filter((line) => Number(line.uncovered) > 0).length },
       { key: "aside", label: "Set aside", count: check.lines.filter((line) => Number(line.from_stock) > 0).length },
     ] });
-    const lines = '<div class="ops-parts-chips" data-check-chips>' + chips + '</div>' + UI.dataTable({
+    // the snapshot the figures were read from, at the right of the chips
+    const stamp = check.created_at ? `<span class="ops-parts-stamp">As checked on ${this.esc(UI.dateTime(check.created_at))}</span>` : "";
+    const lines = `<div class="ops-parts-chips" data-check-chips>${chips}${stamp}</div>` + UI.dataTable({
       label: "Stock check lines", open: true, empty: "No stock check lines",
       columns: [
         { key: "item", label: "Item" }, { key: "need", label: "Needed", width: 88, numeric: true },
         { key: "free", label: "Free", width: 88, numeric: true },
         { key: "setAside", label: "Set aside", width: 88, numeric: true },
         { key: "short", label: "Short", width: 88, numeric: true },
+        { key: "proposal", label: "Proposal", sort: false, width: 208 }, { key: "request", label: "Purchase request", sort: false, width: 152 },
       ],
       rows: check.lines.map((line) => ({
         key: line.mr_line_id,
         values: { item: line.item_name, need: line.need_qty, free: line.free, setAside: line.from_stock, short: line.uncovered },
         cells: {
-          item: UI.recordButton(Master.name(line.item_name, line.item_code, "Item"), line.item_code),
+          item: UI.recordButton(`${Master.name(line.item_name, line.item_code, "Item")} · ${line.item_code}`),
           need: this.esc(UI.quantity(line.need_qty, line.uom)), free: this.esc(UI.quantity(line.free, line.uom)),
           setAside: this.esc(UI.quantity(line.from_stock, line.uom)),
           short: Number(line.uncovered) > 0 ? `<span class="is-red">${this.esc(UI.quantity(line.uncovered, line.uom))}</span>` : this.esc(UI.quantity(line.uncovered, line.uom)),
+          proposal: UI.tableText(this.proposalText(line)), request: this.requestLinks(line),
         },
       })),
     });
@@ -342,6 +346,21 @@ const StoreCheckView = {
       body.querySelector("#scCorrection").innerHTML = "";
       review.scrollIntoView({ block: "nearest" });
     } });
+  },
+
+  /** What the check proposes for a line, in words from its own figures: "Buy 50 pcs", "Set aside 20 pcs, buy 30 pcs", "Set aside". */
+  proposalText(line) {
+    const aside = Number(line.from_stock) > 0;
+    const buy = Number(line.uncovered) > 0;
+    if (aside && buy) return `Set aside ${UI.quantity(line.from_stock, line.uom)}, buy ${UI.quantity(line.uncovered, line.uom)}`;
+    return buy ? `Buy ${UI.quantity(line.uncovered, line.uom)}` : aside ? "Set aside" : "—";
+  },
+
+  /** The purchase requests that cover a line (full numbers, as links for who may open them), or "—". */
+  requestLinks(line) {
+    const numbers = line.requests || [];
+    if (!numbers.length) return "—";
+    return numbers.map((no) => UI.documentNumber(no, { href: Auth.can("request.view") ? `#/requisitions/${encodeURIComponent(no)}` : "", showType: false })).join(" ");
   },
 
   /** The title of a check's page: the product and its quantity (or the order) it is for. */

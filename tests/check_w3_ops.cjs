@@ -162,6 +162,11 @@ test("stock check: Free replaces the on-hand column, the parts have All first, t
   assert.match(card, /id="scConfirm"/);
   assert.match(card, /Confirmation[^]*To confirm[^]*With you/);
   assert.match(card, /1 part to buy/);
+  assert.equal(view.proposalText(check.lines[0]), "Buy 50 pcs");
+  assert.equal(view.proposalText(check.lines[1]), "Set aside");
+  assert.equal(view.proposalText({ uom: "NOS", from_stock: "20", uncovered: "30" }), "Set aside 20 pcs, buy 30 pcs");
+  assert.equal(view.requestLinks(check.lines[0]), "—");
+  assert.match(view.requestLinks({ requests: ["PR-2627-00092"] }), /PR-2627-00092/);
   const requested = view.trail({ ...check, status: "confirmed" }, { confirmed: true, setAside: true, short: true, bought: true, requests: ["PR-2627-00092"] });
   assert.match(requested, /PR-2627-00092/, "the full purchase request number");
 });
