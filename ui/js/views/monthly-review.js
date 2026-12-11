@@ -127,7 +127,7 @@ const MonthlyReviewView = {
     const title = manager ? "The Manager's own exceptions" : "Monthly review";
     const pill = d.reviewed ? UI.pill("Reviewed", "approved") : UI.pill("To review", "waiting");
     const tables = this.tables(d);
-    const body = (manager ? [["exceptions", "Exceptions", "The Manager allowed"]] : sections).map(([key, , heading]) => {
+    const body = (manager ? [["exceptions", "Exceptions", "Exceptions the Manager allowed"]] : sections).map(([key, , heading]) => {
       const rows = manager ? [...d.exceptions, ...d.small_decisions] : null;
       const shown = manager ? d.counts.exceptions + d.counts.small_decisions : d.counts[key];
       return `<section class="card mr-section" data-section="${key}"><div class="card-head"><h2 class="card-title">${escapeHtml(heading)} <span class="mr-count">${shown}</span></h2></div>

@@ -100,6 +100,9 @@ const Nav = {
       ["exceptions", "Exceptions", "exceptions", { inSidebar: false }],
       ["automated-report", "Autopilot activity", "automated-report", { roles: ["purchase_manager"], needs: "po.approve" }],
     ] },
+    { key: "monthly-review", label: "Monthly review", icon: "calendar-check", tabs: [
+      ["monthly-review", "Monthly review", "monthly-review", { needs: "sod.review sod.review_manager" }],
+    ] },
     { key: "exceptions", label: "Exceptions", icon: "alert-circle", roles: ["manager", "admin"], tabs: [["exceptions", "Exceptions"]] },
     { key: "procurement-overview", label: "Procurement Overview", icon: "radar-2", roles: ["plant_head", "director"], tabs: [
       ["procurement-overview", "Procurement Overview"],
@@ -202,6 +205,12 @@ const Nav = {
 
   setupAdmin() {
     return WorkViews.keys().includes("admin") && Auth.can("admin.settings", "admin.users", "admin.rules");
+  },
+
+  /** The heading a menu sits under; the monthly review is the approver's under Purchasing, the Admin's under Administration. */
+  groupOf(key) {
+    if (key === "monthly-review") return Auth.can("sod.review") ? "Purchasing" : "Administration";
+    return NAV_GROUPS[key] || "";
   },
 
   configurationOnly() {
@@ -333,6 +342,7 @@ const Nav = {
     return [
       { ...find("dashboard"), inSidebar: true, tabs: this.tabs(find("dashboard")) },
       { ...approvals, inSidebar: true, tabs: this.tabs(approvals).filter((tab) => tab.key === "decisions").map((tab) => ({ ...tab, label: "Approvals" })) },
+      page("monthly-review", "Monthly review", "calendar-check"),
       page("budgets", "Budgets", "wallet"),
       page("reports", "Reports", "chart-bar"),
     ];
@@ -365,7 +375,7 @@ const Nav = {
     const destinations = new Set();
     const financeView = WorkViews.active() === "finance";
     return this.menus.flatMap((menu) => {
-      if (this.configurationOnly() && !["dashboard", "exceptions", "configuration", "company-setup", "integrations", "master-data", "audit-jobs"].includes(menu.key)) return [];
+      if (this.configurationOnly() && !["dashboard", "exceptions", "monthly-review", "configuration", "company-setup", "integrations", "master-data", "audit-jobs"].includes(menu.key)) return [];
       if (menu.key === "company-setup" && !this.setupAdmin()) return [];
       if (menu.key === "service-confirmations" && !this.openServices) return [];
       if (menu.key === "reports" && !holdsRole(menu.roles)) return [];
@@ -505,11 +515,11 @@ const Nav = {
     // pages under one heading are listed flat; a heading with more than 8 pages keeps a disclosure per area
     const size = new Map();
     for (const menu of shown) {
-      const group = finance || this.isManager() ? "" : NAV_GROUPS[menu.key] || "";
+      const group = finance || this.isManager() ? "" : this.groupOf(menu.key);
       size.set(group, (size.get(group) || 0) + menu.tabs.filter((tab) => tab.inSidebar !== false).length);
     }
     host.replaceChildren(...shown.flatMap((menu) => {
-      const group = finance || this.isManager() ? "" : NAV_GROUPS[menu.key] || "";
+      const group = finance || this.isManager() ? "" : this.groupOf(menu.key);
       const entries = this.areaItem(menu, !group || size.get(group) <= 8);
       if (!group || group === heading) return entries;
       heading = group;
