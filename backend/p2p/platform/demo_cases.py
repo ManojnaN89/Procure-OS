@@ -901,11 +901,13 @@ def _manager_queue(run: _Run) -> None:
 def _budgets(run: _Run) -> None:
     for amount, reason in (
         ("3740.00", "The trial needs less tooling. Move the unused allowance into the production materials budget."),
-        ("1000.00", "Extra balancing work on the trial pump needs a small increase in the tooling allowance."),
+        ("1000.00", "Spare belts and seals for the standby rig need a small increase in the maintenance allowance."),
     ):
         body: dict[str, Any] = {
-            "cost_centre_code": "CC-TRY",
-            "gl_code": "1410",
+            "cost_centre_code": "CC-TRY"
+            if amount != "1000.00"
+            else "CC-MNT",  # inside the automatic limit: made by itself
+            "gl_code": "1410" if amount != "1000.00" else "1430",
             "period": run.today.strftime("%Y-%m"),
             "amount": amount,
             "reason": reason,
