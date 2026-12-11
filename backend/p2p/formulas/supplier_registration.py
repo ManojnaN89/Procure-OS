@@ -39,13 +39,17 @@ def _words(name: str) -> list[str]:
 
 def holder_matches(holder: str, *names: str) -> bool:
     """The account holder is the supplier: the same words once Pvt, Ltd, LLP and the like are left out, or one name
-    is the beginning of the other ("Bhima Fasteners" and "Bhima Fasteners India")."""
+    is the beginning of the other ("Bhima Fasteners" and "Bhima Fasteners India") when the shorter has two words or
+    more (a single word, "Bhima", says too little)."""
     mine = _words(holder)
     if not mine:
         return False
     for name in names:
         other = _words(name)
-        if other and (mine == other or mine[: len(other)] == other or other[: len(mine)] == mine):
+        if not other:
+            continue
+        short, long = sorted((mine, other), key=len)
+        if mine == other or (len(short) >= 2 and long[: len(short)] == short):
             return True
     return False
 

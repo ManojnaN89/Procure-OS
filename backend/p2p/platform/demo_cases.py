@@ -1074,7 +1074,8 @@ def _import_and_mail(run: _Run) -> None:
 
 def _onboarding(run: _Run) -> None:
     """Three suppliers the Buyer invited, for Finance's Suppliers page: one not yet filled in, one waiting for Finance's
-    checks, and one with a red flag (the bank account is in another name) and two of Finance's four checks done."""
+    checks, and one with a red flag (the bank account is in another name) and two of Finance's four checks done. Each
+    has its own phone and bank account, so the only flag is the one meant."""
     from p2p.formulas.gstin import gstin_check_char  # noqa: PLC0415
     from p2p.masters import onboarding_links  # noqa: PLC0415
 
@@ -1119,7 +1120,8 @@ def _onboarding(run: _Run) -> None:
     code = fill(
         flagged, "accounts@sahyadrihardware.example", "AABCS0000K", legal_name="Sahyadri Hardware Private Limited",
         trade_name="Sahyadri Hardware", contact_name="Prakash Deshmukh", account_holder="Deshmukh Engineering Works",
-        udyam_no="UDYAM-MH-26-0000412", msme_category="small",
+        udyam_no="UDYAM-MH-26-0000412", msme_category="small", phone="+91 00000 52200",
+        account_no="602000005220088", account_no_confirm="602000005220088",
     )  # fmt: skip
     for check in ("gst_portal", "pan_status"):
         done = run.client.post(

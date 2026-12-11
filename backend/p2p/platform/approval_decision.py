@@ -391,10 +391,11 @@ def _usage(label: str, budget: Decimal, spent: Decimal, committed: Decimal) -> d
 
 def supplier(db: Session, ctx: routing.TenantContext, ref: str) -> dict[str, Any]:
     from p2p.masters import supplier_status  # noqa: PLC0415
+    from p2p.masters import suppliers as supplier_masters  # noqa: PLC0415
 
     rows = _rows(
         db,
-        "select s.code, coalesce(nullif(s.trade_name, ''), s.legal_name) as name, s.pan, s.gstin, s.status, "
+        "select s.code, coalesce(nullif(s.trade_name, ''), s.legal_name) as name, s.pan, s.gstin, s.status, "  # noqa: S608
         "(select string_agg(distinct c.name, ', ') from supplier_category sc join item_category c on c.code = sc.category_code "
         " where sc.supplier_code = s.code) as category, "
         "(select count(*) from supplier_document d where d.supplier_code = s.code) as documents, "
@@ -402,7 +403,8 @@ def supplier(db: Session, ctx: routing.TenantContext, ref: str) -> dict[str, Any
         "(select count(*) from supplier_bank_account a where a.supplier_code = s.code and a.verified) as bank_verified, "
         "(select string_agg(distinct coalesce(nullif(o.trade_name, ''), o.legal_name), ', ') from supplier_bank_account a "
         " join supplier_bank_account b on b.account_no = a.account_no and b.supplier_code <> a.supplier_code "
-        " join supplier o on o.code = b.supplier_code where a.supplier_code = s.code and nullif(trim(a.account_no), '') is not null) as shared_bank "
+        " join supplier o on o.code = b.supplier_code where a.supplier_code = s.code and nullif(trim(a.account_no), '') is not null"
+        " and " + supplier_masters.not_rejected("o.code") + ") as shared_bank "
         "from supplier s where s.code = :c",
         c=ref,
     )

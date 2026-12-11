@@ -152,7 +152,6 @@ def _write_supplier(db: Session, inv: dict[str, Any], v: dict[str, str], actor: 
 
 def _write_details(db: Session, code: str, inv: dict[str, Any], v: dict[str, str], actor: Actor) -> None:
     gstin = v["gstin"] or None
-    state = rules.state_for(gstin, v["state_code"])
     address = v["address_line1"] + ("\n" + v["address_line2"] if v["address_line2"] else "")
     if db.execute(
         text("select 1 from supplier_address where supplier_code = :c and type = 'registered'"), {"c": code}
@@ -162,7 +161,7 @@ def _write_details(db: Session, code: str, inv: dict[str, Any], v: dict[str, str
                 "update supplier_address set gstin = :g, address = :a, city = :ci, state_code = :st, pincode = :p "
                 "where supplier_code = :c and type = 'registered'"
             ),
-            {"c": code, "g": gstin, "a": address, "ci": v["city"], "st": state, "p": v["pincode"]},
+            {"c": code, "g": gstin, "a": address, "ci": v["city"], "st": v["state_code"], "p": v["pincode"]},
         )
     else:
         db.execute(
@@ -170,7 +169,7 @@ def _write_details(db: Session, code: str, inv: dict[str, Any], v: dict[str, str
                 "insert into supplier_address (supplier_code, type, gstin, address, city, state_code, pincode) "
                 "values (:c, 'registered', :g, :a, :ci, :st, :p)"
             ),
-            {"c": code, "g": gstin, "a": address, "ci": v["city"], "st": state, "p": v["pincode"]},
+            {"c": code, "g": gstin, "a": address, "ci": v["city"], "st": v["state_code"], "p": v["pincode"]},
         )
     contact = {
         "c": code,
@@ -204,23 +203,34 @@ def _write_bank(db: Session, code: str, inv: dict[str, Any], v: dict[str, str], 
         text("select account_no, ifsc from supplier_bank_account where supplier_code = :c order by id limit 1"),
         {"c": code},
     ).first()
-    if v["account_no"] and (current is None or (current[0], current[1]) != (v["account_no"], v["ifsc"])):
-        if current is None:
-            db.execute(
-                text(
-                    "insert into supplier_bank_account (supplier_code, bank_code, account_no, ifsc, verified, submitted_by) "
-                    "values (:c, :b, :a, :i, false, :u)"
-                ),
-                {"c": code, "b": v["ifsc"][:4], "a": v["account_no"], "i": v["ifsc"], "u": by},
-            )
-        else:
-            suppliers._install(db, code, v["account_no"], v["ifsc"], actor, "the supplier sent new details", by)  # noqa: SLF001
-            suppliers._proof_again(db, code)  # noqa: SLF001
+    holder = db.execute(
+        text("select holder_name from supplier_bank_account where supplier_code = :c order by id limit 1"), {"c": code}
+    ).scalar()
+    changed = bool(v["account_no"]) and (current is None or (current[0], current[1]) != (v["account_no"], v["ifsc"]))
+    old: list[str] = []
+    if changed and current is None:
+        db.execute(
+            text(
+                "insert into supplier_bank_account (supplier_code, bank_code, account_no, ifsc, verified, submitted_by) "
+                "values (:c, :b, :a, :i, false, :u)"
+            ),
+            {"c": code, "b": v["ifsc"][:4], "a": v["account_no"], "i": v["ifsc"], "u": by},
+        )
+    elif changed:
+        old = suppliers._install(db, code, v["account_no"], v["ifsc"], actor, "the supplier sent new details", by)  # noqa: SLF001
+        suppliers._proof_again(db, code)  # noqa: SLF001
     if v["account_holder"]:
         db.execute(
             text("update supplier_bank_account set holder_name = :h where supplier_code = :c"),
             {"h": v["account_holder"], "c": code},
         )
+    if changed or (v["account_holder"] and v["account_holder"] != holder):
+        # the account is audited masked, like every bank change (suppliers._audit_bank)
+        account, ifsc = (v["account_no"], v["ifsc"]) if changed else (current[0], current[1]) if current else ("", "")
+        suppliers._audit_bank(  # noqa: SLF001
+            db, actor, "supplier.bank_submitted", code, old, account, ifsc, "sent on the registration form",
+            holder=v["account_holder"] or holder,
+        )  # fmt: skip
 
 
 def _write_files(

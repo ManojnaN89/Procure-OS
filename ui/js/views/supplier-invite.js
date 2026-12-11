@@ -10,9 +10,9 @@ const SupplierInvite = {
     const options = categories.map((c) => `<option value="${escapeHtml(c.code)}">${escapeHtml(c.name)}</option>`).join("");
     const panel = UI.openPreview(host, {
       id: "inviteSupplierPanel", title: "Invite supplier", form: "inviteSupplierForm", novalidate: true,
-      groups: [{ label: "Supplier", html: `<div class="field"><label for="invName">Name</label><input id="invName" name="name" autocomplete="off" required></div>
+      groups: [{ label: "Supplier", html: `<div class="sp-fields"><div class="field"><label for="invName">Name</label><input id="invName" name="name" autocomplete="off" required></div>
         <div class="field"><label for="invEmail">Email</label><input id="invEmail" name="email" type="email" autocomplete="off" required></div>
-        <div class="field"><label for="invCategory">Category</label><select id="invCategory" name="category" required>${options}</select></div>` }],
+        <div class="field"><label for="invCategory">Category</label><select id="invCategory" name="category" required>${options}</select></div></div>` }],
       footer: UI.panelButtons({ form: "inviteSupplierForm", primary: "Send invitation" }),
     }, { opener });
     const form = panel.querySelector("form");

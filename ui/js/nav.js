@@ -374,6 +374,8 @@ const Nav = {
       if (menu.key === "reports" && !holdsRole(menu.roles)) return [];
       // The checks moved into Suppliers. These other areas stay off the demo menu.
       if (["supplier-checks", "procurement-overview", "reports"].includes(menu.key)) return [];
+      // Finance has its own Suppliers page (owner, 12 Dec): the buying side's supplier pages stay off its menu
+      if (menu.key === "supplier-management" && financeView && !holdsRole(menu.roles)) return [];
       // Finance has Period close in its menu (owner, 11 Dec); the other pages of Budgets and period close stay off it
       if (menu.key === "budgets-period-close" && !(financeView && navigationRoles.has("finance"))) return [];
       const planning = menu.key === "material-planning";

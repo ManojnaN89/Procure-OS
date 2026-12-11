@@ -93,7 +93,7 @@ const FinanceSuppliers = {
     const stage = data.stage;
     const at = { invited: 1, more: 1, checks: 2, manager: 3, active: 4, rejected: 2 }[stage];
     const lines = [
-      [day(data.invited_at), data.invited_by_role],
+      [day(data.invited_at), this.esc(data.invited_by_role)],
       stage === "more" ? ["Asked for more", "Supplier"] : data.details_at ? [day(data.details_at), "Supplier"] : ["Waiting", "Supplier"],
       stage === "checks" ? [todo ? `${todo} checks to do` : "All checks done", "Finance"] : stage === "manager" || stage === "active" ? ["Checks passed", "Finance"] : [],
       stage === "manager" ? ["Waiting", "Manager"] : stage === "active" ? ["Approved", "Manager"] : [],
@@ -121,7 +121,7 @@ const FinanceSuppliers = {
     const may = data.can;
     const more = may.reject ? [UI.moreItem("Reject supplier", { id: "supReject", icon: "circle-x", danger: true })] : [];
     const action = may.check ? `<div class="fin-status-actions"><button type="button" class="btn" id="supAsk">Ask supplier for more</button>
-      <button type="button" class="btn btn-primary" id="supPass"${may.pass ? "" : ' disabled title="Finish the checks first"'}>Checks passed</button></div>` : "";
+      <button type="button" class="btn btn-primary" id="supPass">Checks passed</button></div>` : "";
     const tabs = [
       { key: "details", label: "Details", html: this.detailsPane(data) },
       { key: "documents", label: "Documents", count: String(data.documents.length || ""), html: this.documentsPane(data) },
@@ -147,7 +147,7 @@ const FinanceSuppliers = {
     if (!data.code || data.stage === "invited") return "";
     const auto = FinKit.table({
       label: "Automatic checks", worklist: true,
-      columns: [{ key: "check", label: "Check", width: 288 }, { key: "result", label: "Result", width: 104 }, { key: "found", label: "What was found" },
+      columns: [{ key: "check", label: "Check", width: 288 }, { key: "result", label: "Result", type: "status", width: 104 }, { key: "found", label: "What was found" },
         { key: "goes", label: "Goes to", width: 200 }],
       rows: data.auto.map((row) => ({ key: row.code, cells: { check: UI.tableText(row.label), result: this.result(row),
         found: `<span class="suite-cell-text${row.result === "flag" ? " is-red" : ""}" title="${this.esc(row.found)}">${this.esc(row.found)}</span>`,
@@ -162,7 +162,7 @@ const FinanceSuppliers = {
         check: UI.tableText(row.label),
         status: row.done ? `<span class="mark-done"><i class="ti ti-check" aria-hidden="true"></i>Done</span>` : UI.statusChip("To do", "waiting", { act: true }),
         evidence: row.done ? `<span class="cell-file"><i class="ti ti-${row.needs_file ? "paperclip" : "phone"}" aria-hidden="true"></i>${this.esc(row.found)}</span>`
-          : row.code === "bank_callback" ? UI.tableText("Call a number from the GST portal, not from the form") : "—",
+          : "—",
         date: row.date ? FinKit.day(row.date) : "—",
         actions: row.done && row.document_id ? UI.nextStep("View", { data: { file: row.document_id, name: row.file || "evidence" } })
           : data.can.check ? UI.nextStep(row.done ? "Redo" : row.code === "bank_callback" ? "Record call" : "Attach", { data: { check: row.code } })
@@ -190,9 +190,10 @@ const FinanceSuppliers = {
       ${this.detailGrid([["Legal name", d.legal_name], ["Trade name", d.trade_name], ["Legal form", forms[d.legal_form] || d.legal_form], ["PAN", d.pan],
         ["GST registration type", gst[d.gst_reg_type] || d.gst_reg_type], ["GSTIN", d.gstin], ["Udyam number", d.udyam_no], ["MSME category", d.msme_category === "none" ? "" : UI.sentenceCase(d.msme_category || "")]])}
       <div class="tab-sub-head"><h3>Address</h3></div>
-      ${this.detailGrid([["Address", [line, ...rest].filter(Boolean).join(", "), { span: 2 }], ["State and pincode", `${d.state_code || ""} ${d.pincode || ""}`.trim()]])}
+      ${this.detailGrid([["Address", [line, ...rest].filter(Boolean).join(", "), { span: 2 }], ["City", d.city],
+        ["State and pincode", [d.state_name || d.state_code, d.pincode].filter(Boolean).join(", ")]])}
       <div class="tab-sub-head"><h3>Contact</h3></div>
-      ${this.detailGrid([["Contact person", d.contact_name], ["Email", d.email, { span: 2 }], ["Phone", d.phone]])}
+      ${this.detailGrid([["Contact person", [d.contact_name, d.contact_designation].filter(Boolean).join(", ")], ["Email", d.email, { span: 2 }], ["Phone", d.phone]])}
       <div class="tab-sub-head"><h3>Bank</h3></div>
       ${this.detailGrid([["Account holder", d.account_holder, { red: d.holder_flag }], ["Account number", d.account], ["IFSC", d.ifsc]])}`;
   },
@@ -283,7 +284,7 @@ const FinanceSuppliers = {
          <div class="field"><label for="soFile">Screenshot (PDF, JPG or PNG, up to 5 MB)</label><input id="soFile" type="file" name="file" accept=".pdf,.png,.jpg,.jpeg" required></div>`;
     this.panel(host, button, {
       id: "supCheckPanel", title: check.label, subtitle: `${this.esc(data.supplier_name)} · ${this.esc(data.code)}`,
-      groups: [{ label: call ? "Call-back" : "Lookup", html: fields }], primary: call ? "Save call" : "Save check",
+      groups: [{ label: call ? "Call-back" : "Lookup", html: `<div class="sp-fields">${fields}</div>` }], primary: call ? "Save call" : "Save check",
       send: (form) => API.postForm(`/api/supplier-invitations/${data.id}/checks/${check.code}`, form),
       done: () => { UI.toast(`${check.label} saved`, "success"); reload(); },
     });
@@ -330,9 +331,9 @@ const FinanceSuppliers = {
     this.panel(host, button, {
       id: "supEditPanel", title: "Edit details", subtitle: `${this.esc(data.supplier_name)} · ${this.esc(data.code)}`,
       groups: [
-        { label: "Company", html: field("Legal name", "legal_name", d.legal_name) + field("Trade name", "trade_name", d.trade_name)
-          + field("PAN", "pan", d.pan) + field("GSTIN", "gstin", d.gstin) + field("Udyam number", "udyam_no", d.udyam_no) },
-        { label: "Contact", html: field("Contact person", "contact_name", d.contact_name) + field("Email", "email", d.email) + field("Phone", "phone", d.phone) },
+        { label: "Company", html: `<div class="sp-fields">${field("Legal name", "legal_name", d.legal_name) + field("Trade name", "trade_name", d.trade_name)
+          + field("PAN", "pan", d.pan) + field("GSTIN", "gstin", d.gstin) + field("Udyam number", "udyam_no", d.udyam_no)}</div>` },
+        { label: "Contact", html: `<div class="sp-fields">${field("Contact person", "contact_name", d.contact_name) + field("Email", "email", d.email) + field("Phone", "phone", d.phone)}</div>` },
       ],
       primary: "Save",
       send: async (form) => API.putJSON(`/api/supplier-invitations/${data.id}/details`, Object.fromEntries([...form.entries()])),

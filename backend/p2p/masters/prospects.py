@@ -67,10 +67,16 @@ def _clean(data: dict[str, Any]) -> dict[str, Any]:
 def refusal(db: Session, data: dict[str, Any]) -> str | None:
     """Why a supplier cannot be registered at all (R7): the same GSTIN, PAN or bank account as any supplier, or a name
     on the sanctions list. None when it may be."""
+    live = " and " + suppliers.not_rejected("supplier.code")
     checks = [
-        ("gstin", "select code from supplier where gstin = :v", "GSTIN"),
-        ("pan", "select code from supplier where pan = :v", "PAN (a PAN is one legal person)"),
-        ("account_no", "select supplier_code from supplier_bank_account where account_no = :v", "bank account"),
+        ("gstin", "select code from supplier where gstin = :v" + live, "GSTIN"),  # noqa: S608 - a fixed predicate
+        ("pan", "select code from supplier where pan = :v" + live, "PAN (a PAN is one legal person)"),  # noqa: S608
+        (
+            "account_no",
+            "select supplier_code from supplier_bank_account where account_no = :v and "  # noqa: S608
+            + suppliers.not_rejected("supplier_bank_account.supplier_code"),
+            "bank account",
+        ),
     ]
     for key, sql, what in checks:
         if data.get(key) and (found := db.execute(text(sql + " limit 1"), {"v": data[key]}).scalar()):
@@ -93,10 +99,11 @@ def flags_for(db: Session, data: dict[str, Any], own: str | None = None) -> list
     """Possible conflicts to review (R8): contacts, address or mail domain shared with another supplier or a member of
     staff. A match with a blocked supplier is always flagged as such."""
     status = {str(r[0]): str(r[1]) for r in db.execute(text("select code, status from supplier"))}
+    rejected = suppliers.rejected_codes(db)
     out: dict[tuple[str, str], Flag] = {}
 
     def add(kind: str, other: str, detail: str) -> None:
-        if other == own:
+        if other == own or other in rejected:
             return
         if status.get(other) == "blocked":
             kind = "blocked_match"

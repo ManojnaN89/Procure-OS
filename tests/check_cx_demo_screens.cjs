@@ -418,6 +418,12 @@ test("Finance's menu is Dashboard, Invoices, Payments, Suppliers, Reconciliation
   const payments = nav.visibleMenus().find((entry) => entry.key === "payments");
   assert.equal(payments.tabs[0].key, "payments");
   assert.ok(payments.tabs.slice(1).every((tab) => tab.inSidebar === false) && payments.tabs.some((tab) => tab.key === "due"));
+  // Finance may check supplier documents, and still sees one Suppliers item: its own page, not the buying side's
+  grants.add("supplier.verify_docs");
+  const labels = nav.visibleMenus().filter((entry) => entry.inSidebar !== false).map((entry) => entry.label);
+  assert.equal(labels.filter((label) => label === "Suppliers").length, 1);
+  assert.ok(!nav.visibleMenus().some((entry) => entry.key === "supplier-management"));
+  assert.ok(!labels.includes("Identity and documents"));
   active = "buyer"; // another view of the same person keeps the older pages
   assert.ok(nav.visibleMenus().find((entry) => entry.key === "payments").tabs.filter((tab) => tab.inSidebar !== false).length > 1);
 });

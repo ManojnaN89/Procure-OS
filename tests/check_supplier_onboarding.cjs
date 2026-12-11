@@ -94,3 +94,23 @@ test("the registration page is its own page: no app shell, no sign-in, not index
   for (const label of ["Company", "Address", "Contact", "Bank", "Documents"]) assert.match(code, new RegExp(`section\\("${label}"|<h2 class="card-title">${label}<`));
   assert.match(code, /type="submit"[^>]*>Submit</, "one button: Submit");
 });
+
+test("review fixes: no instruction in a To do row, no disabled Checks passed, the role in the trail escaped, the address in words", () => {
+  const finance = view.checksCard(CASE).split("By Finance")[1];
+  assert.doesNotMatch(finance, /Call a number|not from the form/, "a To do row shows no explanatory sentence");
+  assert.match(view.checksCard(CASE), /data-column="result"[^>]*class="[^"]*table-status|class="[^"]*table-status[^"]*"[^>]*data-column="result"/, "the result is centred like a status");
+  const steps = view.steps({ ...CASE, invited_by_role: "<b>Buyer</b>" });
+  assert.doesNotMatch(steps[0].lines.join(""), /<b>/);
+  const details = view.detailsPane({ ...CASE, details: { ...CASE.details, city: "Chakan, Pune", state_name: "Maharashtra", state_code: "27", pincode: "410501",
+    contact_name: "Suresh Patil", contact_designation: "Accounts manager" } });
+  assert.match(details, /Maharashtra, 410501/);
+  assert.match(details, /Chakan, Pune/);
+  assert.match(details, /Suresh Patil, Accounts manager/);
+  assert.doesNotMatch(ui("js/views/finance-suppliers.js"), /id="supPass"[^>]*disabled/);
+});
+
+test("Finance's menu hides the buying side's supplier pages, by the Finance view and not by company", () => {
+  const nav = ui("js/nav.js");
+  assert.match(nav, /menu\.key === "supplier-management" && financeView && !holdsRole\(menu\.roles\)/);
+  assert.doesNotMatch(nav, /apex/i);
+});

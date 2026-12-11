@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from p2p.formulas import supplier_master as rules
 from p2p.masters import onboarding_checks as checks
 from p2p.masters import onboarding_links as links
-from p2p.masters import org, prospects, suppliers
+from p2p.masters import org, places, prospects, suppliers
 from p2p.masters.suppliers import SupplierError
 from p2p.platform import audit, notifications, outbox, permissions
 from p2p.platform.sod import user
@@ -108,7 +108,8 @@ def ask_more(
 
 
 def reject(db: Session, invitation_id: int, user_id: int, reason: str) -> dict[str, Any]:
-    """Finance rejects the registration for a reason. The supplier leaves every list; its PAN stays taken. Commits."""
+    """Finance rejects the registration for a reason. The supplier leaves every queue and is no longer a duplicate of
+    anyone (suppliers.not_rejected): the Buyer may invite the same PAN again. Commits."""
     case = _case(db, invitation_id, lock=True)
     code = case["supplier_code"]
     if case["status"] not in ("received", "more_requested") or code is None:
@@ -301,6 +302,14 @@ def detail(db: Session, invitation_id: int, user_id: int) -> dict[str, Any]:
         text("select max(done_at) from supplier_review_check where supplier_code = :s and kind = 'auto'"), {"s": code}
     ).scalar()
     case = {**case, "supplier_name": f["legal_name"]}
+    place = db.execute(
+        text(
+            "select a.city, (select role from supplier_contact c where c.supplier_code = :c and c.is_primary) as role "
+            "from supplier s left join supplier_address a on a.supplier_code = s.code and a.type = 'registered' "
+            "where s.code = :c"
+        ),
+        {"c": code},
+    ).mappings().one()  # fmt: skip
     return {
         **base,
         "supplier_name": f["legal_name"],
@@ -327,9 +336,12 @@ def detail(db: Session, invitation_id: int, user_id: int) -> dict[str, Any]:
             "udyam_no": f["udyam_no"],
             "msme_category": f["msme_category"],
             "address": f["address"],
+            "city": place["city"],
             "state_code": f["state_code"],
+            "state_name": places.states().get(str(f["state_code"] or ""), f["state_code"]),
             "pincode": f["pincode"],
             "contact_name": f["contact_name"],
+            "contact_designation": "" if place["role"] == "sales" else place["role"],
             "email": f["email"],
             "phone": f["phone"],
             "account_holder": f["holder_name"],

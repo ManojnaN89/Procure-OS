@@ -131,16 +131,22 @@ CHECKER_ACTIVATES = "You checked its identity; another person activates it (segr
 
 
 def checked_identity(db: Session, code: str, user_id: int | None) -> bool:
-    """Whether this person recorded the supplier's identity check (stored as their organisation code or `user:<id>`):
-    the checker never activates the same supplier."""
+    """Whether this person recorded the supplier's identity check (stored as their organisation code or `user:<id>`), or
+    any of Finance's checks on its registration: the checker never activates the same supplier."""
     if user_id is None:
-        return False
-    by = db.execute(text("select identity_checked_by from supplier where code = :c"), {"c": code}).scalar()
-    if not by:
         return False
     from p2p.approvals.workflow import org_code_of  # noqa: PLC0415 - the workflow builds on the masters
 
-    return str(by) in {org_code_of(db, user_id), f"user:{user_id}", str(user_id)} - {None}
+    me = list({org_code_of(db, user_id), f"user:{user_id}", str(user_id)} - {None})
+    return bool(
+        db.execute(
+            text(
+                "select 1 from supplier where code = :c and identity_checked_by = any(:me) union all "
+                "select 1 from supplier_review_check where supplier_code = :c and kind = 'finance' and done_by = any(:me)"
+            ),
+            {"c": code, "me": me},
+        ).first()
+    )
 
 
 def new_suppliers(db: Session) -> list[dict[str, Any]]:

@@ -752,3 +752,205 @@ def test_a_link_of_one_company_reads_and_writes_nothing_of_another(
     finally:
         routing.clear_engine_cache()
         tenants.drop_tenant(other)
+
+
+# ---- review fixes ------------------------------------------------------------------------------------------------------
+
+
+def test_a_rejected_registration_frees_its_pan_gstin_and_account_for_a_new_invitation(
+    world: tuple[People, Outbox],
+) -> None:
+    from p2p.masters import prospects, suppliers
+
+    p, box = world
+    first, _, old = _registered(p, box)
+    assert (
+        client.post(
+            f"/api/supplier-invitations/{first}/reject",
+            json={"reason": "Wrong documents"},
+            headers=p.h(p.finance, "Finance"),
+        ).status_code
+        == 200
+    )
+
+    # the Buyer invites the same company again, and it sends the same PAN, GSTIN, bank account and contact
+    again, _, new = _registered(p, box)
+
+    assert new != old
+    detail = _detail(p, again)
+    auto = {a["code"]: a for a in detail["auto"]}
+    assert auto["duplicates"]["result"] == "passed", auto["duplicates"]
+    assert auto["related_party"]["result"] == "passed", auto["related_party"]
+    assert old not in str(detail["auto"])
+    assert detail["stage"] == "checks"
+    assert (
+        prospects.refusal(
+            p.db, {"pan": GOOD["pan"], "gstin": GSTIN, "account_no": GOOD["account_no"]}
+        )
+        is None
+    )
+    assert (
+        suppliers._duplicate_of(
+            p.db, {"pan": GOOD["pan"], "account_no": GOOD["account_no"]}, own=new
+        )
+        is None
+    )
+    # the rejected one stays rejected, and a live supplier with the same PAN still counts
+    assert _detail(p, first)["stage"] == "rejected"
+    assert (
+        suppliers._duplicate_of(p.db, {"pan": GOOD["pan"]}, own=None)
+        == f"{new} already has this PAN"
+    )
+
+
+def test_whoever_recorded_a_finance_check_never_activates(
+    world: tuple[People, Outbox],
+) -> None:
+    p, box = world
+    inv, _, code = _registered(p, box)
+    assert not supplier_status.checked_identity(p.db, code, p.finance)
+
+    r = client.post(
+        f"/api/supplier-invitations/{inv}/checks/bank_callback",
+        data={"note": "Account confirmed", "called_number": "+91 00000 41200"},
+        headers=p.h(p.finance, "Finance"),
+    )
+
+    assert r.status_code == 200, r.text
+    p.db.rollback()
+    assert supplier_status.checked_identity(p.db, code, p.finance)
+    assert not supplier_status.checked_identity(p.db, code, p.pm)
+
+
+def test_the_inviter_is_refused_for_segregation_not_for_a_missing_permission(
+    world: tuple[People, Outbox],
+) -> None:
+    p, box = world
+    inv, _, _ = _registered(p, box)
+    p.db.execute(
+        text(
+            "insert into role_permission (role, action) values ('Buyer', 'supplier.verify_docs') on conflict do nothing"
+        )
+    )
+    p.db.commit()
+
+    r = client.post(
+        f"/api/supplier-invitations/{inv}/checks/bank_callback",
+        data={"note": "ok", "called_number": "+91 00000 41200"},
+        headers=p.h(p.buyer, "Buyer"),
+    )
+
+    assert r.status_code == 403 and "segregation of duties" in r.json()["detail"], (
+        r.text
+    )
+
+
+def test_the_bank_account_sent_on_the_form_is_audited_masked(
+    world: tuple[People, Outbox],
+) -> None:
+    p, box = world
+    _, _, code = _registered(p, box)
+
+    rows = p.db.execute(
+        text(
+            "select coalesce(before::text, '') || ' ' || coalesce(after::text, '') || ' ' || coalesce(reason, '') "
+            "from audit_event where entity = 'supplier' and entity_id = :c"
+        ),
+        {"c": code},
+    ).scalars().all()  # fmt: skip
+    bank = p.db.execute(
+        text(
+            "select after from audit_event where action = 'supplier.bank_submitted' and entity_id = :c"
+        ),
+        {"c": code},
+    ).scalar_one()
+
+    assert (
+        bank["account"] == "****2345 HDFC0000412"
+        and bank["holder"] == GOOD["account_holder"]
+    )
+    assert not any(GOOD["account_no"] in row for row in rows)
+
+
+def test_a_new_holder_name_alone_means_the_bank_call_back_is_made_again(
+    world: tuple[People, Outbox],
+) -> None:
+    p, box = world
+    inv, _, _ = _registered(p, box)
+    _do_checks(p, inv)
+    asked = client.post(
+        f"/api/supplier-invitations/{inv}/ask-more",
+        json={"items": [], "message": "Who holds the account?"},
+        headers=p.h(p.finance, "Finance"),
+    )
+    assert asked.status_code == 200, asked.text
+
+    again = _send(_token(box), files={}, account_no="", account_no_confirm="", ifsc="",
+                  account_holder="Bhima Fasteners India")  # fmt: skip
+
+    assert again.status_code == 200, again.text
+    done = {c["code"]: c["done"] for c in _detail(p, inv)["finance"]}
+    assert done["bank_callback"] is False and done["gst_portal"] is True
+
+
+def test_a_body_without_its_length_and_unreadable_checks_are_refused(
+    world: tuple[People, Outbox],
+) -> None:
+    p, box = world
+    _invite(p)
+    token = _token(box)
+    before = p.db.execute(text("select count(*) from audit_event")).scalar_one()
+
+    chunked = client.post(
+        f"/api/supplier-registration/{token}",
+        content=iter([b"--x\r\n", b"0" * 1024, b"\r\n--x--\r\n"]),
+        headers={"content-type": "multipart/form-data; boundary=x"},
+    )
+    unreadable = client.post(
+        f"/api/supplier-registration/{token}/validate",
+        content=b"{not json",
+        headers={"content-type": "application/json"},
+    )
+    checked = client.post(
+        f"/api/supplier-registration/{token}/validate",
+        json={"values": GOOD, "files": "pan_card"},
+    )
+
+    assert chunked.status_code == 411
+    assert unreadable.status_code == 400
+    assert checked.status_code == 200
+    p.db.rollback()
+    assert (
+        p.db.execute(text("select count(*) from audit_event")).scalar_one() == before
+    )  # checking writes nothing
+    assert client.get(f"/api/supplier-registration/{token}").json()["state"] == "form"
+
+
+@pytest.mark.parametrize(
+    ("holder", "names", "matches"),
+    [
+        ("Bhima Fasteners", ("Bhima Fasteners Private Limited",), True),
+        ("BHIMA FASTENERS PVT. LTD.", ("Bhima Fasteners Private Limited",), True),
+        ("Bhima Fasteners India", ("Bhima Fasteners Private Limited",), True),
+        ("Bhima", ("Bhima Fasteners Private Limited",), False),
+        ("Bhima Fasteners", ("Bhima",), False),
+        (
+            "Patil Engineering Works",
+            ("Bhima Fasteners Private Limited", "Bhima Fasteners"),
+            False,
+        ),
+        (
+            "Patil Engineering Works",
+            ("Bhima Fasteners Private Limited", "Patil Engineering Works"),
+            True,
+        ),
+        ("Pvt Ltd", ("Bhima Fasteners",), False),
+        ("", ("Bhima Fasteners",), False),
+    ],
+)
+def test_the_bank_holder_is_the_supplier_only_on_two_words_or_the_whole_name(
+    holder: str, names: tuple[str, ...], matches: bool
+) -> None:
+    from p2p.formulas.supplier_registration import holder_matches
+
+    assert holder_matches(holder, *names) is matches

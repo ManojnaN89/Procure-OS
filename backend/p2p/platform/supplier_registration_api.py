@@ -96,10 +96,16 @@ async def validate(token: str, request: Request) -> JSONResponse:
         if ratelimit.count(key, 60) >= VALIDATE_PER_MINUTE:
             return _refusal(429, "Too many checks; wait a moment")
         ratelimit.add(key)
-        body = await request.json()
+        try:
+            body = await request.json()
+        except ValueError:
+            return _refusal(400, "The details could not be read")
         fields = body if isinstance(body, dict) else {}
         values: dict[str, Any] = fields["values"] if isinstance(fields.get("values"), dict) else {}
-        kinds = {k for k in (fields.get("files") or []) if k in reg.UPLOAD_WORDS}
+        chosen = fields.get("files")
+        kinds = (
+            {k for k in chosen if isinstance(k, str) and k in reg.UPLOAD_WORDS} if isinstance(chosen, list) else set()
+        )
 
         def work() -> dict[str, str]:
             with Session(routing.engine_for(link.tenant)) as db:
@@ -118,7 +124,11 @@ async def submit(token: str, request: Request) -> JSONResponse:
     try:
         link = _link(token, request)
         ratelimit.take("upload", f"supplier-registration:{link.tenant}:{link.id}")
-        if int(request.headers.get("content-length") or 0) > MAX_BODY:
+        # a body without its length (sent in chunks) is refused before it is read, so the limit cannot be stepped round
+        length = request.headers.get("content-length") or ""
+        if not length.isdigit():
+            return _refusal(411, "The form could not be read")
+        if int(length) > MAX_BODY:
             return _refusal(413, "The files are too large")
         async with request.form(max_files=4, max_fields=40) as form:
             values = {k: str(v) for k, v in form.items() if isinstance(v, str)}

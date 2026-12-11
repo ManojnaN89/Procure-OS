@@ -61,7 +61,8 @@ def facts(db: Session, code: str) -> dict[str, Any]:
 
 
 def _sup(db: Session, own: str, column: str, value: str) -> list[str]:
-    sql = f"select code from supplier where {column} = :v and code <> :o order by code"  # noqa: S608 - fixed column names
+    live = suppliers.not_rejected("supplier.code")
+    sql = f"select code from supplier where {column} = :v and code <> :o and {live} order by code"  # noqa: S608 - fixed column names
     return [str(r[0]) for r in db.execute(text(sql), {"v": value, "o": own})]
 
 
@@ -76,8 +77,10 @@ def _duplicates(db: Session, f: dict[str, Any]) -> list[str]:
             f"{r[0]} has the same bank account"
             for r in db.execute(
                 text(
-                    "select distinct supplier_code from supplier_bank_account where account_no = :v "
-                    "and supplier_code <> :o order by 1"
+                    "select distinct supplier_code from supplier_bank_account where account_no = :v "  # noqa: S608
+                    "and supplier_code <> :o and "
+                    + suppliers.not_rejected("supplier_bank_account.supplier_code")
+                    + " order by 1"
                 ),
                 {"v": f["account_no"], "o": f["code"]},
             )
@@ -334,7 +337,7 @@ def forget_changed(db: Session, code: str, before: dict[str, Any], actor: Actor)
     after = facts(db, code)
     redo: dict[str, tuple[str, ...]] = {
         "gst_portal": ("legal_name", "gstin"), "pan_status": ("legal_name", "pan"), "udyam": ("udyam_no",),
-        "bank_callback": ("account_no", "ifsc"),
+        "bank_callback": ("account_no", "ifsc", "holder_name"),
     }  # fmt: skip
     gone = [c for c, keys in redo.items() if any(str(before.get(k) or "") != str(after.get(k) or "") for k in keys)]
     if gone:
