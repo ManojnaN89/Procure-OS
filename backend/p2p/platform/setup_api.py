@@ -80,6 +80,7 @@ PERMISSIONS: dict[str, str] = {
     "track.view": "Track documents they can read",
     "reports.view": "See management reports",
     "team.reassign": "Move purchase orders and quotation requests between buyers and give out savings opportunities",
+    "sod.review": "Review the monthly segregation-of-duties list and mark it reviewed",
     "decision_records.view": "See records behind their decisions",
     "plant_operations.view": "See their plant's stock and inbound deliveries",
     "commitments.view": "See open purchase order commitments",

@@ -23,6 +23,7 @@ from test_payments import (
 from test_receiving import store  # noqa: F401 - fixtures
 from test_sourcing import Outbox, db, outbox  # noqa: F401 - fixtures
 
+from p2p.approvals.workflow import org_code_of
 from p2p.formulas.calendar import pin_today
 from p2p.invoices import runs, settlement
 from p2p.invoices.service import InvoiceError
@@ -31,8 +32,8 @@ D = Decimal
 
 
 def test_the_person_the_rule_names_approves_with_a_code_and_nobody_else_does(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
-    # given a proposed run, when Finance (its proposer) or another approver tries, then the run waits for U5;
-    # when U5 tries without the code, then a code is demanded; with the right code the run is approved once
+    # given a proposed run, when Finance (its proposer) or another approver tries, then the run waits for the director
+    # U1 (who signs runs in the tests' company, owner 12 Dec); without the code a code is demanded; with it, approved once
     finance, approver, _ = _people(ledger)
     logins = ledger.info["flow_logins"]
     _, inv_no = _two_suppliers(ledger)
@@ -41,7 +42,7 @@ def test_the_person_the_rule_names_approves_with_a_code_and_nobody_else_does(led
     with pytest.raises(InvoiceError, match="this run waits for"):
         runs.send_code(ledger, run_no, finance)
     with pytest.raises(InvoiceError, match="this run waits for"):
-        runs.send_code(ledger, run_no, logins["director"])
+        runs.send_code(ledger, run_no, logins["procurement"])
     with pytest.raises(InvoiceError, match="needs a one-time code"):
         runs.approve_step(ledger, run_no, approver, None)
     runs.send_code(ledger, run_no, approver)
@@ -50,7 +51,7 @@ def test_the_person_the_rule_names_approves_with_a_code_and_nobody_else_does(led
     step = runs.approve_step(ledger, run_no, approver, _code(outbox))
     assert step == {"status": "approved", "step": 1, "next": None}
     row = ledger.execute(text("select status, approved_by from payment_run where no = :r"), {"r": run_no}).one()
-    assert row[0] == "approved" and row[1] == "U5"
+    assert row[0] == "approved" and row[1] == "U1"
     assert ledger.execute(
         text("select approved_at is not null, code_id is not null from payment_run_approval where run_no = :r"),
         {"r": run_no},
@@ -73,7 +74,8 @@ def test_a_run_leaves_out_an_invoice_its_approver_would_pay(ledger: Session, out
 def test_a_chain_of_two_steps_needs_each_person_and_their_own_code(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
     # given a run rule of two steps, when the first person approves, then the run still waits for the second;
     # each step needs a code of its own
-    finance, first, _ = _people(ledger)
+    finance, _, _ = _people(ledger)
+    first = ledger.info["flow_logins"]["procurement"]
     ledger.execute(
         text("update approval_rule set approver_chain = 'procurement_head>director' where rule_code = 'PAY-01'")
     )
@@ -102,13 +104,15 @@ def test_a_chain_of_two_steps_needs_each_person_and_their_own_code(ledger: Sessi
 def test_a_deputy_approves_with_their_own_code(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
     # given the named approver is away on the run date, when their deputy approves, then the deputy's own code lets
     # the run through and the step records the deputy
-    finance, named, _ = _people(ledger)
-    deputy = ledger.info["flow_logins"]["director"]
+    finance, _, _ = _people(ledger)
+    deputy = ledger.info["flow_logins"]["cfo"]
+    deputy_code = org_code_of(ledger, deputy)
     ledger.execute(
         text(
             "insert into delegation (from_user, to_user, start_date, end_date, reason) "
-            "values ('U5', 'U1', '2026-11-06', '2026-11-06', 'away')"
-        )
+            "values ('U1', :d, '2026-11-06', '2026-11-06', 'away')"
+        ),
+        {"d": deputy_code},
     )
     _, inv_no = _two_suppliers(ledger)
     _due_on(ledger, inv_no, date(2026, 11, 12))
@@ -117,7 +121,7 @@ def test_a_deputy_approves_with_their_own_code(ledger: Session, outbox: Outbox) 
     assert _approve(ledger, outbox, run_no, deputy)["status"] == "approved"
     assert ledger.execute(
         text("select delegate, approved_by from payment_run_approval where run_no = :r"), {"r": run_no}
-    ).one() == ("U1", "U1")
+    ).one() == (deputy_code, deputy_code)
 
 
 def test_the_person_who_approved_the_run_cannot_record_its_payment(ledger: Session, outbox: Outbox) -> None:  # noqa: F811

@@ -75,6 +75,7 @@ from p2p.platform import (
     routing,
     settings,
     sod,
+    sod_rules,
     worker,
 )
 from p2p.platform import files as file_store
@@ -3500,7 +3501,8 @@ def goods_waiting(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
     """Orders sent to suppliers that still have goods to come."""
     orders_ = _rows(
         db,
-        "select p.no, p.status, p.version, coalesce(s.trade_name, s.legal_name) as supplier, p.ship_to_location, p.acknowledged_at, "
+        "select p.no, p.status, p.version, p.request_no, coalesce(s.trade_name, s.legal_name) as supplier, "
+        "p.ship_to_location, p.acknowledged_at, "
         "(select max(promised_date) from po_line l where l.po_no = p.no) as promised, b.name as buyer "
         "from po p join supplier s on s.code = p.supplier_code left join org_user b on b.code = p.buyer "
         "where p.status = any(:st) "
@@ -3510,6 +3512,9 @@ def goods_waiting(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     today = business_today()
     policy = input_policy.load(db)
+    # the person who asked for the goods may receive them only with a reason, where the company allows it at all
+    allowed = sod_rules.mode_of(db, "requester", "receiver", today).mode == sod_rules.ALLOWED_LOGGED
+    me = approvals.org_code_of(db, ctx.user_id) if allowed else None
     for o in orders_:
         lines = _rows(
             db,
@@ -3538,6 +3543,7 @@ def goods_waiting(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
                 "buyer": o["buyer"],
                 "ship_to": o["ship_to_location"],
                 "next_step": handoff.RECEIVE_GOODS,
+                "receive_needs_reason": bool(me) and me == goods.requester_of(db, o),
                 "acknowledged_at": _iso(o["acknowledged_at"]),
                 "promised_date": o["promised"].isoformat() if o["promised"] else None,
                 "dispatches": dispatch_notes.notes(db, o["no"], version=o["version"]),
@@ -3821,6 +3827,7 @@ def receive_goods(
         payload.get("vehicle"),
         payload.get("remarks"),
         str(payload["lr_no"]).strip()[:60] if payload.get("lr_no") else None,
+        str(payload["sod_reason"]).strip()[:500] if payload.get("sod_reason") else None,
     )
 
     def post() -> dict[str, Any]:

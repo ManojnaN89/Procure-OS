@@ -22,7 +22,7 @@ from p2p.formulas.calendar import IST, business_today
 from p2p.formulas.money import format_qty
 from p2p.formulas.words import count
 from p2p.orders import document as po_document
-from p2p.platform import audit, outbox, proposals, reference, settings
+from p2p.platform import audit, outbox, proposals, reference, settings, sod_rules
 from p2p.platform.sod import Actor, user
 from p2p.receiving import goods
 from p2p.receiving import stock as stock_mod
@@ -322,11 +322,12 @@ def reverse_receipt(
     if gr["source"] != "platform" and not erp:
         raise ReversalError(409, f"{no} came from the ERP: reverse it there; the reversal comes with the next import")
     po = _lock_order(db, gr)
-    conflict = goods.conflict_of(db, po, user_id, receiving=True)
+    conflict = goods.conflict_of(db, po, user_id, receiving=True, on=as_of)
     if conflict:
         raise ReversalError(
             409, f"segregation of duties: {conflict.replace('receive the goods', 'reverse the receipt')}"
         )
+    shared = goods.requester_shares(db, po, user_id, as_of)  # the requester reverses: the reason is logged
     lines, order_lines, places = _prepare(db, gr, po)
     posted = _posted_on(gr)
     last = window_end(db, posted, gr["location_code"])
@@ -345,9 +346,13 @@ def reverse_receipt(
             risk="medium",
         )
         db.execute(text("update goods_receipt set reversal_proposal_id = :p where no = :n"), {"p": pid, "n": no})
+        if shared is not None:  # the requester asked for the reversal: the use is logged when it is asked
+            sod_rules.record_exception(db, user(user_id), "goods_receipt", no, shared, why, reversal=True, proposal=pid)
         db.commit()
         return {"proposal_id": pid}
     actor = user(user_id)
+    if shared is not None:
+        sod_rules.record_exception(db, actor, "goods_receipt", no, shared, why, reversal=True)
     _reverse(db, gr, po, actor, why, as_of, lines, order_lines, stock=not erp)
     db.commit()
     _after_reversal(db, tenant, po["no"], as_of, actor)

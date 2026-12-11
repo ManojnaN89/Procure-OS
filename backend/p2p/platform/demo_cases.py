@@ -595,7 +595,12 @@ class _Run:
             self.db,
             po,
             [goods.LineIn(n, got, Decimal(0), None) for n, got in wanted.items()],
-            goods.Header(challan=f"DC-{po[-5:]}", remarks="Counted against the supplier's packing list"),
+            goods.Header(
+                challan=f"DC-{po[-5:]}",
+                remarks="Counted against the supplier's packing list",
+                # read only when the receiver asked for the goods and the company allows it with a reason
+                sod_reason="Operations runs the store at the plant; the count is checked against the packing list",
+            ),
             actor,
             as_of=self.today,
             tenant=self.slug,
@@ -919,8 +924,7 @@ def _blocked_and_held(run: _Run) -> None:
             40,
             today - timedelta(days=3),
             "Copper wire for the motor rewinding line.",
-            requester=BUYER,
-            quote=("SUP-005", "858.00"),
+            quote=("SUP-005", "858.00"),  # Operations asks (owner, 12 Dec): the Buyer stays free to decide its price
         )
         short = run.buy(
             "RM-08",

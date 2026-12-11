@@ -126,12 +126,29 @@ approval_rules: |
   PAY-01,payment_run,0.00,999999999.00,ANY,ANY,ANY,ANY,cfo,1,2025-04-01,2026-10-31
   PAY-01,payment_run,0.00,500000.00,ANY,ANY,ANY,ANY,finance_manager,2,2026-11-01,
   PAY-02,payment_run,500000.01,999999999.00,ANY,ANY,ANY,ANY,finance_manager>cfo,1,2026-11-01,
+  PAY-C1,payment_run_cosign,0.00,999999999.00,ANY,ANY,ANY,ANY,cfo,1,2026-11-01,
   ADV-01,advance,0.00,999999999.00,ANY,ANY,ANY,ANY,cfo,1,2025-04-01,
   SUP-01,supplier_activation,0.00,999999999.00,ANY,ANY,ANY,ANY,cfo,1,2025-04-01,
   FWD-01,forward_buy,0.00,999999999.00,ANY,ANY,ANY,ANY,cfo,1,2025-04-01,
   NPO-01,non_po_invoice,0.00,50000.00,ANY,ANY,ANY,ANY,auto,1,2025-04-01,
   NPO-02,non_po_invoice,50000.01,500000.00,ANY,ANY,ANY,ANY,finance_manager,1,2025-04-01,
   NPO-03,non_po_invoice,500000.01,999999999.00,ANY,ANY,ANY,ANY,cfo,1,2025-04-01,
+
+# Segregation of duties (owner, 12 Dec; `sod_rule`, loaded by `demo reset`): every item of a payment run needs a
+# signer with no duty on it (needs_independent); approving the request is no payment conflict (allowed_logged: on
+# the Manager's monthly review). The requester never receives their own goods here (block).
+sod_rules: |
+  code,version,duty_a,duty_b,mode,effective_from,effective_to
+  SOD-01,1,requester,payer,needs_independent,2025-04-01,
+  SOD-02,1,request_approver,payer,allowed_logged,2025-04-01,
+  SOD-03,1,po_maker,payer,needs_independent,2025-04-01,
+  SOD-04,1,po_approver,payer,needs_independent,2025-04-01,
+  SOD-05,1,receiver,payer,needs_independent,2025-04-01,
+  SOD-06,1,service_confirmer,payer,needs_independent,2025-04-01,
+  SOD-07,1,invoice_approver,payer,needs_independent,2025-04-01,
+  SOD-08,1,advance_requester,payer,needs_independent,2025-04-01,
+  SOD-09,1,bank_changer,payer,needs_independent,2025-04-01,
+  SOD-10,1,requester,receiver,block,2025-04-01,
 
 # the autonomy gate (set by `demo reset`): no touchless orders here, a buyer issues every order
 autonomy:

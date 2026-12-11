@@ -49,7 +49,7 @@ An India-first, domain-neutral, multi-tenant procure-to-pay platform (request, a
 4. **Every write goes through a service that writes the audit log.** No route or agent writes to the database directly.
 5. **Payments, releasing an invoice block and bank detail changes are done by a person. Purchases within the Autopilot policy (D55–D58) are issued by the system.**
 6. **Tenant safety.** One database per tenant plus a control database. A request without tenant context is refused. A test must prove tenant A cannot read tenant B.
-7. **Segregation of duties:** requester, approver, receiver, invoice approver and payer differ for the same case. Finance cannot file or record a payment for an invoice they approved.
+7. **Segregation of duties:** the same person never completes a case alone. Which pairs of duties one person may hold, and how (`block`, `needs_independent`, `allowed_logged`), is versioned data in `sod_rule`; every payment item needs at least one run signer with no duty on it. The hard blocks in `platform/sod.py` are code.
 8. **Rules and rates are data, not code.** Approval matrices, tolerances, GST rates and TDS sections live in versioned tables. A decision stays reproducible against the version it used.
 9. **Dates and time.** Store timestamps with time zone; business logic uses the financial year (April to March) and the business calendar with holidays.
 10. **No secrets in the repo or in chat.** `.env` is git-ignored; the owner enters API keys manually. Development uses synthetic data only.

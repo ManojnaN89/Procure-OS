@@ -536,7 +536,9 @@ const ReceivingView = {
       <thead><tr><th>Item</th><th class="num">Ordered</th><th class="num">Received so far</th><th class="num">Still to come</th>
         <th class="num">Received now</th><th class="num">Rejected</th></tr></thead>
       <tbody>${order.lines.map((line) => this.receiveLine(line)).join("")}</tbody>
-    </table></div>`;
+    </table></div>${order.receive_needs_reason ? `<div class="form-grid">
+      <label>Reason (you asked for these goods)<input class="recv-sod-reason" autocomplete="off" maxlength="500"
+        required aria-required="true"></label></div>` : ""}`;
     const references = `<div class="form-grid">
       <label>Delivery challan<input class="recv-challan" autocomplete="off" value="${this.esc(dispatch?.challan || "")}"></label>
       <label>Vehicle number<input class="recv-vehicle" autocomplete="off" value="${this.esc(dispatch?.vehicle || "")}"></label>
@@ -813,6 +815,13 @@ const ReceivingView = {
       note.textContent = "Enter the quantity that arrived on at least one line.";
       return;
     }
+    // Segregation of duties (owner, 12 Dec): a person who receives goods they asked for says why
+    const sodReason = box.querySelector(".recv-sod-reason");
+    if (sodReason && !sodReason.value.trim()) {
+      note.textContent = "You asked for these goods: say why you are receiving them yourself.";
+      sodReason.focus();
+      return;
+    }
     const button = box.querySelector("#recvPost");
     if (!button) return;
     button.disabled = true;
@@ -827,6 +836,7 @@ const ReceivingView = {
         vehicle: box.querySelector(".recv-vehicle").value,
         lr_no: box.querySelector(".recv-lr").value,
         remarks: box.querySelector(".recv-remarks").value,
+        ...(sodReason ? { sod_reason: sodReason.value.trim() } : {}),
       });
     } catch {
       result = { ok: false, data: { detail: "The server could not be reached; the receipt was not posted. Try again." } };

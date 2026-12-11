@@ -133,7 +133,10 @@ def test_a_price_3_percent_above_goes_to_the_buyer_and_the_manager_can_still_sig
     row = ledger.execute(text("select status, approved_by from invoice where no = :n"), {"n": held.no}).one()
     assert row[0] == "approved" and row[1] == str(logins["buyer"])
     people = runs._item_people(ledger, invoice_no=held.no)  # noqa: SLF001 - the payer check of every run
-    assert runs._why_left_out(ledger, people, "U5") is None  # noqa: SLF001 - the manager may pay it
+    # the manager did not decide the price; approving the order is a payer duty that only needs another signer
+    # with no duty on it (owner, 12 Dec), so the manager may still sign the run with Finance
+    assert "U5" not in people["invoice"]
+    assert runs._why_left_out(ledger, people, "U5") == "Procure Vikram approved the order and approves this run"  # noqa: SLF001
     assert runs._why_left_out(ledger, people, "U6") is not None  # noqa: SLF001 - the buyer never does
     accepted = ledger.execute(
         text("select reason, rule_version from audit_event where action = 'invoice.variance_accepted' "
