@@ -46,6 +46,7 @@ from p2p.invoices import tolerances, track
 from p2p.invoices.trace import STAGES, People
 from p2p.masters import categories, regions, supplier_status
 from p2p.masters import prospects as prospect_rules
+from p2p.masters import suppliers as master_suppliers
 from p2p.orders import (
     autopilot_release,
     confirmation,
@@ -507,10 +508,12 @@ def _vendor(r: dict[str, Any]) -> dict[str, Any]:
 def list_vendors(db: Db, ctx: Ctx, status: str | None = None) -> list[dict[str, Any]]:
     """Every supplier, or those of one status (`?status=prospect`). Someone who works from a supplier's name (an invoice,
     a statement, a budget line) but holds no supplier permission gets the name and status, not the spend or contacts."""
+    # a draft whose registration Finance rejected is on record only: in no list, "Under review" least of all
+    listed = f" where (s.status <> 'draft' or {master_suppliers.not_rejected('s.code')})"
     rows = (
-        _rows(db, _VENDOR + " where s.status = :s order by 2", s=status)
+        _rows(db, _VENDOR + listed + " and s.status = :s order by 2", s=status)
         if status
-        else _rows(db, _VENDOR + " order by 2")
+        else _rows(db, _VENDOR + listed + " order by 2")
     )
     found = [_vendor(r) for r in rows]
     if can_any(db, ctx.user_id, *SCREENS["suppliers"]):

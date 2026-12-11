@@ -319,3 +319,34 @@ def test_a_split_purchase_found_when_autopilot_drafts_the_order_goes_straight_to
     assert len(held) == 1 and held[0]["orders"] == [first] and held[0]["band"] == "PO-02"
 
 
+# ---- 5. a rejected registration is not under review --------------------------------------------------------------------
+
+
+def test_a_rejected_registration_leaves_the_buyers_under_review_list(world: tuple[People, Outbox]) -> None:
+    # Given a registration waiting for Finance: a draft supplier the Buyer sees under review
+    p, box = world
+    inv, _, code = _registered(p, box)
+
+    def listed(status: str | None = None) -> dict[str, str]:
+        url = "/api/vendors" + (f"?status={status}" if status else "")
+        got = client.get(url, headers=p.h(p.buyer, "Buyer"))
+        assert got.status_code == 200, got.text
+        return {r["id"]: r["status"] for r in got.json()}
+
+    assert listed("draft").get(code) == "draft" and code in listed()
+
+    # When Finance rejects it
+    gone = client.post(
+        f"/api/supplier-invitations/{inv}/reject",
+        json={"reason": "Not a manufacturer"},
+        headers=p.h(p.finance, "Finance"),
+    )
+    assert gone.status_code == 200
+
+    # Then it is in no supplier list of the Buyer's, while its record stays readable
+    assert code not in listed("draft") and code not in listed()
+    assert client.get(f"/api/vendors/{code}", headers=p.h(p.buyer, "Buyer")).status_code == 200
+
+    # and the same company invited again is under review under its new code
+    _, _, again = _registered(p, box)
+    assert again != code and listed("draft").get(again) == "draft" and code not in listed("draft")
