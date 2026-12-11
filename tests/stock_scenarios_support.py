@@ -39,6 +39,8 @@ from p2p.sourcing import service as sourcing
 ROOT = Path(__file__).resolve().parents[1]
 DATASETS = {"apex": ROOT / "data" / "datasets" / "apex-v1", "brightwave": ROOT / "data" / "datasets" / "brightwave-v1"}
 D = Decimal
+# Operations asked for the goods and receives them: allowed with a reason from 1 Dec (SOD-10 v2, owner 12 Dec)
+SOD_REASON = "Operations receives what the plant asked for"
 
 
 def scenarios(name: str) -> list[dict[str, Any]]:
@@ -213,7 +215,7 @@ class Run:
     def _receive(self, who: str, args: dict[str, Any]) -> None:
         po_no, line_no = self.po_of(args["item_code"])
         posted = goods.post_receipt(
-            self.s, po_no, [goods.LineIn(line_no, D(args["qty"]))], goods.Header(challan="DC-1"), self.uid(who),
+            self.s, po_no, [goods.LineIn(line_no, D(args["qty"]))], goods.Header(challan="DC-1", sod_reason=SOD_REASON), self.uid(who),
             as_of=_today(),
         )  # fmt: skip
         goods.reserve_arrived(self.s, self.slug, posted.no)

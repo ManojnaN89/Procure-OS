@@ -838,8 +838,12 @@ stock_scenarios:
       - {do: close_balance, who: U03, on: "2026-12-08", args: {item_code: RM-01, reason: "Furnace down; the balance of 20 will not come", approved_by: U07}, label: after_close}
   - name: E2-rejected
     title: Manager rejects PRO-CKN-2627-00002's request
-    base: A0
+    # Apex's own requests from the system need no approval (system_requests_need_approval, owner 9 Dec), so this case
+    # is a company that asks for it: switched on before the store check raises the shortfall request
+    base: reset
     steps:
+      - {do: set_setting, who: U06, on: "2026-11-23", args: {key: system_requests_need_approval, value: "true"}}
+      - {do: store_check, who: U01, on: "2026-11-23", args: {submit: true, button: true}, label: base}
       - {do: reject_request, who: U07, on: "2026-11-23", args: {mr_order_no: PRO-CKN-2627-00002, reason: "Hold the 0.5 HP build until the dealer orders are firm"}, label: after_reject}
       - {do: job, who: SYSTEM, on: "2026-11-24", label: after_job}
       - {do: store_check, who: U01, on: "2026-11-24", args: {submit: true, button: true}, label: after_button}
