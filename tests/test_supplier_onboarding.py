@@ -682,6 +682,18 @@ def test_a_rejected_registration_frees_its_pan_gstin_and_account_for_a_new_invit
     assert old not in str(detail["auto"])
     assert detail["stage"] == "checks"
     assert suppliers._duplicate_of(p.db, same, own=new) is None
+    # and it goes all the way: Finance checks it, the Manager sees no shared account and activates it
+    _do_checks(p, again)
+    passed = client.post(f"/api/supplier-invitations/{again}/checks-passed", headers=p.h(p.finance, "Finance"))
+    assert passed.status_code == 200, passed.text
+    page = client.get(f"/api/approvals/decision/supplier/{new}", headers=p.h(p.pm, "Approver")).json()
+    assert not any("shared" in f["text"] for f in page["flags"]) and page["can"]["approve"] is True, page["flags"]
+    done = client.post(
+        "/api/supplier-onboarding/activate",
+        json={"supplier_codes": [new], "reason": "Checked"},
+        headers=p.h(p.pm, "Approver"),
+    )
+    assert done.status_code == 200 and done.json()["results"][0]["status"] == "active", done.text
     # the rejected one stays rejected, and a live supplier with the same PAN still counts
     assert _detail(p, first)["stage"] == "rejected"
     assert suppliers._duplicate_of(p.db, {"pan": GOOD["pan"]}, own=None) == f"{new} already has this PAN"
@@ -829,3 +841,20 @@ def test_the_bank_holder_is_the_supplier_only_on_two_words_or_the_whole_name(
     from p2p.formulas.supplier_registration import holder_matches
 
     assert holder_matches(holder, *names) is matches
+
+
+def test_the_request_log_never_holds_a_registration_link(
+    world: tuple[People, Outbox], caplog: pytest.LogCaptureFixture
+) -> None:
+    p, box = world
+    _invite(p)
+    token = _token(box)
+
+    with caplog.at_level("INFO", logger="p2p"):
+        client.get(f"/api/supplier-registration/{token}")
+        client.post(f"/api/supplier-registration/{token}/validate", json={"values": GOOD, "files": []})
+        assert _send(token).status_code == 200
+
+    paths = [str(getattr(r, "extra_fields", {}).get("path", "")) for r in caplog.records]
+    assert "/api/supplier-registration/…/validate" in paths and "/api/supplier-registration/…" in paths
+    assert token not in caplog.text and not any(token.split(".")[0] in path for path in paths)

@@ -45,6 +45,18 @@ def configure(level: int = logging.INFO) -> None:
     root.propagate = False
 
 
+# paths whose next segment is a signed link that works without a login: the log keeps the route, never the key
+SECRET_PATHS = ("/supplier-registration/", "/api/supplier-registration/")
+
+
+def logged_path(path: str) -> str:
+    for prefix in SECRET_PATHS:
+        if path.startswith(prefix):
+            _token, slash, rest = path[len(prefix) :].partition("/")
+            return f"{prefix}…{slash}{rest}"
+    return path
+
+
 def install(app: FastAPI) -> None:
     """Give every request an id (also returned in X-Request-ID) and log one line when it finishes."""
     configure()
@@ -64,7 +76,7 @@ def install(app: FastAPI) -> None:
             extra={
                 "extra_fields": {
                     "method": request.method,
-                    "path": request.url.path,
+                    "path": logged_path(request.url.path),
                     "status": response.status_code,
                     "ms": int((time.monotonic() - started) * 1000),
                 }
