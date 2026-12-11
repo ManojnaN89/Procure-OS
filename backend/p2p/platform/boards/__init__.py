@@ -49,5 +49,7 @@ def build(db: Session, ctx: routing.TenantContext, board: str) -> dict[str, Any]
             "places": places(db),
             **drawn,
             "queue": queue,
-            "coming_up": coming.coming_up(env, queue),  # future things that will come to this person, nothing else
+            "coming_up": coming.coming_up(
+                env, board, queue
+            ),  # future things that will come to this person, nothing else
         }

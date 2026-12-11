@@ -37,7 +37,9 @@ def _row(when: date, what: str, record: str, href: str) -> dict[str, str]:
     return {"date": when.isoformat(), "what": what, "record": record, "href": href}
 
 
-def _rfqs(env: Env, me: str | None, start: date, end: date) -> list[dict[str, str]]:
+def _rfqs(env: Env, me: str | None, start: date, end: date, *, awards: bool) -> list[dict[str, str]]:
+    """Quotation requests closing in the window: the buyer's own, which they then select (`awards` False), or the period
+    awards the `po` band will name this person for (`awards` True)."""
     from p2p.sourcing import award_approval  # noqa: PLC0415 - sourcing builds on the platform
 
     out = []
@@ -50,7 +52,9 @@ def _rfqs(env: Env, me: str | None, start: date, end: date) -> list[dict[str, st
         a=start,
         z=end,
     ):
-        if r["kind"] == "period":
+        if awards:
+            if r["kind"] != "period":
+                continue
             try:
                 _, step = award_approval.approver_for(env.db, Decimal(r["estimate"]), env.today, r["buyer"])
             except ApprovalRuleError:
@@ -108,17 +112,22 @@ def _deliveries(env: Env, start: date, end: date) -> list[dict[str, str]]:
     ]
 
 
-def coming_up(env: Env, queue: list[dict[str, Any]]) -> list[dict[str, str]]:
+def coming_up(env: Env, board: str, queue: list[dict[str, Any]]) -> list[dict[str, str]]:
     """What will come to this person in the next 7 working days, soonest first, at most 8 rows; a record already in
-    their queue is left out (a thing appears in one list only)."""
+    their queue is left out (a thing appears in one list only). Each board shows its own kinds only, so a permission a
+    role also holds (Finance may receive goods in a small company) never brings another person's work in."""
     start, end = window(env)
     me = org_code_of(env.db, env.uid)
-    found = _rfqs(env, me, start, end) if env.can("rfq.create", "po.approve") else []
-    if env.can("budget.manage"):
+    found: list[dict[str, str]] = []
+    if board == "buyer" and env.can("rfq.create"):
+        found += _rfqs(env, me, start, end, awards=False)
+    if board == "manager" and env.can("po.approve"):
+        found += _rfqs(env, me, start, end, awards=True)
+    if board == "manager" and env.can("budget.manage"):
         found += _budget_end(env, start, end)
-    if env.can("payment.propose"):
+    if board == "finance" and env.can("payment.propose"):
         found += _dues(env, start, end)
-    if env.can("grn.create"):
+    if board == "operations" and env.can("grn.create"):
         found += _deliveries(env, start, end)
     taken = {str(r.get("record") or "") for r in queue} - {""}
     return sorted((r for r in found if r["record"] not in taken), key=lambda r: (r["date"], r["record"]))[:SHOWN]

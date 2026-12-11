@@ -201,6 +201,8 @@ def why_words(item: dict[str, Any], type_key: str) -> str:
     """The words in "Why with you" for a decision no value band put here: what it is, in two or three words."""
     if type_key == AWARD:
         return "Fails a must-have" if "must-have" in str(item.get("what") or "") else "Too few quotes"
+    if item["kind"] == "supplier.check":
+        return "Checks to do"
     return WHY.get(type_key) or str(item.get("kind_label") or "")
 
 

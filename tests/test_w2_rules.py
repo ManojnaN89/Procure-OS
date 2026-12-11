@@ -387,7 +387,8 @@ def test_given_rfqs_closing_when_the_buyer_reads_coming_up_then_only_their_own_f
         world, routing.TenantContext(world.info["slug"], buyer, "Buyer"), today, reference.company_calendar(world)
     )
 
-    rows = coming.coming_up(env, [{"record": queued}])
+    rows = coming.coming_up(env, "buyer", [{"record": queued}])
+    assert coming.coming_up(env, "finance", []) == []  # another board never shows the buyer's work
 
     assert [(r["record"], r["date"]) for r in rows] == [(mine, "2026-12-09")]
     assert rows[0]["href"] == f"#/rfqs/{mine}" and "select the supplier" in rows[0]["what"]
