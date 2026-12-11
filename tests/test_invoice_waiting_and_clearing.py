@@ -130,13 +130,13 @@ def test_finance_does_not_count_or_list_an_invoice_that_only_waits_for_goods(led
     )
     listed = {r["id"]: r for r in client.get("/api/invoices", headers=ap).json()}
 
-    # then the cards, the table and the badge count only the price hold
+    # then neither is counted: the wait is the Store's, and the price hold sits with the buyer (owner 9 Dec)
     (card,) = [k for k in board["kpis"] if k["key"] == "blocked"]
-    assert card["value"] == "1" and "waiting" not in card["sub"]
-    assert [r["record"] for r in board["queue"] if r["record"] in (waiting, priced)] == [priced]
+    assert card["value"] == "0" and "waiting" not in card["sub"]
+    assert [r["record"] for r in board["queue"] if r["record"] in (waiting, priced)] == []
     on_hold = [r["id"] for r in listed.values() if r["queue"] == "hold"]
-    assert on_hold == [priced]
-    assert badges.json()["hold"] == len(on_hold) == 1 and badges.json()["invoices"] == badges.json()["new"] + 1
+    assert on_hold == [] and listed[priced]["queue"] == "buyer"
+    assert badges.json()["hold"] == len(on_hold) == 0 and badges.json()["invoices"] == badges.json()["new"]
 
     # and the waiting invoice is a held one in the data, never payable, and in no queue of work
     assert listed[waiting]["queue"] == "waiting" and listed[waiting]["to_check"] is False

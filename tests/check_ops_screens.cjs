@@ -16,11 +16,14 @@ const order = (id, due, extra = {}) => ({ id, supplier: "Deccan Castings Pvt Ltd
 
 test("expected deliveries: one Receive button per row for the store, a chip only on a late one", () => {
   const { view } = receiving(["grn.create"]);
-  const rows = view.inboundRows([order("PO-1", "2026-12-06"), order("PO-2", "2026-12-09"), order("PO-3", "2026-12-20")], "2026-12-09");
+  // the server counts the working days late (w4): Sun 6 Dec to Wed 9 Dec is 3 at a Monday-to-Saturday plant
+  const late = order("PO-1", "2026-12-06");
+  late.lines[0].days_late = 3;
+  const rows = view.inboundRows([late, order("PO-2", "2026-12-09"), order("PO-3", "2026-12-20")], "2026-12-09");
   const html = view.inboundTable(rows, "2026-12-09");
   assert.deepEqual(listProblems(html, { rows: 3 }), []);
   assert.equal((html.match(/>Receive</g) || []).length, 3);
-  assert.match(html, /Late · 3 days/);
+  assert.match(html, /Late · 3 working days/);
   assert.equal((html.match(/class="pill/g) || []).length, 1, "only the late delivery is a chip");
   assert.match(html, /data-column="promised"[^>]*>6 Dec</, "a short date");
   assert.doesNotMatch(html, /Action<|Dispatch note|Items still to come/);

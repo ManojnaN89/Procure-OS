@@ -33,7 +33,8 @@ def test_a_price_hold_flags_the_percent_over_and_the_tolerance_and_waits_for_the
     # for the buyer in words
     assert [f["text"] for f in record["flags"]] == ["Price above the order by 6% (allowed 2%)"]
     assert record["flags"][0]["tone"] == "red" and record["order_difference"] == "600.00"
-    assert row["queue"] == "hold" and row["block_why"]["words"] == "Price above the order"
+    # it sits in the buyer's queue, not Finance's On hold (owner 9 Dec; w4 leftovers)
+    assert row["queue"] == "buyer" and row["block_why"]["words"] == "Price above the order"
     assert row["block_why"]["waiting_for"] == "Buyer"  # a price hold is the buyer's (owner 11 Dec)
 
 

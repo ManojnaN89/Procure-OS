@@ -113,6 +113,9 @@
 
 .req-list .req-overdue { color: var(--color-danger-text); }
 
+/* Purchase orders: every row's one button is the same size, wide enough for "Follow up" (w4 leftover 5) */
+.btn.btn-next.po-step { inline-size: 80px; min-inline-size: 80px; padding-inline: 4px; }
+
 [data-run-items] tr[aria-current="true"] > td { background: var(--color-info-soft); }
 
 /* RFQ list: the row buttons wrap inside the cell instead of being cut off at the table edge */

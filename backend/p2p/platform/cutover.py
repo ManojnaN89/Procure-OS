@@ -126,6 +126,7 @@ CARRIED: dict[str, str | None] = {
             "mrp_policy_version",
             "mrp_supplier_share_version",
             "ai_model_config",  # the company's AI providers, keys (encrypted) and routes
+            "sod_rule",  # segregation of duties: versioned rule data (0301)
         )
     },  # fmt: skip
     "stock_movement": "source = 'import'",  # the loaded history; what the platform posted in setup is test data
@@ -182,6 +183,8 @@ NOT_CARRIED = (
     "accounting_export_doc",
     # round 2 (11 Dec): accepted close checks and their reminders, links asking a supplier for new bank details
     "period_close_check", "period_close_reminder", "bank_details_link",
+    # the months the Manager marked reviewed for segregation of duties: setup history, like the close checks
+    "sod_review",
     # WP10: a proposal, the lines it holds and the request lines an order serves are transactions (po_request is a view)
     "consolidation_proposal", "consolidation_line", "po_line_source",
     # loaded fresh into the new database

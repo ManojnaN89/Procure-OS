@@ -61,7 +61,7 @@ test("every row has exactly one soft Next step button, never a primary or a warn
   for (const row of rows) {
     const cell = view.listRow(row, false, "open").cells.actions;
     assert.equal((cell.match(/class="btn /g) || []).length, 1, `${row.status}: one button`);
-    assert.match(cell, /class="btn btn-sm btn-next"/);
+    assert.match(cell, /class="btn btn-sm btn-next po-step"/, "the soft button, the same size on every row (w4)");
     assert.doesNotMatch(cell, /btn-primary|btn-warn|disabled/);
   }
 });

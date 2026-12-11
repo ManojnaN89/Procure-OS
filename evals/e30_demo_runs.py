@@ -943,7 +943,11 @@ def pay_many(
             {"name": "statement.csv", "mimeType": "text/csv", "buffer": statement.encode()}
         )
         page.locator("#importStmt").click()
-        expect(page.locator("#appContent")).to_contain_text("Settled by the bank")
+        # the run's last stage reads "Paid" (owner 11 Dec: no longer "Settled"), done, and the status line says so
+        last = page.locator("#appContent .fin-trail-card .rec-train > li").last
+        expect(last).to_contain_text("Paid")
+        expect(last).to_have_class(re.compile(r"\bis-done\b"))
+        expect(page.locator("#appContent .fin-status-line p > b").first).to_have_text("Paid")
     d.sync()
     for no, _, taxable, _ in invoices:
         c.same(

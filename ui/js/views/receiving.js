@@ -220,10 +220,18 @@ const ReceivingView = {
     draw();
   },
 
-  /** How late the order is, in days, by its most overdue line (0 when none is). */
-  daysLate(lines, today) {
-    return Math.max(0, ...lines.filter((line) => line.due).map((line) =>
-      Math.round((Date.parse(today) - Date.parse(line.due)) / 86400000)));
+  /**
+   * How late the order is, in working days of the place it goes to (the server counts them on the business calendar
+   * with its holidays), by its most overdue line; 0 when none is, or when no working day has passed since the date.
+   */
+  daysLate(lines) {
+    return Math.max(0, ...lines.map((line) => Number(line.days_late) || 0));
+  },
+
+  /** "3 working days late" in full, or "" when no working day has passed yet. */
+  lateWords(lines) {
+    const days = this.daysLate(lines);
+    return days ? `${plural(days, "working day")} late` : "";
   },
 
   inboundOwner(order) {
@@ -237,7 +245,7 @@ const ReceivingView = {
     const amount = single && Number(single.received) > 0
       ? `${formatQty(single.received)} of ${UI.quantity(single.ordered, single.uom, 4)} received` : "";
     const due = row?.first ? { text: `Due ${UI.listDate(row.first)}`, tone: row.bucket === "overdue" ? "red" : "" } : "";
-    const late = row?.bucket === "overdue" ? `${plural(this.daysLate(lines, businessToday()), "day")} late` : "";
+    const late = row?.bucket === "overdue" ? this.lateWords(lines) : "";
     return [amount && { text: this.esc(amount), tone: "amount" }, due && { text: this.esc(due.text), tone: due.tone }, late && { text: this.esc(late), tone: "red" }].filter(Boolean);
   },
 
@@ -249,8 +257,11 @@ const ReceivingView = {
   },
 
   /** Where an expected delivery stands: { text, tone, reason }, the same words on the list and the receive page. */
-  inboundWord({ bucket, lines, dispatches }, today) {
-    if (bucket === "overdue") return { text: `Late · ${plural(this.daysLate(lines, today), "day")}`, tone: "rejected", reason: "Past the promised or needed date" };
+  inboundWord({ bucket, lines, dispatches }) {
+    if (bucket === "overdue") {
+      const days = this.daysLate(lines);
+      return { text: days ? `Late · ${plural(days, "working day")}` : "Late", tone: "rejected", reason: "Past the promised or needed date" };
+    }
     if (bucket === "transit") return { text: "On the way", tone: "sent", reason: this.dispatchNote(dispatches) };
     if (bucket === "today") return { text: "Due today", tone: "waiting", reason: "" };
     const part = lines.filter((line) => Number(line.received) > 0);
@@ -279,10 +290,11 @@ const ReceivingView = {
     const can = { canReceive: Auth.can("grn.create"), canRemind: Auth.can("po.send") && Auth.can("price.view") };
     return UI.dataTable({
       label: "Expected deliveries", empty: "No matching deliveries", worklist: true,
+      // the status holds "Late · 12 working days" in full (w4 leftover: lateness in working days)
       columns: [
         { key: "order", label: "Number", type: "doc" }, { key: "items", label: "Item", sort: false },
         { key: "qty", label: "Qty", type: "qty", sort: false }, { key: "supplier", label: "Supplier", type: "supplier" },
-        { key: "promised", label: "Expected", type: "date" }, { key: "status", label: "Status", type: "status", width: 128 },
+        { key: "promised", label: "Expected", type: "date" }, { key: "status", label: "Status", type: "status", width: 164 },
         UI.nextStepColumn(),
       ],
       rows: rows.map((row) => {

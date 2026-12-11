@@ -324,7 +324,8 @@ def list_invoices(db: Db, ctx: Ctx, status: str | None = None, kind: str | None 
     for r in rows:
         why = _block_why(db, r, r["no"] in releasing)
         waiting = bool(why and why["waiting"])
-        out.append(r | {"why": why, "queue": queue_of(r["status"], waiting, r["goods_arrived"])})
+        price = bool(why and why["code"] == PRICE_CAUSE)
+        out.append(r | {"why": why, "queue": queue_of(r["status"], waiting, r["goods_arrived"], price)})
     return [
         {
             "queue": r["queue"],

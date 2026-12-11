@@ -17,7 +17,8 @@ const receiving = (can = ["grn.create"]) => {
 };
 
 const order = (id, due, extra = {}) => ({ id, supplier: "Shree Wires and Electricals Pvt Ltd", buyer: "Neha", ship_to: "PLT",
-  lines: [{ line_no: 1, name: "Copper winding wire", item_code: "RM-08", still_due: "6", ordered: "30", received: "24", uom: "kg", due, due_source: "promised" }],
+  lines: [{ line_no: 1, name: "Copper winding wire", item_code: "RM-08", still_due: "6", ordered: "30", received: "24", uom: "kg", due, due_source: "promised",
+    days_late: extra.days_late ?? 0 }],
   dispatches: [], ...extra });
 
 test("the trail card: steps become the card's states, a step that does not apply is left out, the status line only with an action", () => {
@@ -41,11 +42,12 @@ test("the trail card: steps become the card's states, a step that does not apply
 
 test("expected deliveries: All first, Late in the pill with its days, the supplier at its own width, centred dates and status", () => {
   const { view } = receiving();
-  const rows = view.inboundRows([order("PO-1", "2026-12-02"), order("PO-2", "2026-12-16")], "2026-12-08");
+  // the server counts working days of the place (Wed 2 Dec to Tue 8 Dec at a Monday-to-Saturday plant: 5), not 6 calendar days
+  const rows = view.inboundRows([order("PO-1", "2026-12-02", { days_late: 5 }), order("PO-2", "2026-12-16")], "2026-12-08");
   const html = view.inboundTable(rows, "2026-12-08");
   assert.deepEqual(listProblems(html, { rows: 2 }), []);
   assert.deepEqual(names(html), ["Number", "Item", "Qty", "Supplier", "Expected", "Status", "Action"]);
-  assert.match(html, /class="pill pill-rejected pill-no-dot">Late · 6 days</);
+  assert.match(html, /class="pill pill-rejected pill-no-dot">Late · 5 working days</);
   assert.match(html, /data-column="promised"[^>]*class="col-center table-date"/);
   assert.match(html, /data-column="status"[^>]*class="col-center table-status/);
   assert.match(html, /<col style="width:232px">/, "the supplier column holds a full name at 1366");
@@ -59,13 +61,24 @@ test("expected deliveries: All first, Late in the pill with its days, the suppli
 
 test("receive goods: the trail card has no status line, Late stays in the pill and in the Delivery step", () => {
   const { view } = receiving();
-  const line = order("PO-1", "2026-12-02").lines[0];
-  const rows = view.inboundRows([order("PO-1", "2026-12-02")], "2026-12-08");
-  const lines = view.deliveryLines(order("PO-1", "2026-12-02"), rows[0]);
-  assert.deepEqual(Array.from(lines, (entry) => entry.text), ["24 of 30 kg received", "Due 2 Dec", "7 days late"]);
+  const late = order("PO-1", "2026-12-02", { days_late: 5 });
+  const line = late.lines[0];
+  const rows = view.inboundRows([late], "2026-12-08");
+  const lines = view.deliveryLines(late, rows[0]);
+  // the trail and the pill say the same count, in working days in full
+  assert.deepEqual(Array.from(lines, (entry) => entry.text), ["24 of 30 kg received", "Due 2 Dec", "5 working days late"]);
   assert.equal(lines[2].tone, "red");
-  assert.equal(view.inboundWord(rows[0], "2026-12-08").text, "Late · 6 days");
+  assert.equal(view.inboundWord(rows[0], "2026-12-08").text, "Late · 5 working days");
   assert.ok(line);
+});
+
+test("expected deliveries: past its date but no working day passed yet reads Late with no count, and 1 working day in the singular", () => {
+  const { view } = receiving();
+  const weekend = view.inboundRows([order("PO-1", "2026-12-11")], "2026-12-12");
+  assert.equal(view.inboundWord(weekend[0], "2026-12-12").text, "Late");
+  assert.deepEqual(Array.from(view.deliveryLines(order("PO-1", "2026-12-11"), weekend[0]), (entry) => entry.text), ["24 of 30 kg received", "Due 11 Dec"]);
+  const one = view.inboundRows([order("PO-1", "2026-12-11", { days_late: 1 })], "2026-12-14");
+  assert.equal(view.inboundWord(one[0], "2026-12-14").text, "Late · 1 working day");
 });
 
 test("receipt and quality check: the viewer who may inspect holds the status line with Record inspection, With you on Quality", () => {
