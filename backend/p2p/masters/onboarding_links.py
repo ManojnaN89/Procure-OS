@@ -87,20 +87,13 @@ def read(token: str, *, now: float | None = None) -> Link:
 
 def check(db: Session, link: Link, *, lock: bool = False) -> dict[str, Any]:
     """The link's invitation and company, if the link may still be used. Raises UsedLink once the form was sent."""
-    row = (
-        db.execute(
-            text(
-                "select l.id, l.used_at, l.superseded_at, l.sent_to, l.kind, l.issued_at, l.expires_at, i.id as invitation_id, "
-                "i.name, i.email, i.category_code, i.invited_by, i.invited_at, i.status, i.supplier_code, "
-                "i.more_message, (select coalesce(short_name, legal_name) from company limit 1) as company "
-                "from supplier_registration_link l join supplier_invitation i on i.id = l.invitation_id where l.id = :l"
-                + (" for update of l" if lock else "")
-            ),
-            {"l": link.id},
-        )
-        .mappings()
-        .first()
+    sql = (
+        "select l.id, l.used_at, l.superseded_at, l.sent_to, l.kind, l.issued_at, l.expires_at, i.id as invitation_id, "
+        "i.name, i.email, i.category_code, i.invited_by, i.invited_at, i.status, i.supplier_code, "
+        "i.more_message, (select coalesce(short_name, legal_name) from company limit 1) as company "
+        "from supplier_registration_link l join supplier_invitation i on i.id = l.invitation_id where l.id = :l"
     )
+    row = db.execute(text(sql + (" for update of l" if lock else "")), {"l": link.id}).mappings().first()
     if row is None or row["invitation_id"] != link.invitation_id:
         raise LinkError("this link is not valid", 400)
     if row["used_at"] is not None:

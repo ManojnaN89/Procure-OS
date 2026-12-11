@@ -98,7 +98,13 @@ def _results(db: Session, f: dict[str, Any]) -> list[tuple[str, str, str]]:
     elif why := reg.pan_holder_problem(pan, str(f["legal_form"] or "")):
         out.append(("pan_format", "flag", why))
     else:
-        out.append(("pan_format", "passed", f"{pan} · {reg.PAN_HOLDER.get(pan[3], 'holder type ' + pan[3])} (fourth letter {pan[3]})"))
+        out.append(
+            (
+                "pan_format",
+                "passed",
+                f"{pan} · {reg.PAN_HOLDER.get(pan[3], 'holder type ' + pan[3])} (fourth letter {pan[3]})",
+            )
+        )
     # PAN against GSTIN, and the GST registration itself
     if not gstin:
         out.append(("pan_gstin", "flag", "No GSTIN: the supplier is not registered for GST"))
@@ -115,12 +121,28 @@ def _results(db: Session, f: dict[str, Any]) -> list[tuple[str, str, str]]:
     elif why := reg.gst_state_problem(gstin, str(f["state_code"] or ""), names):
         out.append(("gst_state", "flag", why))
     elif pin_state and pin_state != gstin[:2]:
-        out.append(("gst_state", "flag", f"Pincode {f['pincode']} is in {names.get(pin_state, pin_state)}; the GSTIN is for {names.get(gstin[:2])}"))
+        out.append(
+            (
+                "gst_state",
+                "flag",
+                f"Pincode {f['pincode']} is in {names.get(pin_state, pin_state)}; the GSTIN is for {names.get(gstin[:2])}",
+            )
+        )
     else:
-        out.append(("gst_state", "passed", f"GSTIN {gstin[:2]} and pincode {f['pincode']} are both {names.get(gstin[:2], gstin[:2])}"))
+        out.append(
+            (
+                "gst_state",
+                "passed",
+                f"GSTIN {gstin[:2]} and pincode {f['pincode']} are both {names.get(gstin[:2], gstin[:2])}",
+            )
+        )
     # duplicates
     dups = _duplicates(db, f)
-    out.append(("duplicates", "flag", "; ".join(dups)) if dups else ("duplicates", "passed", "No other supplier has any of the three"))
+    out.append(
+        ("duplicates", "flag", "; ".join(dups))
+        if dups
+        else ("duplicates", "passed", "No other supplier has any of the three")
+    )
     # sanctions
     hit = prospects.sanction_match(db, [f["legal_name"], f["trade_name"], f["contact_name"]])
     listed = int(db.execute(text("select count(*) from sanction_entry")).scalar_one())
@@ -132,7 +154,9 @@ def _results(db: Session, f: dict[str, Any]) -> list[tuple[str, str, str]]:
         out.append(("sanctions", "passed", "No match for the company name or the contact"))
     # related party
     flags = prospects.flags_for(
-        db, {"email": f["email"], "phone": f["phone"], "address": f["address"], "pincode": f["pincode"]}, own=str(f["code"])
+        db,
+        {"email": f["email"], "phone": f["phone"], "address": f["address"], "pincode": f["pincode"]},
+        own=str(f["code"]),
     )
     out.append(("related_party", "flag", "; ".join(x.detail for x in flags)) if flags
                else ("related_party", "passed", "No match with staff, contacts, addresses or mail domains"))  # fmt: skip
@@ -159,26 +183,37 @@ def run_auto(db: Session, code: str, actor: Actor) -> list[dict[str, Any]]:
                 "values (:s, 'auto', :c, :r, :f, :g, :b) on conflict (supplier_code, kind, code) do update set "
                 "result = :r, found = :f, goes_to = :g, done_by = :b, done_at = now()"
             ),
-            {"s": code, "c": key, "r": result, "f": found, "g": MANAGER if result == "flag" else None, "b": actor.identity},
+            {
+                "s": code,
+                "c": key,
+                "r": result,
+                "f": found,
+                "g": MANAGER if result == "flag" else None,
+                "b": actor.identity,
+            },
         )
     flagged = [labels[k] for k, r, _ in results if r == "flag"]
     audit.record(
         db, actor, "supplier.auto_checks", "supplier", code,
         after={"passed": len(results) - len(flagged), "flags": flagged},
     )  # fmt: skip
-    return [{"code": k, "label": labels[k], "result": r, "found": s, "goes_to": MANAGER if r == "flag" else None} for k, r, s in results]
+    return [
+        {"code": k, "label": labels[k], "result": r, "found": s, "goes_to": MANAGER if r == "flag" else None}
+        for k, r, s in results
+    ]
 
 
 def flags(db: Session, code: str) -> list[str]:
     """What the automatic checks flagged, for the Manager's approval page: only a real risk is listed."""
-    return [
-        f"{labels.get(c, c)}: {found}"
-        for c, found in db.execute(
-            text("select code, found from supplier_review_check where supplier_code = :s and kind = 'auto' and result = 'flag' order by id"),
-            {"s": code},
-        )
-        for labels in [dict(AUTO_CHECKS)]
-    ]
+    labels = dict(AUTO_CHECKS)
+    rows = db.execute(
+        text(
+            "select code, found from supplier_review_check "
+            "where supplier_code = :s and kind = 'auto' and result = 'flag' order by id"
+        ),
+        {"s": code},
+    )
+    return [f"{labels.get(c, c)}: {found}" for c, found in rows]
 
 
 # ---- Finance's own checks ----------------------------------------------------------------------------------------
@@ -280,10 +315,14 @@ def finance_checks(db: Session, code: str) -> list[dict[str, Any]]:
     }
     return [
         {
-            "code": c, "label": w, "done": c in done, "found": done[c]["found"] if c in done else "",
+            "code": c,
+            "label": w,
+            "done": c in done,
+            "found": done[c]["found"] if c in done else "",
             "date": done[c]["done_at"].isoformat() if c in done else None,
             "document_id": done[c]["evidence_document_id"] if c in done else None,
-            "file": done[c]["filename"] if c in done else None, "needs_file": c in NEEDS_FILE,
+            "file": done[c]["filename"] if c in done else None,
+            "needs_file": c in NEEDS_FILE,
         }
         for c, w in applicable(f)
     ]
@@ -324,11 +363,22 @@ def checks_passed(db: Session, tenant: str, code: str, user_id: int, *, today: d
     if f["account_id"] and not f["bank_verified"]:
         evidence = _cheque(db, tenant, code)
         suppliers._verify_bank(  # noqa: SLF001 - the one bank verification, with the cheque the supplier sent
-            db, code, int(f["account_id"]), "cancelled_cheque", evidence, user_id, note="Bank call-back done",
+            db,
+            code,
+            int(f["account_id"]),
+            "cancelled_cheque",
+            evidence,
+            user_id,
+            note="Bank call-back done",
         )
     db.commit()
     result = documents.verify_many(
-        db, user(user_id), [code], method="Finance review of the registration", note="Checked against the originals", today=today
+        db,
+        user(user_id),
+        [code],
+        method="Finance review of the registration",
+        note="Checked against the originals",
+        today=today,
     )[0]
     if result["refused"]:
         raise SupplierError("; ".join(r["reason"] for r in result["refused"]), 403)
@@ -336,7 +386,13 @@ def checks_passed(db: Session, tenant: str, code: str, user_id: int, *, today: d
     method = "pan_and_gstin_online" if proofs else "call_back_registered_number"
     try:
         prospects.check_identity(
-            db, code, user_id, method=method, document_ids=proofs, note="Finance review: all checks done", onboarding=True
+            db,
+            code,
+            user_id,
+            method=method,
+            document_ids=proofs,
+            note="Finance review: all checks done",
+            onboarding=True,
         )
     except prospects.ProspectError as exc:
         raise SupplierError(str(exc), exc.status) from None
