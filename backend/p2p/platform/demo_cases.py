@@ -1194,7 +1194,7 @@ def _negotiation_rounds(run: _Run) -> None:
         # the supplier answers from its counter-offer page, as the portal does
         negotiations.respond(run.db, rfq, supplier, offer["id"], answer, Actor("service", f"supplier-portal:{supplier}"),
                              now, address=address, contact=contact)  # fmt: skip
-    run.db.commit()
+        run.db.commit()  # run.q starts from a clean session
     tab = run.call(BUYER, "GET", f"/api/rfqs/{rfq}/negotiation")
     states = {i["line"]: i["open"] for i in tab["items"]}
     if states.get(lines["RM-09"]) is not False or not states.get(lines["RM-08"]):
