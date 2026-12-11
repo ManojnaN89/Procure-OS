@@ -251,16 +251,17 @@ const PlanTrackerView = {
       ? UI.documentNumber(productCode, { href: `#/boms/${encodeURIComponent(productCode)}`, showType: false }) : this.esc(productCode || "");
     const expedition = detail.expedite;
     const expedite = expedition && (this.detailLink(`#/purchase-orders/${encodeURIComponent(expedition.no)}`) || expedition.contact);
-    const holds = waiting.map((part) => {
-      const name = this.esc(part.item_name);
-      if (!part.expected) return name;
-      const due = `${name} due ${UI.listDate(part.expected)}`;
-      return part.risk && part.need_by ? `<span class="pt-late">${due}, needed ${UI.listDate(part.need_by)}</span>` : due;
-    });
     const focus = this.purchaseFocus;
-    const summary = waiting.length
-      ? `<strong>Waiting for ${this.esc(plural(waiting.length, "part"))}</strong> · ${holds.slice(0, 2).join(" · ")}${holds.length > 2 ? ` · ${holds.length - 2} more` : ""}`
-      : detail.ready ? "<strong>All parts are ready to build</strong>" : "";
+    // the status line says what the purchases of the short parts stand at; the header and the trail say the rest
+    const approved = waiting.filter((part) => this.isApprovedNoPo(part));
+    const requestNos = [...new Set(approved.flatMap((part) => part.documents.filter((doc) => doc.kind === "request").map((doc) => doc.no)))];
+    const summary = approved.length
+      ? `${plural(approved.length, "part")} approved on ${requestNos.join(", ")}, no PO yet`
+      : waiting.length ? `Waiting for ${plural(waiting.length, "part")}` : detail.ready ? "All parts are ready to build" : "";
+    const check = (detail.trail || []).find((step) => step.name === "Store check" && !step.done && step.href);
+    const confirmHref = check && this.can("material.manage") ? this.detailLink(check.href) : "";
+    const action = confirmHref ? `<a class="btn btn-primary" href="${this.esc(confirmHref)}">Confirm stock check</a>`
+      : expedite ? `<a class="btn btn-primary" href="${this.esc(expedite)}" title="Ask the buyer to expedite">Follow up</a>` : "";
     OpsKit.loadStyles();
     host.innerHTML = `<article class="pt-order rec-page ops-record">
       ${UI.backLink("#/plan-tracker", "Production orders")}
@@ -269,10 +270,8 @@ const PlanTrackerView = {
         facts: [["Qty", this.esc(formatQty(order.qty, order.uom))], ["Plant", this.esc(order.plant_name || order.plant || "")],
           ["Build starts", detail.start_date ? UI.listDate(detail.start_date) : ""], ["Need by", order.need_by ? UI.listDate(order.need_by) : ""],
           ["Bill of material", bom]],
-        trail: this.detailTrail(detail.trail || []),
-        primary: expedite ? UI.nextStep("Follow up", { href: expedite, title: "Ask the buyer to expedite" }) : "",
       })}
-      ${summary ? `<p class="pt-order-hold">${summary}</p>` : ""}
+      ${this.detailTrail(detail.trail || [], { status: action ? OpsKit.statusLine([summary]) : "", action })}
       <section class="card pt-order-tabs">
         ${UI.tabs("ptOrderTabs", [
           { key: "parts", label: "Parts", count: parts.length, html: order.legacy ? this.legacyParts(order.components) : this.detailParts(order, parts) },
@@ -326,22 +325,33 @@ const PlanTrackerView = {
     return no ? UI.documentNumber(no, { href: this.detailLink(href), showType: false }) : "—";
   },
 
-  /** The order's one-line trail from the server's steps; "Store check" reads Stock check, a step with parts says how many. */
-  detailTrail(steps) {
+  /**
+   * The order's trail card from the server's steps: "Store check" reads Stock check, a step with parts says how many, the
+   * ERP file reads "From the ERP", and the stock check the viewer has to confirm says "With you". The status line (and its
+   * one button) is drawn only when there is an action.
+   */
+  detailTrail(steps, { status = "", action = "" } = {}) {
     if (!steps.length) return "";
     const names = { "Store check": ["Stock check", "Stock checked"], Released: ["Release", "Released"],
       "Parts bought": ["Parts bought", "Parts bought"], "Parts received": ["Parts received", "Parts received"] };
-    return OpsKit.trail(steps.map((step) => {
+    return OpsKit.trailCard(steps.map((step) => {
       const [current, total] = step.progress || [];
       const [name, doneName] = names[step.name] || [step.name, step.name];
+      const toConfirm = step.name === "Store check" && !step.done && step.href;
       return {
-        name, doneName, done: Boolean(step.done), part: Boolean(current && total && current < total),
+        name, doneName, done: Boolean(step.done), part: Boolean(current && total && current < total), now: Boolean(toConfirm),
         href: this.detailLink(step.href),
-        lines: [step.name === "Store check" && !step.done && step.href ? "to confirm" : "",
-          total ? `${current} of ${plural(total, "part")}` : "", step.at ? UI.listDate(OpsKit.day(step.at)) : "",
-          step.done && step.who ? this.esc(step.who) : ""].filter(Boolean),
+        lines: [toConfirm ? "To confirm" : "", total ? `${current} of ${plural(total, "part")}` : "", step.at ? UI.listDate(OpsKit.day(step.at)) : "",
+          step.done && step.who ? (step.who === "ERP file" ? "From the ERP" : OpsKit.person(step.who)) : "",
+          toConfirm && this.can("material.manage") ? OpsKit.withWho(Auth.me?.display_name) : ""].filter(Boolean),
       };
-    }), { label: "Production order progress" });
+    }), { label: "Production order progress", status, action });
+  },
+
+  /** A short part whose purchase request is approved and has no order yet (the request's own status word says Approved). */
+  isApprovedNoPo(part) {
+    const docs = part.documents || [];
+    return !part.ready && docs.some((doc) => doc.kind === "request" && doc.status === "Approved") && !docs.some((doc) => doc.kind === "po");
   },
 
   detailTable(label, columns, body) {
@@ -381,8 +391,9 @@ const PlanTrackerView = {
         <td class="num">${this.detailQty(part.set_aside)}</td><td>${part.documents.map((doc) =>
           `<div>${this.purchaseNumber(order, doc.no, doc.kind)} <span class="cell-muted">${this.esc(doc.status)}</span></div>`).join("") || "—"}</td>
         <td>${part.ready ? '<span class="cell-muted">—</span>' : this.detailDate(part.expected, part.need_by, late)}</td>
-        <td>${OpsKit.status(part.status, { act: late, tone: late ? "rejected" : part.tone,
-          reason: late && part.need_by ? `Needed ${UI.listDate(part.need_by)}` : "" })}</td></tr>`;
+        <td>${this.isApprovedNoPo(part) && !late ? OpsKit.status("Approved, no PO yet")
+          : OpsKit.status(part.status, { act: late, tone: late ? "rejected" : part.tone,
+            reason: late && part.need_by ? `Needed ${UI.listDate(part.need_by)}` : "" })}</td></tr>`;
     }).join("");
     return this.detailTable("Parts", [["Part"], ["Need", true], ["In stock", true], ["Set aside", true], ["Being bought"],
       ["Expected"], ["Status"]], body);

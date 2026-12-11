@@ -52,7 +52,7 @@ function tableBox() {
 }
 
 /** The kit, OpsKit, DocTimeline and the globals views use. `can` lists the permissions the person has. */
-function world({ can = [], extra = {} } = {}) {
+function world({ can = [], extra = {}, fin = false } = {}) {
   const base = {
     escapeHtml, rupeeDigits, formatRupees: badges("formatRupees"), tidyMoney: badges("tidyMoney"), formatQty,
     plural: (n, noun, many) => `${n} ${Number(n) === 1 ? noun : many || noun + "s"}`,
@@ -69,6 +69,8 @@ function world({ can = [], extra = {} } = {}) {
     money: (value) => value, recordBack: (href, label) => `<a class="back" href="${href}">${label}</a>`, placeNames: async () => new Map() };
   base.DocTimeline = load("doc-timeline.js", "DocTimeline", base);
   base.OpsKit = load("views/ops-kit.js", "OpsKit", base);
+  // the trail card of OpsKit is FinKit's; a test that draws one asks for it (the Finance tests load FinKit themselves)
+  if (fin) base.FinKit = load("views/fin-kit.js", "FinKit", { UI, escapeHtml });
   return base;
 }
 

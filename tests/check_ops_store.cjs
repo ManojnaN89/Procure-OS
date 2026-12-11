@@ -80,9 +80,8 @@ test("material request page: one primary named Issue for production, the rest un
   const globals = world();
   const view = run("views/material-requests.js", "MaterialRequestsView", globals);
   const [primary, more] = view.recordActions(mr("MR-1"), 0, true);
-  assert.match(primary, /btn-next"[^>]*data-mr="issue"/);
+  assert.match(primary, /btn btn-primary" data-mr="issue"/, "the primary sits on the trail card's status line");
   assert.match(primary, /aria-label="Issue for production"/);
-  assert.doesNotMatch(primary, /btn-primary/);
   assert.equal(more.length, 2);
   assert.match(more.join(""), /data-mr="part"[^>]*><i [^>]*><\/i>Issue part/);
   assert.match(more[1], /class="btn btn-sm is-danger" data-mr="cancel"[^>]*><i [^>]*><\/i>Cancel request/, "the destructive action is red and last");
@@ -116,7 +115,7 @@ test("stock checks: To confirm first, one Next step per row (Confirm for the sto
   assert.match(box.innerHTML, /btn btn-sm btn-next" data-row-open="">Confirm</);
   assert.doesNotMatch(box.innerHTML, /btn-primary|From stock<\/span>|To buy<\/span>|>View check|Confirm check/);
   assert.match(box.innerHTML, /data-filter-key="all"/);
-  assert.ok(box.innerHTML.lastIndexOf('data-filter-key="all"') > box.innerHTML.lastIndexOf('data-filter-key="rejected"'), "All is last");
+  assert.ok(box.innerHTML.indexOf('data-filter-key="all"') < box.innerHTML.indexOf('data-filter-key="pending"'), "All is first");
   view.canManage = false;
   view.coverageFilter = "all";
   view.list();
@@ -126,7 +125,7 @@ test("stock checks: To confirm first, one Next step per row (Confirm for the sto
 test("stock check page: Confirm is the one primary, named in full; Correct, Send back and Reject under More", () => {
   const { view } = checkView(() => true);
   const [primary, more] = view.headerActions(true);
-  assert.match(primary, /id="scConfirm"/);
+  assert.match(primary, /btn btn-primary" id="scConfirm"/, "the status line's button");
   assert.match(primary, /aria-label="Confirm and set aside"/);
   assert.equal(more.length, 3);
   assert.match(more.join(""), /data-check-change/);

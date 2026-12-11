@@ -87,10 +87,14 @@ const ReturnsView = {
     }
     if (holdRecord) {
       const excessLot = this.excessRows.find((row) => String(row.hold_id) === String(holdRecord.id));
-      body.innerHTML = Master.recordBack(this.holdsHref(), "On hold") + this.holdHeader(holdRecord) + UI.tabs("holdRecord", [
-        { key: "details", label: "Details", html: `${UI.card({ body: this.holdFacts(holdRecord) })}<div id="holdAction"></div><div id="excessAction"></div>` },
+      // who received and who inspected the goods are on the receipt (the hold only has its number)
+      const receipt = holdRecord.gr_no ? await API.getJSON(`/api/receipts/${encodeURIComponent(holdRecord.gr_no)}`).catch(() => null) : null;
+      if (!body.isConnected) return;
+      body.innerHTML = Master.recordBack(this.holdsHref(), "On hold") + this.holdHeader(holdRecord, receipt) + UI.tabs("holdRecord", [
+        { key: "details", label: "Decision", html: `<div id="holdAction"></div><div id="excessAction"></div>` },
         { key: "history", label: "History", html: DocTimeline.table(this.holdEvents(holdRecord), "Nothing has happened yet.", String(holdRecord.id)) },
       ], "details");
+      body.querySelector("h1")?.setAttribute("data-fixed-title", ""); // the menu tab must not rename the hold's own title
       if (holdRecord.source === "excess" && excessLot) this.excessAction(excessLot, (result, accepted) => {
         body.querySelector("#excessAction").innerHTML = UI.callout("success",
           accepted ? "Revision proposed" : "Return drafted",
@@ -297,25 +301,50 @@ const ReturnsView = {
     };
   },
 
-  /** The header of a hold's own page: the item, what is held, who owns it and the one next step. */
-  holdHeader(hold) {
+  /** The hold's number as the API gives it; until the series exists, "Hold" and its id. */
+  holdNumber(hold) {
+    return hold.no || hold.hold_no || `Hold ${hold.id}`;
+  },
+
+  /** The hold's title: its number, the item and the quantity still held. */
+  holdTitle(hold) {
+    return `${hold.item_name} · ${Master.qty(hold.left_qty, hold.uom)}`;
+  },
+
+  /** What the receipt line of this hold says: how many came, how many were rejected, by whom and when. */
+  holdLine(hold, receipt) {
+    return (receipt?.lines || []).find((line) => hold.gr_line_no == null || line.line_no === hold.gr_line_no);
+  },
+
+  /**
+   * The header of a hold's own page: the number, the item and quantity held, one fact row (receipt, supplier, since when,
+   * place, why), and the trail from delivery to outcome. The decision area below is the page's action, so there is no
+   * status line: the trail says where it stands and who has it ("With you").
+   */
+  holdHeader(hold, receipt = null) {
     const { owner, nextStep } = this.holdHandoff(hold);
     const step = this.holdStep(hold);
-    const receipt = hold.gr_no ? UI.documentNumber(hold.gr_no, {
-      href: Auth.can("grn.create", "po.create", "grn.inspect") ? "#/receiving/" + encodeURIComponent(hold.gr_no) : "" }) : "";
-    const tone = hold.quality === "blocked" ? "blocked" : "waiting";
+    const mayDecide = step.verb !== "View";
+    const line = this.holdLine(hold, receipt);
+    const receiptHref = Auth.can("grn.create", "po.create", "grn.inspect") ? "#/receiving/" + encodeURIComponent(hold.gr_no || "") : "";
+    const quality = ReceivingView.QUALITY[hold.quality] || UI.sentenceCase(String(hold.quality || "").replace(/_/g, " "));
     return UI.recordHeader({
-      number: hold.item_code, title: hold.item_name,
-      status: OpsKit.headerStatus(ReceivingView.QUALITY[hold.quality] || UI.sentenceCase(String(hold.quality || "").replace(/_/g, " ")), tone),
-      facts: [["Place", this.esc(this.place(hold.location_code, hold.location_name))], ["Receipt", receipt],
-        ["Still held", Master.qty(hold.left_qty, hold.uom)], ["Held since", hold.held_at ? this.day(hold.held_at) : ""], ["Owner", this.esc(owner)]],
-      trail: OpsKit.trail([
-        hold.gr_no && { name: "Goods received", done: true, href: Auth.can("grn.create", "po.create", "grn.inspect") ? "#/receiving/" + encodeURIComponent(hold.gr_no) : "" },
-        { name: "On hold", done: true, lines: [hold.held_at ? this.day(hold.held_at) : ""].filter(Boolean) },
-        { name: hold.source === "excess" ? "Buyer decision" : "Decision", done: false, title: nextStep, lines: [this.esc(owner)] },
-      ], { label: "Hold progress" }),
+      number: this.holdNumber(hold), title: this.holdTitle(hold),
+      status: OpsKit.headerStatus("On hold", "held", quality),
+      facts: [["From receipt", hold.gr_no ? UI.documentNumber(hold.gr_no, { href: receiptHref }) : ""], ["Supplier", this.esc(hold.supplier || "")],
+        ["Held since", hold.held_at ? this.day(hold.held_at) : ""], ["Place", this.esc(this.place(hold.location_code, hold.location_name))],
+        ["Reason", this.esc(hold.reason || "")]],
       primary: step.href ? UI.nextStep(step.verb, { href: step.href }) : "",
-    });
+    }) + OpsKit.trailCard([
+      hold.gr_no && { name: "Delivery", done: true, href: receiptHref,
+        lines: [receipt?.received_at && UI.listDate(OpsKit.day(receipt.received_at)), receipt?.received_by_name && OpsKit.person(receipt.received_by_name)].filter(Boolean) },
+      hold.gr_no && receipt && { name: "Quality", done: true, bad: Number(line?.rejected) > 0,
+        lines: [line && Number(line.rejected) > 0 ? { text: this.esc(`${formatQty(line.rejected)} of ${formatQty(line.received)} rejected`), tone: "red" } : "",
+          [receipt.inspected_at && UI.listDate(OpsKit.day(receipt.inspected_at)), receipt.inspected_by_name && OpsKit.person(receipt.inspected_by_name)].filter(Boolean).join(" · ")].filter(Boolean) },
+      { name: hold.source === "excess" ? "Buyer decision" : "Decision", now: true, title: nextStep,
+        lines: [`${Master.qty(hold.left_qty, hold.uom)} to decide`, mayDecide ? OpsKit.withWho(Auth.me?.display_name) : OpsKit.withWho(owner)] },
+      { name: "Outcome", lines: ["Return, accept or scrap"] },
+    ], { label: "Hold progress" });
   },
 
   /** The hold's own history (no timeline endpoint yet); switch here when one exists. */

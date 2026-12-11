@@ -20,7 +20,7 @@ const PoDeliveryView = {
     const single = open.length === 1 ? open[0] : null;
     const balance = single ? this.qty(single.still_due, single.uom) : plural(open.length, "line");
     const due = `${balance} still to come${po.due ? " by " + UI.listDate(po.due) : ""}`;
-    if (po.days_late) return [plural(po.days_late, "day") + " late", "blocked", due];
+    if (po.days_late) return [`Late · ${plural(po.days_late, "day")}`, "blocked", due];
     if (po.awaiting_delivery) {
       if (receipts.length) return ["Partly received", "waiting", due];
       if (po.dispatches.some((note) => note.in_transit_lines.length)) return ["On the way", "sent", due];
@@ -91,7 +91,7 @@ const PoDeliveryView = {
     const day = (date) => date ? UI.listDate(date) : "";
     const lines = (...values) => values.filter(Boolean).map((value) => escapeHtml(value));
     const dated = (name, date, by, href, doneName) => ({ name, doneName, done: Boolean(date), lines: lines(day(date), date && by), href });
-    const late = po.days_late ? plural(po.days_late, "day") + " late" : "";
+    const late = po.days_late ? `Late · ${plural(po.days_late, "day")}` : "";
     const noCheck = latestReceipt && !pending.length && !inspected.length;
     return OpsKit.trail([
       dated("Request", po.request_at, po.requester, requestHref),
@@ -128,7 +128,7 @@ const PoDeliveryView = {
 
   /** A line's delivery status: plain words, a chip only for a late line. */
   lineStatus(line) {
-    if (line.days_late) return OpsKit.status(plural(line.days_late, "day") + " late", { act: true, tone: "blocked" });
+    if (line.days_late) return OpsKit.status(`Late · ${plural(line.days_late, "day")}`, { act: true, tone: "blocked" });
     if (line.service) return OpsKit.status("Service", { reason: "The requester confirms this service" });
     const words = { open: "Expected", part_received: "Partly received", received: "Received", closed: "Closed", cancelled: "Cancelled" };
     const fallback = line.open ? Number(line.received_qty) > 0 ? "Partly received" : "Expected" : "Received";

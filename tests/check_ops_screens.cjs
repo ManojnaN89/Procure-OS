@@ -5,7 +5,7 @@ const test = require("node:test");
 const { world, load, listProblems } = require("./ops_support.cjs");
 
 const receiving = (can = [], extra = {}) => {
-  const globals = world({ can, extra: { Router: { context: {}, mayReadAutopilotLog: () => true }, Nav: {}, Labels: { term: () => "Location" }, statusBadge: String, ...extra } });
+  const globals = world({ can, fin: true, extra: { Router: { context: {}, mayReadAutopilotLog: () => true }, Nav: {}, Labels: { term: () => "Location" }, statusBadge: String, ...extra } });
   const view = load("views/receiving.js", "ReceivingView", globals);
   view.places = new Map();
   return { view, UI: globals.UI, OpsKit: globals.OpsKit };
@@ -20,7 +20,7 @@ test("expected deliveries: one Receive button per row for the store, a chip only
   const html = view.inboundTable(rows, "2026-12-09");
   assert.deepEqual(listProblems(html, { rows: 3 }), []);
   assert.equal((html.match(/>Receive</g) || []).length, 3);
-  assert.match(html, /3 days late/);
+  assert.match(html, /Late · 3 days/);
   assert.equal((html.match(/class="pill/g) || []).length, 1, "only the late delivery is a chip");
   assert.match(html, /data-column="promised"[^>]*>6 Dec</, "a short date");
   assert.doesNotMatch(html, /Action<|Dispatch note|Items still to come/);
@@ -100,7 +100,8 @@ test("the receipt page: header with at most five facts and one primary, tabs end
     received_by: "u1", received_by_name: "Rahul", received_at: "2026-12-07T05:00:00+00:00", location: "PLT", lines: [], returns: [] }, false);
   assert.match(html, /class="rec-std-head"/);
   assert.ok((html.slice(0, html.indexOf("</header>")).match(/<dt>/g) || []).length <= 5);
-  assert.equal((html.match(/btn-next/g) || []).length, 1, "one primary");
+  assert.equal((html.match(/btn btn-primary/g) || []).length, 1, "one primary, on the trail card's status line");
+  assert.doesNotMatch(html, /btn-next/);
   assert.match(html, /id="reverseBtn"/, "reversal stays, under More");
   assert.ok(html.indexOf('data-tab="history"') > html.indexOf('data-tab="delivery"'), "History is the last tab");
   assert.doesNotMatch(html, /Activity|data-record-activity|data-autopilot-activity/);
@@ -152,9 +153,9 @@ test("receipt statuses: the same words on the lists and the receipt page, the he
   assert.match(view.receiptState({ inspection: "passed", status: "posted" }), /status-plain"[^>]*>Accepted</);
   assert.match(view.receiptState({ inspection: "not_required", status: "posted" }), /status-plain"[^>]*>Received</);
   assert.match(view.receiptStatus({ inspection: "passed", status: "posted" }), /class="pill[^>]*>Accepted</);
-  const trail = view.receiptTrail({ inspection: "failed", status: "posted", po_no: "PO-1", received_at: "2026-12-07T04:30:00Z" });
-  assert.deepEqual([...trail.matchAll(/rec-step-name"[^>]*>([^<]+)</g)].map((m) => m[1]), ["PO", "Goods received", "Quality check", "In stock"]);
-  assert.match(trail, /is-done is-bad[^]*Quality check/);
+  const trail = view.receiptTrail({ inspection: "failed", status: "posted", po_no: "PO-1", received_at: "2026-12-07T04:30:00Z", lines: [] });
+  assert.deepEqual([...trail.matchAll(/rec-step-name"[^>]*>([^<]+)</g)].map((m) => m[1]), ["PO", "Delivery", "Quality", "Into stock"]);
+  assert.match(trail, /class="is-late"[^]*Quality/, "a failed inspection is the red step");
 });
 
 test("an expected delivery partly received says so, with what came on hover", () => {
