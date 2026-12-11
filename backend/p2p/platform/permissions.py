@@ -74,6 +74,8 @@ WHAT: dict[str, str] = {
     "budget.manage": "manage budgets",
     "team.reassign": "move purchase work between buyers",
     "sod.review": "review the monthly segregation-of-duties list",
+    "sod.review_manager": "review the Manager's own exceptions",
+    "budget.approve_large": "decide a budget top-up above the automatic limit",
     "gst.reconcile": "reconcile GST",
     "price.view": "see price reviews",
     "supplier.view": "see suppliers",

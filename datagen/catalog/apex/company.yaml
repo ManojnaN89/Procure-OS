@@ -171,6 +171,16 @@ sod_rules: |
   SOD-09,2,bank_changer,payer,needs_independent,2026-12-01,
   SOD-10,2,requester,receiver,allowed_logged,2026-12-01,
 
+# What a person may decide alone below the Manager (owner, 12 Dec; `small_decision_rule`, loaded by `demo reset`).
+# Every use needs a reason and lands on the Manager's monthly review. Always the Manager's, whatever the limits: a
+# stoppage risk, a safety, quality or tax must-have waived, a related supplier, deciding on your own request.
+small_decision_rules:
+  - {kind: award_other, code: SMALL-AWD, version: 1, effective_from: "2026-12-01", limits: {max_pct: "5", max_extra: "2500", max_award: "50000"}}
+  - {kind: late_quote, code: SMALL-LATE, version: 1, effective_from: "2026-12-01", limits: {buyer_max_days: "7", buyer_max_value: "25000"}}
+  - {kind: budget_topup, code: SMALL-BUD, version: 1, effective_from: "2026-12-01", limits: {auto_max: "25000", plant_pct: "90"}}
+  - {kind: price_rise, code: SMALL-PRICE, version: 1, effective_from: "2026-12-01", limits: {max_pct: "2", max_line: "2000", max_order_pct: "5"}}
+  - {kind: po_split, code: SMALL-SPLIT, version: 1, effective_from: "2026-12-01", limits: {window_days: "7"}}
+
 supplier_selection:
   effective_from: "2025-04-01"
   weights: {price: "50", delivery: "30", quality: "15", payment_terms: "5"}
