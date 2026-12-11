@@ -2177,6 +2177,11 @@ def _after_policy(db: Session, key: str, value: str) -> None:
         request_jobs.schedule(tenant)
     elif key == "receiving_buffer_days":
         material.check_after(db, tenant, material.all_places(db), why="the receiving buffer changed")
+    elif key == "negotiation_tolerance_pct":  # every target moved: plans waiting on the old ones close
+        from p2p.sourcing import negotiation_ask  # noqa: PLC0415 - sourcing builds on the platform
+
+        if negotiation_ask.close_stale_everywhere(db, business_today()):
+            db.commit()
 
 
 def _write_policy(

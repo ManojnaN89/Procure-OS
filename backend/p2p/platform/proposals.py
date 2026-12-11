@@ -431,15 +431,18 @@ def reject(db: Session, proposal_id: int, user_id: int, reason: str, *, now: dat
         db.commit()
 
 
-def withdraw(db: Session, proposal_id: int, user_id: int | None, note: str, *, commit: bool = True) -> None:
+def withdraw(
+    db: Session, proposal_id: int, user_id: int | None, note: str, *, commit: bool = True, stale: bool = False
+) -> None:
     """A proposal that is no longer needed (what it asked for was cancelled): it expires, and nobody has to decide it.
+    A stale one (its figures moved before anyone decided) is closed as withdrawn.
     With `commit=False` it is part of the caller's transaction: nothing is committed or rolled back here."""
     p = _load(db, proposal_id)
     if p.status != "pending":
         if commit:
             db.rollback()
         return
-    _set(db, proposal_id, "expired", user_id, datetime.now(UTC), note, commit=commit)
+    _set(db, proposal_id, "withdrawn" if stale else "expired", user_id, datetime.now(UTC), note, commit=commit)
 
 
 def expire_due(db: Session, now: datetime | None = None, *, action: str | None = None) -> int:

@@ -426,9 +426,12 @@ def after_portal_quote(db: Session, rfq_no: str) -> None:
 
 
 def _after_quote(db: Session, rfq_no: str) -> None:
-    """A quote changes the comparison: the ranking and the briefs are written again (sourcing/notes.py)."""
-    from p2p.sourcing import notes  # noqa: PLC0415 - sourcing builds on orders
+    """A quote changes the comparison: the ranking and the briefs are written again (sourcing/notes.py), and a
+    negotiation plan waiting for the Manager on the old walk-away is closed."""
+    from p2p.sourcing import negotiation_ask, notes  # noqa: PLC0415 - sourcing builds on orders
 
+    if negotiation_ask.close_stale(db, rfq_no, business_today()):
+        db.commit()
     notes.on_quote(db, rfq_no)
 
 

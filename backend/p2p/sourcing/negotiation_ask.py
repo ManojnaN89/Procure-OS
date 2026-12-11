@@ -21,7 +21,7 @@ from p2p.approvals import rules as approval_rules
 from p2p.approvals.workflow import org_code_of
 from p2p.formulas import message_leaks as leaks
 from p2p.formulas import negotiation as figures
-from p2p.formulas.calendar import IST
+from p2p.formulas.calendar import IST, business_today
 from p2p.formulas.money import format_inr, round_money
 from p2p.formulas.orders import net_unit_price
 from p2p.platform import audit, notifications, permissions, proposals, reference
@@ -297,6 +297,8 @@ def negotiation_slot(db: Session, no: str, supplier: str, today: date) -> dict[s
 def ask_approval(db: Session, tenant: str, no: str, req: AskRequest, actor: Actor, today: date) -> dict[str, Any]:
     """The buyer asks the Manager to approve the target and the walk-away of this item."""
     permissions.need(db, int(actor.id), "rfq.send", location=_location(db, no))
+    if close_stale(db, no, today):  # a plan on old figures closes before the buyer asks for the new ones
+        db.commit()
     item, _ = _find(db, no, req.line, req.supplier, today)
     state = approval_state(db, no, item, today)
     if not state["needed"]:
@@ -330,11 +332,69 @@ def may_approve(db: Session, payload: dict[str, Any], user_id: int) -> bool:
     return org_code_of(db, user_id) in {payload.get("approver"), payload.get("delegate")} - {None}
 
 
+def _stale_reason(items: list[dict[str, Any]], payload: dict[str, Any]) -> str | None:
+    """Why a plan proposal no longer matches its item's figures, or None while it still does."""
+    item = next((i for i in items if i["line"] == int(payload["line"])), None)
+    plan = item["plan"] if item else None
+    if not plan:
+        return "the item has no last price paid to negotiate from any more"
+    if (plan["target"], plan["walk_away"]) == (payload["target"], payload["walk_away"]):
+        return None
+    return (
+        f"the target or the walk-away moved (now {format_inr(Decimal(plan['target']))} and "
+        f"{format_inr(Decimal(plan['walk_away']))} a unit)"
+    )
+
+
+def is_current(db: Session, payload: dict[str, Any], today: date) -> bool:
+    """The plan's figures still match its item's (read only: the Manager's inbox hides one that moved)."""
+    items = negotiation_map.build(db, str(payload["rfq_no"]), today, can_send=True)["items"]
+    return _stale_reason(items, payload) is None
+
+
+def close_stale(db: Session, no: str, today: date) -> dict[int, str]:
+    """Pending plan proposals of this RFQ whose target or walk-away moved are withdrawn with the reason: nobody
+    approves old figures, and the buyer asks again for the new ones. The caller commits."""
+    pending = db.execute(
+        text(
+            "select id, payload from proposal where action = :a and status = 'pending' and payload->>'rfq_no' = :n"
+        ),
+        {"a": ACTION, "n": no},
+    ).all()  # fmt: skip
+    if not pending:
+        return {}
+    items = negotiation_map.build(db, no, today, can_send=True)["items"]
+    closed: dict[int, str] = {}
+    for pid, payload in pending:
+        why = _stale_reason(items, dict(payload))
+        if why:
+            proposals.withdraw(db, int(pid), None, f"closed: {why}", commit=False, stale=True)
+            closed[int(pid)] = why
+    return closed
+
+
+def close_stale_everywhere(db: Session, today: date) -> dict[int, str]:
+    """Every RFQ with a plan waiting for the Manager (a setting the figures follow changed). The caller commits."""
+    closed: dict[int, str] = {}
+    for (no,) in db.execute(
+        text("select distinct payload->>'rfq_no' from proposal where action = :a and status = 'pending'"), {"a": ACTION}
+    ).all():
+        closed |= close_stale(db, str(no), today)
+    return closed
+
+
 @proposals.guard(ACTION)
 def _guard(db: Session, payload: dict[str, Any], actor: Actor) -> None:
     if actor.kind != "user" or not may_approve(db, payload, int(actor.id)):
         who = award_approval.person(db, payload.get("approver"))
         raise permissions.PermissionDenied(f"the negotiation plan of {payload['rfq_no']} waits for {who}")
+    no, today = str(payload["rfq_no"]), business_today()
+    why = _stale_reason(negotiation_map.build(db, no, today, can_send=True)["items"], payload)
+    if why is None:
+        return
+    close_stale(db, no, today)  # this one and any other of the RFQ whose figures moved
+    db.commit()
+    raise proposals.StaleError(f"This plan is closed: {why}. The buyer asks again for the new figures.")
 
 
 @proposals.executor(ACTION)
