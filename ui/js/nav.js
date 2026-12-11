@@ -124,6 +124,9 @@ const Nav = {
       ["advances", "Advance payments", "payments", { section: "advances" }],
       ["bank-verification", "Bank account checks", "vendors", { needs: "supplier.verify_bank", section: "bank-changes" }],
     ] },
+    { key: "finance-suppliers", label: "Suppliers", icon: "users", roles: ["finance"], tabs: [
+      ["finance-suppliers", "Suppliers", "finance-suppliers"],
+    ] },
     { key: "reconciliation", label: "Reconciliation", icon: "scale", roles: ["ap", "finance", "payment_preparer"], disclosure: true, tabs: [
       ["grni", "Received, not invoiced", "reconciliation", { needs: "invoice.view payment.view", section: "grni" }],
       ["bank", "Bank lines", "reconciliation", { roles: ["finance", "payment_preparer"], needs: "payment.view payment.propose", section: "bank" }],
@@ -371,6 +374,8 @@ const Nav = {
       if (menu.key === "reports" && !holdsRole(menu.roles)) return [];
       // The checks moved into Suppliers. These other areas stay off the demo menu.
       if (["supplier-checks", "procurement-overview", "reports"].includes(menu.key)) return [];
+      // Finance has its own Suppliers page (owner, 12 Dec): the buying side's supplier pages stay off its menu
+      if (menu.key === "supplier-management" && financeView && !holdsRole(menu.roles)) return [];
       // Finance has Period close in its menu (owner, 11 Dec); the other pages of Budgets and period close stay off it
       if (menu.key === "budgets-period-close" && !(financeView && navigationRoles.has("finance"))) return [];
       const planning = menu.key === "material-planning";

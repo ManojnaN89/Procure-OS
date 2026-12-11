@@ -1072,6 +1072,71 @@ def _import_and_mail(run: _Run) -> None:
     run.out.cases["Supplier invoice email is missing its order reference"] = str(draft)
 
 
+def _onboarding(run: _Run) -> None:
+    """Three suppliers the Buyer invited, for Finance's Suppliers page: one not yet filled in, one waiting for Finance's
+    checks, and one with a red flag (the bank account is in another name) and two of Finance's four checks done. Each
+    has its own address, phone and bank account, so the only flag is the one meant."""
+    from p2p.formulas.gstin import gstin_check_char  # noqa: PLC0415
+    from p2p.masters import onboarding_links  # noqa: PLC0415
+
+    category = str(run.q("select code from item_category order by code limit 1")[0][0])
+
+    def invite(name: str, email: str) -> int:
+        made = run.call(
+            BUYER, "POST", "/api/supplier-invitations", {"name": name, "email": email, "category": category}
+        )
+        return int(made["id"])
+
+    def fill(invitation: int, email: str, pan: str, **over: str) -> str:
+        link = onboarding_links.issue(run.db, run.slug, invitation, "invite", email)
+        run.db.commit()
+        first = f"27{pan}1Z"
+        form = {
+            "legal_form": "pvt_ltd", "pan": pan, "gst_reg_type": "regular", "gstin": first + gstin_check_char(first),
+            "msme_category": "none", "address_line1": "Plot 22, MIDC Industrial Area", "city": "Nashik", "state_code": "27",
+            "pincode": "422007", "contact_designation": "Accounts manager", "email": email, "phone": "+91 00000 52100",
+            "account_no": "602000005210077", "account_no_confirm": "602000005210077", "ifsc": "ICIC0000521",
+            "declaration": "yes", **over,
+        }  # fmt: skip
+        pdf = ("document.pdf", b"%PDF-1.4 a synthetic document", "application/pdf")
+        files = {"pan_card": pdf, "gst_certificate": pdf, "cancelled_cheque": pdf}
+        if form.get("udyam_no"):
+            files["udyam_certificate"] = pdf
+        sent = run.client.post(f"/api/supplier-registration/{link}", data=form, files=files)
+        run.db.rollback()
+        if sent.status_code != 200:
+            raise demo.DemoError(f"the registration form gave {sent.status_code}: {sent.text[:200]}")
+        return str(sent.json()["reference"])
+
+    waiting = invite("Nashik Precision Castings", "accounts@nashikcastings.example")
+    run.out.cases["Supplier invited, not yet filled in"] = str(waiting)
+    clean = invite("Girnar Machine Tools", "accounts@girnartools.example")
+    code = fill(
+        clean, "accounts@girnartools.example", "AAFCG0000M", legal_name="Girnar Machine Tools Private Limited",
+        trade_name="Girnar Machine Tools", contact_name="Meena Joshi", account_holder="Girnar Machine Tools",
+    )  # fmt: skip
+    run.out.cases["New supplier waiting for Finance's checks"] = code
+    flagged = invite("Sahyadri Hardware", "accounts@sahyadrihardware.example")
+    code = fill(
+        flagged, "accounts@sahyadrihardware.example", "AABCS0000K", legal_name="Sahyadri Hardware Private Limited",
+        trade_name="Sahyadri Hardware", contact_name="Prakash Deshmukh", account_holder="Deshmukh Engineering Works",
+        udyam_no="UDYAM-MH-26-0000412", msme_category="small", phone="+91 00000 52200",
+        address_line1="Gat 118, Satpur MIDC",
+        account_no="602000005220088", account_no_confirm="602000005220088",
+    )  # fmt: skip
+    for check in ("gst_portal", "pan_status"):
+        done = run.client.post(
+            f"/api/supplier-invitations/{flagged}/checks/{check}",
+            data={"note": "Active, name matches"},
+            files={"file": ("lookup.pdf", b"%PDF-1.4 a synthetic screenshot", "application/pdf")},
+            headers=run.who(FINANCE),
+        )
+        run.db.rollback()
+        if done.status_code != 200:
+            raise demo.DemoError(f"the Finance check gave {done.status_code}: {done.text[:200]}")
+    run.out.cases["New supplier with a red flag (the bank holder is another name)"] = code
+
+
 def _configure_setting(db: Session, key: str, value: str) -> None:
     db.execute(text("update org_setting set value = :v where key = :k"), {"k": key, "v": value})
     audit.record(db, audit.SYSTEM, "demo.configure", "org_setting", key, after={"value": value})
@@ -1104,6 +1169,7 @@ def populate(slug: str = demo.MAIN) -> Populated:
             _payable(run)
             _blocked_and_held(run)
             _msme(run)
+            _onboarding(run)
             _buyer_queue(run)
             buyer_cases.populate(run)
             year.hand_over()

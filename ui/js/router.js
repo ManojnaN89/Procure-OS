@@ -11,6 +11,7 @@ const Router = {
     requisitions: RequisitionsView,
     vendors: VendorsView,
     "supplier-checks": SupplierChecksView,
+    "finance-suppliers": FinanceSuppliers,
     inventory: InventoryView,
     "material-requests": MaterialRequestsView,
     erp: ErpView,

@@ -58,17 +58,38 @@ def _clean(data: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def not_rejected(code_column: str) -> str:
+    """SQL: the supplier in `code_column` is not one whose registration Finance rejected. A rejected registration stays
+    on record but is never a duplicate or a related party of a new one, so the Buyer may invite the same PAN again
+    (owner, 12 Dec)."""
+    return (
+        f"not exists (select 1 from supplier_invitation ri where ri.supplier_code = {code_column} "  # noqa: S608 - a fixed column
+        "and ri.status = 'rejected')"
+    )
+
+
+def rejected_codes(db: Session) -> set[str]:
+    """The suppliers whose registration Finance rejected."""
+    return {
+        str(r[0])
+        for r in db.execute(text("select supplier_code from supplier_invitation where status = 'rejected'"))
+        if r[0]
+    }
+
+
 def _duplicate_of(db: Session, data: dict[str, Any], own: str | None = None) -> str | None:
     """A supplier that already has this GSTIN, this PAN (one PAN is one legal person, whatever the name: a blocked
-    supplier does not come back under another name, D-03 R7) or this bank account."""
+    supplier does not come back under another name, D-03 R7) or this bank account. A rejected registration is none."""
+    live = " and " + not_rejected("supplier.code")
     checks = []
     if data.get("gstin"):
-        checks.append(("select code from supplier where gstin = :v and code <> :o", data["gstin"], "GSTIN"))
+        checks.append(("select code from supplier where gstin = :v and code <> :o" + live, data["gstin"], "GSTIN"))  # noqa: S608
     if data.get("pan"):
-        checks.append(("select code from supplier where pan = :v and code <> :o", data["pan"], "PAN"))
+        checks.append(("select code from supplier where pan = :v and code <> :o" + live, data["pan"], "PAN"))  # noqa: S608
     if data.get("account_no"):
         checks.append((
-            "select supplier_code from supplier_bank_account where account_no = :v and supplier_code <> :o",
+            "select supplier_code from supplier_bank_account where account_no = :v and supplier_code <> :o and "  # noqa: S608
+            + not_rejected("supplier_bank_account.supplier_code"),
             data["account_no"], "bank account",
         ))  # fmt: skip
     for sql, value, what in checks:

@@ -67,19 +67,30 @@ def _clean(data: dict[str, Any]) -> dict[str, Any]:
 def refusal(db: Session, data: dict[str, Any]) -> str | None:
     """Why a supplier cannot be registered at all (R7): the same GSTIN, PAN or bank account as any supplier, or a name
     on the sanctions list. None when it may be."""
+    live = " and " + suppliers.not_rejected("supplier.code")
     checks = [
-        ("gstin", "select code from supplier where gstin = :v", "GSTIN"),
-        ("pan", "select code from supplier where pan = :v", "PAN (a PAN is one legal person)"),
-        ("account_no", "select supplier_code from supplier_bank_account where account_no = :v", "bank account"),
+        ("gstin", "select code from supplier where gstin = :v" + live, "GSTIN"),  # noqa: S608 - a fixed predicate
+        ("pan", "select code from supplier where pan = :v" + live, "PAN (a PAN is one legal person)"),  # noqa: S608
+        (
+            "account_no",
+            "select supplier_code from supplier_bank_account where account_no = :v and "  # noqa: S608
+            + suppliers.not_rejected("supplier_bank_account.supplier_code"),
+            "bank account",
+        ),
     ]
     for key, sql, what in checks:
         if data.get(key) and (found := db.execute(text(sql + " limit 1"), {"v": data[key]}).scalar()):
             status = db.execute(text("select status from supplier where code = :c"), {"c": found}).scalar()
             return f"same {what} as {found}" + (f", which is {status}" if status == "blocked" else "")
-    names = {str(data.get("legal_name") or "").lower(), str(data.get("trade_name") or "").lower()} - {""}
+    return sanction_match(db, [data.get("legal_name"), data.get("trade_name")])
+
+
+def sanction_match(db: Session, names: list[Any]) -> str | None:
+    """The sanctions-list entry one of these names is (or an alias of), as words; None when there is none."""
+    wanted = {str(n or "").strip().lower() for n in names} - {""}
     for name, aliases in db.execute(text("select name, aliases from sanction_entry")):
         listed = {str(name).lower()} | {a.strip().lower() for a in str(aliases or "").split(";") if a.strip()}
-        if names & listed:
+        if wanted & listed:
             return f"the name is on the sanctions list ({name})"
     return None
 
@@ -88,10 +99,11 @@ def flags_for(db: Session, data: dict[str, Any], own: str | None = None) -> list
     """Possible conflicts to review (R8): contacts, address or mail domain shared with another supplier or a member of
     staff. A match with a blocked supplier is always flagged as such."""
     status = {str(r[0]): str(r[1]) for r in db.execute(text("select code, status from supplier"))}
+    rejected = suppliers.rejected_codes(db)
     out: dict[tuple[str, str], Flag] = {}
 
     def add(kind: str, other: str, detail: str) -> None:
-        if other == own:
+        if other == own or other in rejected:
             return
         if status.get(other) == "blocked":
             kind = "blocked_match"
@@ -268,6 +280,11 @@ def _not_interested(db: Session, code: str, user_id: int, what: str) -> None:
         raise ProspectError(f"segregation of duties: the buyer who registered or invited {code} cannot {what}", 403)
 
 
+def refuse_interested(db: Session, code: str, user_id: int, what: str) -> None:
+    """Whoever registered or invited the supplier never does its checks (R3)."""
+    _not_interested(db, code, user_id, what)
+
+
 def verification_exclusions(db: Session, user_id: int) -> set[str]:
     """Suppliers this verifier created, imported or invited to quote."""
     identities = [person(db, user_id), f"user:{user_id}", str(user_id)]
@@ -293,8 +310,10 @@ def check_identity(
     document_ids: list[int],
     note: str,
     onboarding: bool = False,
+    via_review: bool = False,
 ) -> dict[str, Any]:
-    """Record the independent identity check of a draft or prospect before activation."""
+    """Record the independent identity check of a draft or prospect before activation. A supplier that came through
+    the registration form is checked on Finance's review page only (masters/onboarding_checks.py, `via_review`)."""
     if not permissions.can_anywhere(db, user_id, VERIFY):
         raise ProspectError("you need permission to verify suppliers", 403)
     row = db.execute(
@@ -309,6 +328,11 @@ def check_identity(
         raise ProspectError(f"{code} is {row[0]}; only drafts and prospects can have their identity checked", 409)
     if row[1] is not None:
         raise ProspectError(f"{code}'s identity is already checked", 409)
+    if (
+        not via_review
+        and db.execute(text("select 1 from supplier_invitation where supplier_code = :c"), {"c": code}).first()
+    ):
+        raise ProspectError(f"{code} registered through its invitation: Finance checks it on the Suppliers page", 409)
     method, note = method.strip(), note.strip()
     if not method:
         raise ProspectError("a verification method is needed")

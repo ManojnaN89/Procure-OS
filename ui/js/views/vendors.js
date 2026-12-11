@@ -66,7 +66,7 @@ const VendorsView = {
         <h1>${onboarding ? "Onboarding" : this.esc(Labels.term("supplier", 2))}</h1>
         ${canOnboard || this.may("supplier.verify_docs") ? `<div class="page-actions">${this.may("supplier.verify_docs")
           ? '<a class="btn" href="#/supplier-checks">Verify supplier documents</a>' : ""}${canOnboard
-          ? '<button type="button" class="btn btn-primary" id="newSupplierBtn">Add supplier</button>' : ""}</div>` : ""}
+          ? '<button type="button" class="btn" id="inviteSupplierBtn">Invite supplier</button><button type="button" class="btn btn-primary" id="newSupplierBtn">Add supplier</button>' : ""}</div>` : ""}
       </div>
       <div class="buying-list-tools">
       <div id="vendorFilters">${UI.filterChips({
@@ -90,6 +90,8 @@ const VendorsView = {
       if (!onboarding) this.status = status;
       this.loadList(wrap, status, onboarding);
     });
+    container.querySelector("#inviteSupplierBtn")?.addEventListener("click", (event) =>
+      SupplierInvite.open(container.querySelector("#supplierPreview"), event.currentTarget));
     const opener = container.querySelector("#newSupplierBtn");
     opener?.addEventListener("click", () => this.onboarding(container.querySelector("#supplierOnboarding"), opener));
     await this.loadList(wrap, initial, onboarding);

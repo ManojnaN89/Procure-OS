@@ -483,7 +483,7 @@ MENUS = {
     "Approver": ["Dashboard", "Master Data", "Suppliers", "Approvals"],
     "AP": ["Dashboard", "Invoices", "Overview"],
     # Period close is in the Finance menu (owner 11 Dec)
-    "Finance": ["Dashboard", "Payments", "Reconciliation", "Period close"],
+    "Finance": ["Dashboard", "Payments", "Suppliers", "Reconciliation", "Period close"],
 }
 
 
