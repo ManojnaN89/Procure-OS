@@ -84,6 +84,10 @@ people:
   - {code: U11, name: Ravi Shetty, designation: IT Support Engineer, department: ITO, manager: U08, limit: "0.00", login: itsupport, roles: [requester, quality]}
 
 # how a role named in an approval chain becomes a person (the approver_role table)
+# No Manager here: the monthly review of exceptions goes to the approver role (the Chief Financial Officer hold it at the top; owner, 12 Dec)
+role_permissions:
+  Approver: [sod.review]
+
 approver_roles:
   - [dept_head, department_head, null]
   - [buyer, designation, Buyer]
