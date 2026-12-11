@@ -81,7 +81,7 @@ def _price_rises(run: _Run) -> None:
         ("RM-10", "4", None, "Supplier price rise above the Buyer's limit, waiting for the Manager"),
     ):
         base = "85.00" if item == "RM-09" else "58.00"
-        po = run.buy(item, 40, date.fromisoformat(run.day(12)), story, requester=BUYER, quote=(anyone, base))
+        po = run.buy(item, 150, date.fromisoformat(run.day(12)), story, requester=BUYER, quote=(anyone, base))
         supplier = str(run.q("select supplier_code from po where no = :n", n=po)[0][0])
         line = int(run.q("select min(line_no) from po_line where po_no = :n", n=po)[0][0])
         price = Decimal(run.q("select unit_price from po_line where po_no = :n and line_no = :l", n=po, l=line)[0][0])
