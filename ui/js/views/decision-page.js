@@ -290,7 +290,7 @@ const DecisionPage = {
     const list = [...offers.values()].sort((a, b) => (a.rank || 99) - (b.rank || 99));
     const lead = list.find((o) => o.recommended);
     const summary = list.length ? `<p class="dec-line">${plural(list.length, "quote")}${lead ? ` · ${this.esc(lead.name)} ranked first` : ""}</p>` : "";
-    const quotes = list.length ? summary + this.table("Quotes", [{ key: "supplier", label: "Supplier", type: "supplier", width: 220 }, { key: "cost", label: "Total cost", type: "money" },
+    const quotes = list.length ? summary + this.table("Quotes", [{ key: "supplier", label: "Supplier", type: "supplier" }, { key: "cost", label: "Total cost", type: "money" },
       { key: "delivery", label: "Delivery", width: 200 }, { key: "payment", label: "Payment terms", width: 200 }, { key: "score", label: "Score", type: "count" },
       { key: "pick", label: "Pick", type: "status", width: 190 }], list.map((o) => ({ key: o.supplier_code, cells: {
       supplier: UI.tableText(o.name), cost: UI.listMoney(o.cost), delivery: UI.tableText(o.delivery || "—"), payment: UI.tableText(o.payment || "—"),
@@ -350,7 +350,7 @@ const DecisionPage = {
     const foot = picks.some(Boolean) ? [{ item: "Total before GST", amount: this.money(awarded.toFixed(2)) }] : [];
     const files = await this.requestFiles(rfq.request_no ? [rfq.request_no] : []);
     return [
-      { key: "quotes", label: "Quotes", count: quoted.length, html: summary + this.table("Quotes", [{ key: "supplier", label: "Supplier", type: "supplier", width: 220 },
+      { key: "quotes", label: "Quotes", count: quoted.length, html: summary + this.table("Quotes", [{ key: "supplier", label: "Supplier", type: "supplier" },
         { key: "cost", label: "Total cost", type: "money" }, { key: "delivery", label: "Delivery", type: "date" }, { key: "payment", label: "Payment terms", width: 130 },
         { key: "met", label: "Requirements met", width: 140 }, { key: "score", label: "Score", type: "count" }, { key: "pick", label: "Pick", type: "status", width: 190 }], rows) },
       { key: "items", label: "Items", count: (rfq.lines || []).length, html: this.table("Items", [{ key: "no", label: "#", width: 48 }, { key: "item", label: "Item" },

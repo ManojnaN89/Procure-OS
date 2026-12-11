@@ -223,6 +223,7 @@ settings:
   - [payment_run_otp_above, "0.00", "Approving a payment run above this total needs a one-time code (0: every run that pays money)"]
   - [tds_auto_confirm_zero, "true", "A zero TDS under the item category's own section needs no confirmation"]
   - [rtgs_from, "200000.00", "A payment above this goes by RTGS, else NEFT"]
+  - [receiver_may_inspect, "true", "Operations receives and inspects at the plant: the person who received the goods may inspect them (logged); never the requester, buyer or an approver of the order"]
   - [grn_edit_window_days, "3", Working days after posting in which the store may reverse a goods receipt; later the Manager approves]
   - [invoice_receipt_mailbox, invoices@apexpumps.example, Mailbox where supplier invoices arrive]
   - [request_mailbox, requests@apexpumps.example, Mailbox where staff email requests]

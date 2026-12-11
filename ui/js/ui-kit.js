@@ -702,7 +702,7 @@ const UI = {
    * `id` is a supplier ID (SUP-001), `gstin` a GSTIN, `count` a number of lines or items, `month` "Nov 2026".
    */
   COLUMN_WIDTHS: { select: 36, doc: 184, qty: 88, date: 96, month: 96, count: 80, id: 112, gstin: 160, person: 120, route: 96,
-    status: 152, money: 128, supplier: 150, next: 96 },
+    status: 152, money: 128, supplier: 232, next: 96 },
 
   /**
    * How a column's values line up, by what the column holds (the owner's rule, 11 Dec): text left; short values centred

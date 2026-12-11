@@ -56,7 +56,7 @@ test("a table puts the alignment on the whole column, header and cells, and the 
   assert.deepEqual([W.doc, W.qty, W.date, W.status, W.money, W.person], [184, 88, 96, 152, 128, 120]);
   assert.equal(W.next, 96, "the Action column holds its longest button");
   assert.match(html, /<col class="col-person" style="width:120px">/, "a column of real people can hide on a narrow laptop");
-  assert.doesNotMatch(html.match(/<col[^>]*width:150px[^>]*>/)[0], /col-person/, "a supplier is not a person: it never hides");
+  assert.doesNotMatch(html.match(/<col[^>]*width:232px[^>]*>/)[0], /col-person/, "a supplier is not a person: it never hides");
   assert.doesNotMatch(html, /data-column="who"[^>]*col-person/);
   const place = UI.dataTable({ label: "t", worklist: true, columns: [{ key: "p", label: "Place", type: "person" }], rows: [] });
   assert.doesNotMatch(place, /col-person/, "a place is not a person either");

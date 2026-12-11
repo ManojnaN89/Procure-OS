@@ -1,4 +1,4 @@
-/* The grouped side panel and the flush table (design-system §10, answer 7): header, AI line, labelled groups, folded change, buttons at the bottom. */
+/* The grouped side panel (design-system §10, answer 7): header, AI line, labelled groups, folded change, buttons at the bottom. */
 .suite-side-grouped .sp-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); padding: var(--space-4); }
 .sp-who { min-width: 0; }
 .sp-who h2 { margin: 0; font-size: 16px; line-height: 24px; font-weight: 600; overflow-wrap: anywhere; }
@@ -52,11 +52,6 @@
 .sp-group.is-flush { padding: 0; border-bottom: 0; }
 .sp-group.is-flush > h3 { margin: 0; padding: var(--space-4) var(--space-4) var(--space-2); }
 .sp-group.is-flush .sp-note { padding: 0 var(--space-4) var(--space-4); }
-
-/* A card that holds only a table has no padding; the first and last cell keep 16 so the first value lines up with the card title. */
-.card:has(> .suite-table-scroll) { padding: 0; }
-:is(.card > .suite-table-scroll) .suite-table :is(th, td):first-child { padding-inline-start: var(--space-4); }
-:is(.card > .suite-table-scroll) .suite-table :is(th, td):last-child { padding-inline-end: var(--space-4); }
 
 /* the toolbar of a list inside a configuration page: on the canvas, one row, no inset */
 .suite-list-toolbar.is-flat { flex-wrap: nowrap; padding: 0; margin-block-end: var(--space-3); }

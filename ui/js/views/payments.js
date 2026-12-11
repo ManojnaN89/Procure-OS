@@ -945,8 +945,7 @@ const PaymentsView = {
       ]) },
       hasLimit ? { label: `This year with ${supplier}`, html: UI.panelValue(esc(`${UI.money(row.year_total, true)} of ${UI.money(row.threshold, true)}`),
         { share, shareLabel: `${share}% of the yearly limit`, note: `${share}% of the yearly limit · this invoice included` }) } : null,
-      { label: "Tax on this invoice", html: `<div title="${esc(row.words || "")}">` + UI.panelValue(`${esc(UI.money(row.amount, true))}<span class="sp-muted"> · ${esc(why)}</span>`,
-        { note: "Worked out from the tax table, never typed" }) + "</div>" },
+      { label: "Tax on this invoice", html: `<div title="${esc(row.words || "")}">` + UI.panelValue(`${esc(UI.money(row.amount, true))}<span class="sp-muted"> · ${esc(why)}</span>`) + "</div>" },
     ].filter(Boolean);
     const choose = `<label class="field">Change the section to<select name="section"><option value="">Keep ${esc(code)}</option></select>
         <span class="help">The tax is worked out again from the table row of the new section</span></label>

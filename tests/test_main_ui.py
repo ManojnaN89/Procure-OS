@@ -1967,6 +1967,13 @@ def test_the_store_receives_on_the_order_page_and_quality_inspects_on_the_receip
     run = demo_cases._Run(slug)  # noqa: SLF001 - the demo's own API driver
     try:
         run.db.execute(text("update item set inspection_required = true where code in ('RM-03', 'RM-04')"))
+        # Apex lets the receiver inspect (receiver_may_inspect); this case is a company that does not
+        run.db.execute(
+            text(
+                "insert into org_setting (key, value) values ('receiver_may_inspect', 'false') "
+                "on conflict (key) do update set value = excluded.value"
+            )
+        )
         run.db.commit()
         request = run.stocked_request(
             [("RM-03", 10), ("RM-04", 20)], "Impellers for the receive page test", requester="Buyer"

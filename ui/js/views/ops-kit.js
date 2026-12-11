@@ -91,12 +91,9 @@ const OpsKit = {
     return UI.statusChip(text, tone, { act: true, reason });
   },
 
-  /**
-   * Styles of an Operations page: the record page trail, the few Operations rules (css/ops-pages.css) and, for now, the
-   * flush table card and the trail card that css/finance.css draws (kit gap: they belong in kit.css).
-   */
+  /** Styles of an Operations page: the record page trail and the few Operations rules (the trail card is in kit.css). */
   loadStyles() {
-    UI.loadStyles("/css/record-page.css", "/css/ops-pages.css", "/css/finance.css");
+    UI.loadStyles("/css/record-page.css", "/css/ops-pages.css");
   },
 
   /**

@@ -257,7 +257,7 @@ const RfqsView = {
       { key: "item", label: "Item" },
       { key: "qty", label: "Qty", type: "qty" },
       ...(state ? [] : [{ key: "quotes", label: "Quotes", type: "qty" }]),
-      { key: "supplier", label: "Supplier", type: "supplier", width: 150 },
+      { key: "supplier", label: "Supplier", type: "supplier" },
       ...(["award", "awarded"].includes(view) ? [] : [{ key: "due", label: "Quotes by", type: "date" }]),
       ...(state ? [{ key: "state", label: state, type: "status" }] : []),
       { key: "amount", label: "Value", type: "money" },

@@ -29,9 +29,6 @@ const ReceivingView = {
     failed: "Some rejected",
   },
 
-  /** A supplier's full name fits at 1366 (the kit's 150 cut "Shree Wires and Electricals Pvt Ltd"; kit gap: supplier width). */
-  SUPPLIER_WIDTH: 232,
-
   EXCESS: { waiting: "waiting for the buyer", accepted: "accepted by revision", returned: "sent back" },
 
   QUALITY: { quarantine: "Quarantine", blocked: "Blocked", usable: "Usable" },
@@ -284,7 +281,7 @@ const ReceivingView = {
       label: "Expected deliveries", empty: "No matching deliveries", worklist: true,
       columns: [
         { key: "order", label: "Number", type: "doc" }, { key: "items", label: "Item", sort: false },
-        { key: "qty", label: "Qty", type: "qty", sort: false }, { key: "supplier", label: "Supplier", type: "supplier", width: this.SUPPLIER_WIDTH },
+        { key: "qty", label: "Qty", type: "qty", sort: false }, { key: "supplier", label: "Supplier", type: "supplier" },
         { key: "promised", label: "Expected", type: "date" }, { key: "status", label: "Status", type: "status", width: 128 },
         UI.nextStepColumn(),
       ],
@@ -345,7 +342,7 @@ const ReceivingView = {
       label: "Goods receipts", empty: "No goods receipts", worklist: true,
       columns: [
         { key: "receipt", label: "Number", type: "doc" }, { key: "items", label: "Item", sort: false },
-        { key: "qty", label: "Qty", type: "qty", sort: false }, { key: "supplier", label: "Supplier", type: "supplier", width: this.SUPPLIER_WIDTH },
+        { key: "qty", label: "Qty", type: "qty", sort: false }, { key: "supplier", label: "Supplier", type: "supplier" },
         { key: "received", label: "Received", type: "date" }, { key: "quality", label: "Status", type: "status" },
         UI.nextStepColumn(),
       ],
@@ -413,7 +410,7 @@ const ReceivingView = {
         empty: rows.length ? "No matching receipts" : pending ? "No inspections pending" : inspection ? "No completed inspections" : "No goods receipts",
         columns: [
           { key: "receipt", label: "Number", type: "doc" }, { key: "items", label: "Item", sort: false },
-          { key: "qty", label: "Qty", type: "qty", sort: false }, { key: "supplier", label: "Supplier", type: "supplier", width: this.SUPPLIER_WIDTH },
+          { key: "qty", label: "Qty", type: "qty", sort: false }, { key: "supplier", label: "Supplier", type: "supplier" },
           pending ? { key: "needed", label: "Needed by", type: "date" } : { key: "inspected", label: "Inspected", type: "date" },
           { key: "quality", label: "Status", type: "status" }, UI.nextStepColumn(),
         ],

@@ -160,7 +160,7 @@ const ReturnsView = {
       label: "Supplier returns", worklist: true, empty: "No returns to supplier",
       columns: [
         { key: "number", label: "Number", type: "doc" }, { key: "item", label: "Item" }, { key: "qty", label: "Qty", type: "qty" },
-        { key: "supplier", label: "Supplier", type: "supplier", width: 150 }, { key: "raised", label: "Raised", type: "date" },
+        { key: "supplier", label: "Supplier", type: "supplier" }, { key: "raised", label: "Raised", type: "date" },
         { key: "status", label: "Status", type: "status" }, UI.nextStepColumn(),
       ],
       rows: rows.map((row) => ({
@@ -499,7 +499,7 @@ const ReturnsView = {
       label: "Extra goods", open: true, worklist: true, empty: result.reason || "No extra goods waiting",
       columns: [
         { key: "po", label: "Order", type: "doc" }, { key: "item", label: "Item" }, { key: "qty", label: "Qty", type: "qty" },
-        { key: "supplier", label: "Supplier", type: "supplier", width: 150 }, { key: "status", label: "Status", type: "status" },
+        { key: "supplier", label: "Supplier", type: "supplier" }, { key: "status", label: "Status", type: "status" },
         UI.nextStepColumn(),
       ],
       rows: rows.map((row) => ({
@@ -652,7 +652,7 @@ const ReturnsView = {
       label: "Supplier returns", open: true, worklist: true, empty: reason || (rows.length ? "No matching returns to supplier" : "No returns to supplier"),
       columns: [
         { key: "no", label: "Number", type: "doc" }, { key: "item", label: "Item" }, { key: "qty", label: "Qty", type: "qty" },
-        { key: "supplier", label: "Supplier", type: "supplier", width: 150 }, { key: "raised", label: "Raised", type: "date" },
+        { key: "supplier", label: "Supplier", type: "supplier" }, { key: "raised", label: "Raised", type: "date" },
         { key: "status", label: "Status", type: "status" },
         ...(money ? [{ key: "amount", label: "Credit", type: "money" }] : []), UI.nextStepColumn(),
       ],
