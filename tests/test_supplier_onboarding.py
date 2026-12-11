@@ -9,16 +9,17 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+from test_autopilot_supplier_controls import People, people  # noqa: F401 - fixture
+from test_sourcing import Outbox, db, outbox  # noqa: F401 - fixtures
+
 from p2p.formulas.gstin import gstin_check_char
 from p2p.main import app
 from p2p.masters import onboarding_links as links
 from p2p.masters import supplier_status
 from p2p.platform import routing, tenants
 from p2p.platform.sod import user
-from sqlalchemy import text
-from sqlalchemy.orm import Session
-from test_autopilot_supplier_controls import People, people  # noqa: F401 - fixture
-from test_sourcing import Outbox, db, outbox  # noqa: F401 - fixtures
 
 client = TestClient(app)
 PDF = b"%PDF-1.4 a document"
@@ -32,10 +33,7 @@ GOOD = {
     "email": "accounts@bhimafasteners.example", "phone": "+91 00000 41234", "account_holder": "Bhima Fasteners",
     "account_no": "50200000412345", "account_no_confirm": "50200000412345", "ifsc": "HDFC0000412", "declaration": "yes",
 }  # fmt: skip
-FILES = {
-    k: (f"{k}.pdf", PDF, "application/pdf")
-    for k in ("pan_card", "gst_certificate", "cancelled_cheque")
-}
+FILES = {k: (f"{k}.pdf", PDF, "application/pdf") for k in ("pan_card", "gst_certificate", "cancelled_cheque")}
 
 
 @pytest.fixture
@@ -56,9 +54,7 @@ def world(people: People, outbox: Outbox) -> Iterator[tuple[People, Outbox]]:  #
     yield people, outbox
 
 
-def _invite(
-    p: People, email: str = "accounts@bhimafasteners.example", category: str = "C1"
-) -> int:
+def _invite(p: People, email: str = "accounts@bhimafasteners.example", category: str = "C1") -> int:
     made = client.post(
         "/api/supplier-invitations",
         json={"name": "Bhima Fasteners", "email": email, "category": category},
@@ -96,12 +92,8 @@ def _registered(p: People, box: Outbox, **over: str) -> tuple[int, str, str]:
     return inv, token, sent.json()["reference"]
 
 
-def _detail(
-    p: People, inv: int, who: int | None = None, role: str = "Finance"
-) -> dict[str, Any]:
-    r = client.get(
-        f"/api/supplier-invitations/{inv}", headers=p.h(who or p.finance, role)
-    )
+def _detail(p: People, inv: int, who: int | None = None, role: str = "Finance") -> dict[str, Any]:
+    r = client.get(f"/api/supplier-invitations/{inv}", headers=p.h(who or p.finance, role))
     assert r.status_code == 200, r.text
     return r.json()
 
@@ -139,17 +131,9 @@ def test_the_buyer_invites_and_the_supplier_gets_a_one_time_link(
         {"i": inv},
     ).one()
     assert tuple(row) == ("invited", "BY1")
-    assert (
-        p.db.execute(
-            text("select count(*) from audit_event where action = 'supplier.invite'")
-        ).scalar_one()
-        == 1
-    )
+    assert p.db.execute(text("select count(*) from audit_event where action = 'supplier.invite'")).scalar_one() == 1
     state = client.get(f"/api/supplier-registration/{_token(box)}").json()
-    assert (
-        state["state"] == "form"
-        and state["values"]["email"] == "accounts@bhimafasteners.example"
-    )
+    assert state["state"] == "form" and state["values"]["email"] == "accounts@bhimafasteners.example"
     assert state["invited_by"] == "Buyer" and state["category"]
 
 
@@ -159,12 +143,7 @@ def test_only_a_buyer_invites_and_the_details_are_checked(
     p, _ = world
     body = {"name": "X", "email": "x@x.example", "category": "C1"}
 
-    assert (
-        client.post(
-            "/api/supplier-invitations", json=body, headers=p.h(p.finance, "Finance")
-        ).status_code
-        == 403
-    )
+    assert client.post("/api/supplier-invitations", json=body, headers=p.h(p.finance, "Finance")).status_code == 403
     bad = client.post(
         "/api/supplier-invitations",
         json={**body, "email": "nope"},
@@ -185,10 +164,7 @@ def test_a_changed_or_expired_link_opens_nothing(world: tuple[People, Outbox]) -
     token = _token(box)
     body, _, signature = token.partition(".")
 
-    assert (
-        client.get(f"/api/supplier-registration/{body}.{signature[:-3]}AAA").status_code
-        == 400
-    )
+    assert client.get(f"/api/supplier-registration/{body}.{signature[:-3]}AAA").status_code == 400
     assert client.get("/api/supplier-registration/not-a-token").status_code == 400
     tenant, link_id, inv, _ = links.SIGNER.read(token)
     old = links.SIGNER.sign([tenant, link_id, inv, 1])
@@ -226,15 +202,8 @@ def test_the_form_shows_every_problem_and_the_link_is_not_used(
         "gst_certificate",
     } <= set(problems)
     assert "Karnataka" in problems["pincode"]
-    assert (
-        p.db.execute(
-            text("select count(*) from supplier where legal_name like 'Bhima%'")
-        ).scalar_one()
-        == 0
-    )
-    assert (
-        client.get(f"/api/supplier-registration/{token}").json()["state"] == "form"
-    )  # still open
+    assert p.db.execute(text("select count(*) from supplier where legal_name like 'Bhima%'")).scalar_one() == 0
+    assert client.get(f"/api/supplier-registration/{token}").json()["state"] == "form"  # still open
     live = client.post(
         f"/api/supplier-registration/{token}/validate",
         json={"values": {**GOOD, "pan": "AABCB0000"}, "files": []},
@@ -265,16 +234,12 @@ def test_a_good_form_makes_the_supplier_and_the_link_works_once(
     inv, token, code = _registered(p, box)
 
     row = p.db.execute(
-        text(
-            "select status, registered_by, invited_by, gstin from supplier where code = :c"
-        ),
+        text("select status, registered_by, invited_by, gstin from supplier where code = :c"),
         {"c": code},
     ).one()
     assert tuple(row) == ("draft", "BY1", "BY1", GSTIN)
     assert p.db.execute(
-        text(
-            "select account_no, verified, holder_name from supplier_bank_account where supplier_code = :c"
-        ),
+        text("select account_no, verified, holder_name from supplier_bank_account where supplier_code = :c"),
         {"c": code},
     ).one() == ("50200000412345", False, "Bhima Fasteners")
     assert (
@@ -286,29 +251,20 @@ def test_a_good_form_makes_the_supplier_and_the_link_works_once(
     )
     assert (
         p.db.execute(
-            text(
-                "select count(*) from audit_event where entity_id = :c and action = 'supplier.registration_received'"
-            ),
+            text("select count(*) from audit_event where entity_id = :c and action = 'supplier.registration_received'"),
             {"c": code},
         ).scalar_one()
         == 1
     )
     assert (
-        p.db.execute(
-            text("select status from supplier_invitation where id = :i"), {"i": inv}
-        ).scalar_one()
+        p.db.execute(text("select status from supplier_invitation where id = :i"), {"i": inv}).scalar_one()
         == "received"
     )
     # opening it again shows it was received, and a second send changes nothing
     again = client.get(f"/api/supplier-registration/{token}").json()
     assert again["state"] == "received" and again["reference"] == code
     assert _send(token).status_code == 409
-    assert (
-        p.db.execute(
-            text("select count(*) from supplier where pan = 'AABCB0000F'")
-        ).scalar_one()
-        == 1
-    )
+    assert p.db.execute(text("select count(*) from supplier where pan = 'AABCB0000F'")).scalar_one() == 1
 
 
 # ---- the automatic checks --------------------------------------------------------------------------------------------
@@ -323,20 +279,9 @@ def test_the_free_checks_flag_a_risk_and_pass_a_clean_supplier(
     detail = _detail(p, inv)
 
     by = {c["code"]: c for c in detail["auto"]}
-    assert (
-        len(by) == 7
-        and by["bank_holder"]["result"] == "flag"
-        and by["bank_holder"]["goes_to"] == "Manager"
-    )
-    assert (
-        by["pan_format"]["result"]
-        == by["pan_gstin"]["result"]
-        == by["gst_state"]["result"]
-        == "passed"
-    )
-    assert (
-        by["duplicates"]["result"] == "passed" and by["sanctions"]["result"] == "passed"
-    )
+    assert len(by) == 7 and by["bank_holder"]["result"] == "flag" and by["bank_holder"]["goes_to"] == "Manager"
+    assert by["pan_format"]["result"] == by["pan_gstin"]["result"] == by["gst_state"]["result"] == "passed"
+    assert by["duplicates"]["result"] == "passed" and by["sanctions"]["result"] == "passed"
     assert detail["flags"] == 1
     clean = _registered(p, box, pan="AABCB0000F")  # the same PAN again: a duplicate
     dup = {c["code"]: c for c in _detail(p, clean[0])["auto"]}["duplicates"]
@@ -360,14 +305,8 @@ def test_a_pan_that_does_not_fit_the_legal_form_and_a_missing_gstin_are_flags(
 
     auto = {c["code"]: c for c in _detail(p, inv)["auto"]}
 
-    assert (
-        auto["pan_format"]["result"] == "flag"
-        and "fourth letter P" in auto["pan_format"]["found"]
-    )
-    assert (
-        auto["pan_gstin"]["result"] == "flag"
-        and "not registered for GST" in auto["pan_gstin"]["found"]
-    )
+    assert auto["pan_format"]["result"] == "flag" and "fourth letter P" in auto["pan_format"]["found"]
+    assert auto["pan_gstin"]["result"] == "flag" and "not registered for GST" in auto["pan_gstin"]["found"]
 
 
 def test_a_sanctioned_name_and_a_shared_contact_are_flagged(
@@ -381,19 +320,12 @@ def test_a_sanctioned_name_and_a_shared_contact_are_flagged(
     )
     p.db.commit()
     inv, _, _ = _registered(p, box, email="sales@s1.example")
-    p.db.execute(
-        text(
-            "update supplier_contact set email = 'sales@s1.example' where supplier_code = 'S1'"
-        )
-    )
+    p.db.execute(text("update supplier_contact set email = 'sales@s1.example' where supplier_code = 'S1'"))
     p.db.commit()
 
     auto = {c["code"]: c for c in _detail(p, inv)["auto"]}
 
-    assert (
-        auto["sanctions"]["result"] == "flag"
-        and "sanctions list" in auto["sanctions"]["found"]
-    )
+    assert auto["sanctions"]["result"] == "flag" and "sanctions list" in auto["sanctions"]["found"]
 
 
 # ---- Finance's review ------------------------------------------------------------------------------------------------
@@ -429,13 +361,8 @@ def test_finance_checks_then_passes_and_the_manager_approves(
         is True
     )
     # the Manager's page shows the risk, then approves in one step
-    page = client.get(
-        f"/api/approvals/decision/supplier/{code}", headers=p.h(p.pm, "Approver")
-    ).json()
-    assert (
-        any("Bank holder" in f["text"] for f in page["flags"])
-        and page["can"]["approve"] is True
-    )
+    page = client.get(f"/api/approvals/decision/supplier/{code}", headers=p.h(p.pm, "Approver")).json()
+    assert any("Bank holder" in f["text"] for f in page["flags"]) and page["can"]["approve"] is True
     done = client.post(
         "/api/supplier-onboarding/activate",
         json={"supplier_codes": [code], "reason": "Checked"},
@@ -459,9 +386,7 @@ def test_a_clean_supplier_shows_no_flags_to_the_manager(
         == 200
     )
 
-    page = client.get(
-        f"/api/approvals/decision/supplier/{code}", headers=p.h(p.pm, "Approver")
-    ).json()
+    page = client.get(f"/api/approvals/decision/supplier/{code}", headers=p.h(p.pm, "Approver")).json()
 
     assert page["flags"] == [] and page["can"]["approve"] is True
 
@@ -496,12 +421,7 @@ def test_the_inviter_cannot_check_and_the_checker_cannot_activate(
         ).status_code
         == 403
     )
-    assert (
-        client.post(
-            f"/api/supplier-invitations/{inv}/checks-passed", headers=buyer
-        ).status_code
-        == 403
-    )
+    assert client.post(f"/api/supplier-invitations/{inv}/checks-passed", headers=buyer).status_code == 403
     assert (
         client.post(
             f"/api/supplier-invitations/{inv}/ask-more",
@@ -584,9 +504,7 @@ def test_the_call_back_must_not_be_to_the_number_on_the_form(
         headers=p.h(p.finance, "Finance"),
     )
 
-    assert (
-        same.status_code == 422 and "not the one on the form" in same.json()["detail"]
-    )
+    assert same.status_code == 422 and "not the one on the form" in same.json()["detail"]
     assert no_file.status_code == 422
 
 
@@ -609,10 +527,7 @@ def test_ask_for_more_sends_a_fresh_link_and_the_old_one_stops(
     assert asked.status_code == 200, asked.text
     fresh = _token(box)
     assert fresh != old_token and "clearer GST certificate" in box.sent[-1]["body"]
-    assert (
-        client.get(f"/api/supplier-registration/{old_token}").json()["state"]
-        == "received"
-    )  # used earlier
+    assert client.get(f"/api/supplier-registration/{old_token}").json()["state"] == "received"  # used earlier
     state = client.get(f"/api/supplier-registration/{fresh}").json()
     assert (
         state["state"] == "form"
@@ -629,10 +544,7 @@ def test_ask_for_more_sends_a_fresh_link_and_the_old_one_stops(
     )
     assert again.status_code == 200, again.text
     detail = _detail(p, inv)
-    assert (
-        detail["stage"] == "checks"
-        and {c["code"]: c["done"] for c in detail["finance"]}["bank_callback"] is False
-    )
+    assert detail["stage"] == "checks" and {c["code"]: c["done"] for c in detail["finance"]}["bank_callback"] is False
     assert {c["code"]: c["done"] for c in detail["finance"]}["gst_portal"] is True
     # a newer link replaces an unused older one
     second = client.post(
@@ -667,9 +579,7 @@ def test_reject_takes_the_supplier_out_of_every_queue(
     assert gone.status_code == 200
     assert code not in {r["id"] for r in supplier_status.new_suppliers(p.db)}
     assert _detail(p, inv)["stage"] == "rejected"
-    listed = client.get(
-        "/api/supplier-invitations", headers=p.h(p.finance, "Finance")
-    ).json()
+    listed = client.get("/api/supplier-invitations", headers=p.h(p.finance, "Finance")).json()
     assert any(c["id"] == inv and c["stage"] == "rejected" for c in listed["cases"])
     assert (
         client.post(
@@ -687,12 +597,8 @@ def test_the_list_and_the_record_never_show_a_whole_account_number(
     p, box = world
     inv, _, _ = _registered(p, box)
 
-    listed = client.get(
-        "/api/supplier-invitations", headers=p.h(p.finance, "Finance")
-    ).text
-    detail = client.get(
-        f"/api/supplier-invitations/{inv}", headers=p.h(p.finance, "Finance")
-    ).text
+    listed = client.get("/api/supplier-invitations", headers=p.h(p.finance, "Finance")).text
+    detail = client.get(f"/api/supplier-invitations/{inv}", headers=p.h(p.finance, "Finance")).text
 
     assert "50200000412345" not in listed + detail and "****2345" in detail
     audit = p.db.execute(
@@ -716,11 +622,7 @@ def test_a_link_of_one_company_reads_and_writes_nothing_of_another(
     assert tenants.create_tenant(other, load_reference=False).ok
     try:
         with Session(routing.engine_for(other)) as b:
-            b.execute(
-                text(
-                    "insert into item_category (code, name) values ('C1', 'Other category')"
-                )
-            )
+            b.execute(text("insert into item_category (code, name) values ('C1', 'Other category')"))
             b.execute(
                 text(
                     "insert into supplier_invitation (name, email, category_code, invited_by) values ('Rival Ltd', 'rival@x.example', 'C1', 'U9')"
@@ -732,16 +634,8 @@ def test_a_link_of_one_company_reads_and_writes_nothing_of_another(
         assert state["values"]["legal_name"] == "Bhima Fasteners"
         assert _send(token).status_code == 200
         with Session(routing.engine_for(other)) as b:
-            assert (
-                b.execute(
-                    text("select count(*) from supplier where legal_name like 'Bhima%'")
-                ).scalar_one()
-                == 0
-            )
-            assert (
-                b.execute(text("select status from supplier_invitation")).scalar_one()
-                == "invited"
-            )
+            assert b.execute(text("select count(*) from supplier where legal_name like 'Bhima%'")).scalar_one() == 0
+            assert b.execute(text("select status from supplier_invitation")).scalar_one() == "invited"
         # a link made for company B that names a link A owns reads nothing there
         _tenant, _link_id, inv, expires = links.SIGNER.read(token)
         forged = links.SIGNER.sign([other, 9999, inv, expires])
@@ -772,6 +666,10 @@ def test_a_rejected_registration_frees_its_pan_gstin_and_account_for_a_new_invit
         ).status_code
         == 200
     )
+    p.db.rollback()
+    same = {"pan": GOOD["pan"], "gstin": GSTIN, "account_no": GOOD["account_no"]}
+    assert prospects.refusal(p.db, same) is None  # a buyer may add it as a prospect too
+    assert suppliers._duplicate_of(p.db, same) is None
 
     # the Buyer invites the same company again, and it sends the same PAN, GSTIN, bank account and contact
     again, _, new = _registered(p, box)
@@ -783,24 +681,10 @@ def test_a_rejected_registration_frees_its_pan_gstin_and_account_for_a_new_invit
     assert auto["related_party"]["result"] == "passed", auto["related_party"]
     assert old not in str(detail["auto"])
     assert detail["stage"] == "checks"
-    assert (
-        prospects.refusal(
-            p.db, {"pan": GOOD["pan"], "gstin": GSTIN, "account_no": GOOD["account_no"]}
-        )
-        is None
-    )
-    assert (
-        suppliers._duplicate_of(
-            p.db, {"pan": GOOD["pan"], "account_no": GOOD["account_no"]}, own=new
-        )
-        is None
-    )
+    assert suppliers._duplicate_of(p.db, same, own=new) is None
     # the rejected one stays rejected, and a live supplier with the same PAN still counts
     assert _detail(p, first)["stage"] == "rejected"
-    assert (
-        suppliers._duplicate_of(p.db, {"pan": GOOD["pan"]}, own=None)
-        == f"{new} already has this PAN"
-    )
+    assert suppliers._duplicate_of(p.db, {"pan": GOOD["pan"]}, own=None) == f"{new} already has this PAN"
 
 
 def test_whoever_recorded_a_finance_check_never_activates(
@@ -840,9 +724,7 @@ def test_the_inviter_is_refused_for_segregation_not_for_a_missing_permission(
         headers=p.h(p.buyer, "Buyer"),
     )
 
-    assert r.status_code == 403 and "segregation of duties" in r.json()["detail"], (
-        r.text
-    )
+    assert r.status_code == 403 and "segregation of duties" in r.json()["detail"], r.text
 
 
 def test_the_bank_account_sent_on_the_form_is_audited_masked(
@@ -859,16 +741,11 @@ def test_the_bank_account_sent_on_the_form_is_audited_masked(
         {"c": code},
     ).scalars().all()  # fmt: skip
     bank = p.db.execute(
-        text(
-            "select after from audit_event where action = 'supplier.bank_submitted' and entity_id = :c"
-        ),
+        text("select after from audit_event where action = 'supplier.bank_submitted' and entity_id = :c"),
         {"c": code},
     ).scalar_one()
 
-    assert (
-        bank["account"] == "****2345 HDFC0000412"
-        and bank["holder"] == GOOD["account_holder"]
-    )
+    assert bank["account"] == "****2345 HDFC0000412" and bank["holder"] == GOOD["account_holder"]
     assert not any(GOOD["account_no"] in row for row in rows)
 
 
@@ -920,9 +797,7 @@ def test_a_body_without_its_length_and_unreadable_checks_are_refused(
     assert unreadable.status_code == 400
     assert checked.status_code == 200
     p.db.rollback()
-    assert (
-        p.db.execute(text("select count(*) from audit_event")).scalar_one() == before
-    )  # checking writes nothing
+    assert p.db.execute(text("select count(*) from audit_event")).scalar_one() == before  # checking writes nothing
     assert client.get(f"/api/supplier-registration/{token}").json()["state"] == "form"
 
 
