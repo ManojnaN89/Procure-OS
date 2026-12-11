@@ -1228,7 +1228,8 @@ def decide(
     if small is not None and not small.verdict.within:
         # above the buyer's limit, or a contract item: the Manager decides (owner, 12 Dec)
         return _ask_for_price_approval(db, tenant, ch, user_id, note, require_person=True)
-    if ch["kind"] == "price" and _maker_raises_price(db, ch, user_id):
+    inside = small is not None  # a rise inside the company's limit is the buyer's, even on an order the buyer made
+    if ch["kind"] == "price" and not inside and _maker_raises_price(db, ch, user_id):
         # the buyer of the order is one who made it: another person decides (segregation of duties); never automatically
         return _ask_for_price_approval(db, tenant, ch, user_id, note, require_person=True)
     if ch["kind"] == "decline":
