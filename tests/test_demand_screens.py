@@ -179,13 +179,16 @@ def test_the_store_issues_stock_and_corrects_it_after_a_count_and_nobody_else_is
         preview = store.locator("#stock-preview")
         stock_item.click()
         preview.get_by_role("button", name="Issue", exact=True).click()
+        store.locator("#stockSave").click()  # "Issue to" is a required field (3cc4480): the form is not sent
+        expect(store.locator("#stockWhy:invalid")).to_have_count(1)
+        expect(store.locator("#stockNote")).to_have_text("")
+        store.locator("#stockWhy").fill("Press 3 repair")
         store.locator("#stockSave").click()
-        expect(store.locator("#stockNote")).to_contain_text("must be a number")  # nothing entered
+        expect(store.locator("#stockNote")).to_contain_text("must be a number")  # no quantity entered
         store.locator("#stockQty").fill("9")
         store.locator("#stockSave").click()
         expect(store.locator("#stockNote")).to_contain_text("only 5 is on the shelf")  # never below zero
         store.locator("#stockQty").fill("2")
-        store.locator("#stockWhy").fill("Press 3 repair")
         store.locator("#stockSave").click()
         expect(store.locator("#stockAction")).to_contain_text("Stock issued")
         expect(row.locator('[data-column="on_hand"]')).to_have_text("3 pcs")
@@ -194,8 +197,9 @@ def test_the_store_issues_stock_and_corrects_it_after_a_count_and_nobody_else_is
         stock_item.click()
         preview.get_by_role("button", name="Count", exact=True).click()
         store.locator("#stockQty").fill("7")
-        store.locator("#stockSave").click()
-        expect(store.locator("#stockNote")).to_contain_text("say why")
+        store.locator("#stockSave").click()  # the reason is a required field: the form is not sent without it
+        expect(store.locator("#stockWhy:invalid")).to_have_count(1)
+        expect(store.locator("#stockNote")).to_have_text("")
         store.locator("#stockWhy").fill("Found a box behind the rack")
         store.locator("#stockSave").click()
         expect(store.locator("#stockAction")).to_contain_text("Stock count posted")
@@ -526,9 +530,11 @@ def test_the_requester_reminds_the_approver_who_approves_less_and_then_several_a
         )
         company.db.commit()
         head.goto(f"{URL}/#/approvals/decisions")
+        # tick boxes only on a kind that can be approved in bulk, never on All (owner 11 Dec, 9e16d14)
+        head.locator('#apprFilter [data-filter-key="requisition"]').click()
         inbox = head.get_by_role("table", name="Approvals", exact=True)
         pending = [record_rows(head, "Approvals").filter(has_text=no) for no in bulk_nos]
-        bar = head.locator(".apr-list [data-tabs-panel]:not([hidden]) .suite-bulk")
+        bar = head.locator(".apr-list .suite-bulk")
         bulk = bar.get_by_role("button", name="Approve selected", exact=True)
         expect(bulk).to_be_hidden()
         for row in pending:
