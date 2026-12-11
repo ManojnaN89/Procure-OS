@@ -2634,6 +2634,7 @@ def _po(r: dict[str, Any]) -> dict[str, Any]:
         "supplier": r["supplier_name"],
         "supplier_code": r["supplier_code"],
         "amount": str(r["total"]),
+        "taxable": str(r["taxable"]),  # before GST: what the approval limits compare (owner, 11 Dec)
         "status": _PO_STATUS.get(r["status"], r["status"]),
         "request_no": r["request_no"],
         "created_at": _iso(r["created_at"]),

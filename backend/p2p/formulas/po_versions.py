@@ -288,7 +288,8 @@ def material_reasons(base: Snapshot, new: Snapshot, date_days: int) -> list[str]
     if new.payment_terms_code != base.payment_terms_code:
         reasons.append("payment terms changed")
     reasons += [r for b, n in same if (r := _moved(b, n, date_days))]
-    if base.band_max is not None and new.total > base.band_max:
+    # the band compares the value before GST (owner, 11 Dec); a snapshot kept before that has only its total
+    if base.band_max is not None and (new.taxable if new.taxable is not None else new.total) > base.band_max:
         band = f"the {base.rule_code} band" if base.rule_code else "its band"
         reasons.append(f"the total is above {band} (up to {format_inr(base.band_max)})")
     if new.total > base.total:

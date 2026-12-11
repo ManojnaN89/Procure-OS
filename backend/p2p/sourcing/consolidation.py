@@ -772,13 +772,15 @@ def price_group(db: Session, lane: Lane, group: Sequence[Candidate], rule: Rule,
         taxable = sum((order[0] for order in orders), ZERO)
         gst = sum((order[1] for order in orders), ZERO)
         order_total = sum((order[2] for order in orders), ZERO)
-        found = [_band(db, order[2], as_of) for order in orders]
+        found = [_band(db, order[0], as_of) for order in orders]  # each order's value before GST (owner, 11 Dec)
         found_bands = [band for band in found if band is not None]
         bands[code] = max(found_bands, key=lambda band: band.rank) if len(found_bands) == len(found) else None
         options[code] = _option_json(option, taxable, gst, order_total, bands[code])
         if bands[code] is None:
             options[code]["feasible"] = False
-            options[code]["reasons"].append(f"no order approval rule fits {format_inr(order_total)} on {_day(as_of)}")
+            options[code]["reasons"].append(
+                f"no order approval rule fits {format_inr(taxable)} before GST on {_day(as_of)}"
+            )
 
     baseline = bands["A"]
     for code in ("B", "C", "D", "X"):
@@ -786,7 +788,7 @@ def price_group(db: Session, lane: Lane, group: Sequence[Candidate], rule: Rule,
         if baseline is None or band is None or band.rank >= baseline.rank:
             continue
         why = (
-            f"an order of {format_inr(Decimal(options[code]['order_total']))} falls in band {band.rule}, below a single "
+            f"an order of {format_inr(Decimal(options[code]['taxable']))} before GST falls in band {band.rule}, below a single "
             f"line's {baseline.rule}: it may not be approved at a lower band"
         )
         options[code]["feasible"] = False

@@ -3,11 +3,15 @@ who checked its identity never activates it; approval limits on the value before
 by quarter; the Manager's "award to recommended instead"; and "Coming up" on the dashboards."""
 
 from datetime import date
+from decimal import Decimal
 
 from sqlalchemy import text
+from sqlalchemy.orm import Session
 from test_autopilot_supplier_controls import People, client, people  # noqa: F401 - fixture
+from test_orders import _headers, _logins, shop  # noqa: F401 - fixtures
+from test_po_tiers import _gate, _order, _po, tiers  # noqa: F401 - fixtures
 from test_prospects import _proof
-from test_sourcing import db  # noqa: F401 - fixture
+from test_sourcing import Outbox, db, outbox  # noqa: F401 - fixtures
 
 from p2p.formulas.calendar import business_today
 from p2p.masters import supplier_status
@@ -99,3 +103,72 @@ def test_given_unchecked_supplier_when_the_activator_reads_the_lists_then_it_wai
 
 def date_today() -> date:
     return business_today()
+
+
+# ---- approval limits on the value before GST ------------------------------------------------------------------------
+
+
+def _taxed_item(db: Session) -> None:
+    """An item at 18% GST, so an order of Rs 90,000 before GST is Rs 1,06,200 with it."""
+    db.execute(
+        text(
+            "insert into item (code, name, category_code, base_uom, purchase_uom, active, stocked, standard_price, "
+            "gst_rate_before, gst_rate_after) values ('G18', 'Taxed part', 'C1', 'NOS', 'NOS', true, true, 1, 18, 18)"
+        )
+    )
+    db.commit()
+
+
+def test_given_an_order_under_the_buyers_limit_before_gst_but_above_it_with_gst_then_it_is_in_the_buyers_tier(
+    tiers: Session,  # noqa: F811
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    _gate(tiers)  # touchless orders go out by themselves
+    _taxed_item(tiers)
+
+    po = _order(tiers, "R-GST1", "G18", "1", "90000")
+
+    row = _po(tiers, po)
+    assert row["taxable"] == Decimal("90000.00") and row["total"] > Decimal("100000.00")
+    assert row["rule_code"] == "PO-01" and row["approval_tier"] == "buyer" and row["touchless"] is True
+
+
+def test_given_orders_at_the_buyers_limit_before_gst_then_the_paisa_above_it_goes_to_the_approver(
+    tiers: Session,  # noqa: F811
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    _gate(tiers)
+    tiers.execute(  # a second zero-rated part, so each order has its own contract price
+        text(
+            "insert into item (code, name, category_code, base_uom, purchase_uom, active, stocked, standard_price, "
+            "gst_rate_before, gst_rate_after) values ('Z2', 'Zero-rated part 2', 'C1', 'NOS', 'NOS', true, true, 1, 0, 0)"
+        )
+    )
+    tiers.commit()
+
+    at_limit = _po(tiers, _order(tiers, "R-GST2", "Z", "1", "100000.00"))
+    above = _po(tiers, _order(tiers, "R-GST3", "Z2", "1", "100000.01"))
+
+    assert (at_limit["rule_code"], at_limit["touchless"]) == ("PO-01", True)
+    assert above["taxable"] == Decimal("100000.01")
+    assert (above["rule_code"], above["status"]) == ("PO-02", "submitted")
+
+
+def test_given_an_order_waiting_for_the_approver_then_the_inbox_and_its_page_show_the_value_before_gst(
+    tiers: Session,  # noqa: F811
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    logins = _logins(tiers)
+    _gate(tiers, "propose")  # not touchless: a person approves it
+    _taxed_item(tiers)
+    po = _order(tiers, "R-GST4", "G18", "1", "90000")
+    headers = _headers(tiers.info["slug"], logins["procurement"], "Approver")
+
+    rows = client.get("/api/approvals", headers=headers).json()["rows"]
+    page = client.get(f"/api/approvals/decision/purchase_order/{po}", headers=headers).json()
+    listed = next(r for r in client.get("/api/purchase-orders", headers=headers).json() if r["id"] == po)
+
+    assert next(r for r in rows if r["ref"] == po)["value"] == "90000.00"
+    assert page["value"] == "90000.00" and page["facts"][1]["money"] == "90000.00"
+    assert "buyer's limit" in page["why"]  # within the buyer's tier before GST, sent up because it is not touchless
+    assert listed["taxable"] == "90000.00" and listed["amount"] == "106200.00"

@@ -165,7 +165,7 @@ def purchase_order(db: Session, ctx: routing.TenantContext, ref: str) -> dict[st
     contract = any(ln.get("source") == "contract" for ln in lines)
     facts = [
         fact("Supplier", text=po["supplier"], sub=f"Score {int(_d(score))} / 100"),
-        fact("Value", money=total, sub=f"incl. GST {format_inr(tax)}"),
+        fact("Value", money=taxable, sub=f"before GST · GST {format_inr(tax)}"),
         fact("Delivery date", when=due, sub=f"Needed by {day(need)}" if need and need != due else ""),
         fact("Priced from", text="Contract rate" if contract else "Winning quote",
              sub=str(po.get("contract_code") or "") or f"Quote {format_inr(taxable)} before GST"),
@@ -195,18 +195,18 @@ def purchase_order(db: Session, ctx: routing.TenantContext, ref: str) -> dict[st
             flags.append(flag("red", f"Over budget by {format_inr(b['over_by'])}"))
             break
     code, version = approval.get("rule_code"), approval.get("rule_version")
-    if not code or approval_rules.band_covers(db, "po", code, version, total):
+    if not code or approval_rules.band_covers(db, "po", code, version, taxable):
         why = (
-            rules.band_sentence("The order total", approval.get("band"))
+            rules.band_sentence("The order value before GST", approval.get("band"))
             or "Your approval is the next step in the rule chain"
         )
     else:  # the order went up to this band because nobody in its own band may approve it
-        why = rules.moved_up_sentence(touchless.buyer_tier_top(db, business_today()), total)
+        why = rules.moved_up_sentence(touchless.buyer_tier_top(db, business_today()), taxable)
     who = f"Raised by {po.get('buyer_name') or ''} · {day(po.get('created_at'))}"
-    return header("purchase_order", ref, ref, f"{ref} · {po['supplier']} · {format_inr(total)}", who, why, facts, flags,
+    return header("purchase_order", ref, ref, f"{ref} · {po['supplier']} · {format_inr(taxable)}", who, why, facts, flags,
                   {"approve": bool(approval["can_act"]), "return": bool(approval["can_act"]), "reject": bool(approval["can_act"])},
                   needs_code=bool(approval.get("needs_code")), version=approval.get("version") or po.get("version"),
-                  name=str(po["supplier"]), value=str(_d(total)))  # fmt: skip
+                  name=str(po["supplier"]), value=str(taxable))  # fmt: skip
 
 
 # ---- award ------------------------------------------------------------------------------------------------------------

@@ -18,7 +18,7 @@ from p2p.approvals import budget
 from p2p.approvals.workflow import ApprovalError, org_code_of
 from p2p.formulas.calendar import business_today
 from p2p.formulas.money import format_inr, format_qty
-from p2p.formulas.orders import LineAmounts, line_amounts, order_totals
+from p2p.formulas.orders import LineAmounts, OrderTotals, line_amounts, order_totals
 from p2p.orders import changes, workflow
 from p2p.orders import service as ordering
 from p2p.platform import audit, outbox, proposals, tasks
@@ -76,8 +76,8 @@ def _named(db: Session, po: dict[str, Any], total: Decimal, today: date, also: f
     return rule, [str(s.approver) for s in steps]
 
 
-def _new_total(db: Session, po: dict[str, Any], row: dict[str, Any], amounts: LineAmounts) -> Decimal:
-    """The order's total with this one line at its new amount: every other line and charge as it stands."""
+def _new_totals(db: Session, po: dict[str, Any], row: dict[str, Any], amounts: LineAmounts) -> OrderTotals:
+    """The order's amounts with this one line at its new amount: every other line and charge as it stands."""
     others = [
         LineAmounts(r[0], r[1], r[2], r[3])
         for r in db.execute(
@@ -91,7 +91,7 @@ def _new_total(db: Session, po: dict[str, Any], row: dict[str, Any], amounts: Li
         LineAmounts(r[0], r[1], r[2], r[3])
         for r in db.execute(text("select amount, cgst, sgst, igst from po_charge where po_no = :n"), {"n": po["no"]})
     ]
-    return order_totals([*others, amounts]).total
+    return order_totals([*others, amounts])
 
 
 def propose_accept(
@@ -127,10 +127,11 @@ def propose_accept(
         db.rollback()
         raise ExcessError(409, "the state of the supplier or of the place is unknown, so the GST cannot be worked out")
     amounts = line_amounts(new_qty, Decimal(line[0]), line[1], supplier_state, place)
-    new_total = _new_total(db, po, row, amounts)
+    totals = _new_totals(db, po, row, amounts)
+    new_total = totals.total
     proposer = org_code_of(db, user_id)
     also = frozenset({proposer}) if proposer else frozenset()
-    rule, named = _named(db, po, new_total, today, also)
+    rule, named = _named(db, po, totals.taxable, today, also)  # the band compares the value before GST (owner, 11 Dec)
     if not named:
         db.rollback()
         raise ExcessError(
@@ -155,6 +156,7 @@ def propose_accept(
             "qty": str(row["qty"]),
             "new_qty": str(new_qty),
             "new_total": str(new_total),
+            "new_taxable": str(totals.taxable),
             "approver": named[0],
             "rule_code": rule.code,
             "rule_version": rule.version,
@@ -199,7 +201,7 @@ def _description(db: Session, row: dict[str, Any]) -> str:
 
 def _allowed(db: Session, payload: dict[str, Any], today: date) -> tuple[dict[str, Any], list[str]]:
     po = dict(db.execute(text("select * from po where no = :n"), {"n": payload["po_no"]}).mappings().one())
-    rule, named = _named(db, po, Decimal(payload["new_total"]), today, frozenset())
+    rule, named = _named(db, po, Decimal(payload.get("new_taxable") or payload["new_total"]), today, frozenset())
     return po, named
 
 

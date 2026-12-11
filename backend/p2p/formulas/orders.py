@@ -4,10 +4,11 @@ A model never computes any of this (rule 2). The prices come from a contract or 
 GST rate comes from the item record or from the quote; this module only does the arithmetic.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
+from typing import Any
 
 from p2p.formulas.gst import GstSplit, Registration, gst_split
 from p2p.formulas.money import round_money, to_decimal
@@ -108,6 +109,12 @@ class OrderTotals:
     @property
     def total(self) -> Decimal:
         return self.taxable + self.cgst + self.sgst + self.igst
+
+
+def approval_value(order: Mapping[Any, Any]) -> Decimal:
+    """What an order's approval limit is compared with: its value before GST (owner, 11 Dec, "before GST everywhere").
+    The GST split stays on the order's lines and its document."""
+    return to_decimal(order["taxable"])
 
 
 def order_totals(parts: Sequence[LineAmounts]) -> OrderTotals:

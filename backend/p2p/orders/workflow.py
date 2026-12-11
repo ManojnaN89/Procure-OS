@@ -17,6 +17,7 @@ from p2p.approvals import budget, rules
 from p2p.approvals.workflow import ApprovalError, name_of, notify_person, org_code_of
 from p2p.formulas.calendar import business_today
 from p2p.formulas.money import format_inr
+from p2p.formulas.orders import approval_value
 from p2p.orders import approved_versions, dispatch, touchless
 from p2p.platform import audit, notifications, otp, permissions, proposals, settings, task_lifecycle, tasks, users
 from p2p.platform.sod import Actor
@@ -147,7 +148,7 @@ def refuse_outside_band(db: Session, po: dict[str, Any], person: str | None, tod
     is the approver's limit for that decision, from the same rule rows that approve the order (DF-08)."""
     refuse_maker(db, po, person)
     today = today or business_today()
-    rule, steps = _chain(db, po, rules.find_rule(db, "po", Decimal(po["total"]), today), today)
+    rule, steps = _chain(db, po, rules.find_rule(db, "po", approval_value(po), today), today)
     allowed = {s.approver for s in steps} | {s.delegate for s in steps if s.delegate}
     while rule.max_value is not None:
         try:
@@ -157,7 +158,8 @@ def refuse_outside_band(db: Session, po: dict[str, Any], person: str | None, tod
         allowed |= {s.approver for s in steps} | {s.delegate for s in steps if s.delegate}
     if person not in allowed:
         raise ApprovalError(
-            f"{po['no']} totals {format_inr(po['total'])}, above what you may approve; its approval band decides it"
+            f"{po['no']} is {format_inr(approval_value(po))} before GST, above what you may approve; its approval band "
+            "decides it"
         )
 
 
@@ -240,7 +242,7 @@ def submit(
         raise ApprovalError(f"{po_no} is on hold: {po['hold_reason']}")
     # an order to a supplier that is not active may wait for a person (never touchless: its test needs an active
     # supplier), but it is never issued: approving and sending it are refused (D-03 R5)
-    first = rules.find_rule(db, "po", Decimal(po["total"]), today)
+    first = rules.find_rule(db, "po", approval_value(po), today)
     # the budget again, on the order's final prices (the request was checked on estimates)
     checks = budget.check_order(db, po_no, today)
     over = [c for c in checks if c.check.status == "over"]
@@ -779,8 +781,9 @@ NEED_CODE = "this needs a one-time code: ask for one (a code works once)"
 
 
 def needs_code(db: Session, po: dict[str, Any]) -> bool:
-    """Approving an order above `approval_otp_above` (its total with GST, the value its band uses; the limit itself
-    needs none) needs a one-time code emailed to the approver."""
+    """Approving an order above `approval_otp_above` (its total with GST, the amount that will be paid; the limit itself
+    needs none) needs a one-time code emailed to the approver. A security check, kept on the amount with GST: the
+    approval band itself compares the value before GST (`approval_value`)."""
     return otp.needed(db, Decimal(po["total"]))
 
 

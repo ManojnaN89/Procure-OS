@@ -13,6 +13,7 @@ from p2p.agents import capabilities
 from p2p.agents.autopilot_policy import money
 from p2p.approvals import deputies, rules, workflow
 from p2p.formulas.money import to_decimal
+from p2p.formulas.orders import approval_value
 from p2p.platform import notifications, permissions
 
 BUYER_STOPS = {
@@ -157,7 +158,7 @@ def resolve(
                     excluded.update(
                         str(notifications.login_of(db, tenant, person)) for person in orders.makers(db, dict(po))
                     )
-                    value = Decimal(po["total"])
+                    value = approval_value(dict(po))
                     where["location"] = po["ship_to_location"]
                     if spend == "ANY":
                         spend = "capex" if po["po_type"] == "capex" else "opex"

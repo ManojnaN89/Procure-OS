@@ -297,7 +297,7 @@ def propose(
             )  # fmt: skip
     parts = _parts(db, rfq_no, decision_id)
     value = value_of(db, rfq["delivery_location"], parts)
-    rule, step = approver_for(db, value.total, as_of, buyer_code)
+    rule, step = approver_for(db, value.taxable, as_of, buyer_code)  # the band compares the value before GST
     found = _engine_figures(db, rfq, parts, as_of)
     buyer_name = user_name(db, actor.id)
     note = template_note(db, rfq, buyer_name, found, reason, rule_label.method)
@@ -332,12 +332,12 @@ def propose(
     )  # fmt: skip
     pid = proposals.propose(
         db, actor, action=ACTION,
-        summary=f"Approve the award of {rfq_no} ({format_inr(value.total)} with GST), proposed by {buyer_name}",
+        summary=f"Approve the award of {rfq_no} ({format_inr(value.taxable)} before GST), proposed by {buyer_name}",
         payload={
             "rfq_no": rfq_no, "decision_id": decision_id, "approver": step.approver, "delegate": step.delegate,
             "tenant": tenant, recommendations.KEY: rec_id,
         },
-        required_permission="po.approve", value=value.total, commit=False,
+        required_permission="po.approve", value=value.taxable, commit=False,
     )  # fmt: skip
     db.execute(
         text("update award_decision set proposal_id = :p, recommendation_id = :r where id = :d"),
@@ -345,7 +345,7 @@ def propose(
     )
     recommendations.link_proposal(db, rec_id, pid)
     if tenant:
-        _task_for_approver(db, tenant, rfq_no, decision_id, step, value.total, buyer_name)
+        _task_for_approver(db, tenant, rfq_no, decision_id, step, value.taxable, buyer_name)
     db.commit()
     if tenant and capabilities.is_on(db, "sourcing"):
         worker.enqueue(tenant, NOTE_JOB, {"decision_id": decision_id}, key=f"award_note:{decision_id}")

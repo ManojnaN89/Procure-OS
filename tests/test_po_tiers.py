@@ -684,7 +684,7 @@ def test_an_order_in_the_approvers_own_band_still_says_the_total_is_above_the_lo
 
     page = client.get(f"/api/approvals/decision/purchase_order/{po}", headers=headers).json()
 
-    assert page["why"].startswith("The order total is above ₹1,00,000")
+    assert page["why"].startswith("The order value before GST is above ₹1,00,000")
 
 
 def test_the_order_list_offers_approve_only_to_the_person_whose_turn_it_is_and_never_to_its_buyer(

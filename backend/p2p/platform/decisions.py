@@ -94,7 +94,7 @@ def _order_approvals(db: Session, org: str, today: date, cal: BusinessCalendar) 
     out = []
     for r in rows(
         db,
-        "select p.no, p.total, p.created_at, coalesce(s.trade_name, s.legal_name) as supplier, a.step "
+        "select p.no, p.taxable, p.created_at, coalesce(s.trade_name, s.legal_name) as supplier, a.step "
         "from po_approval_step a join po p on p.no = a.po_no join supplier s on s.code = p.supplier_code "
         "where a.status = 'pending' and a.round = p.approval_round and p.status = 'submitted' "
         "and (a.approver = :o or a.delegate = :o) order by p.created_at, p.no",
@@ -108,7 +108,7 @@ def _order_approvals(db: Session, org: str, today: date, cal: BusinessCalendar) 
                 record=r["no"],
                 link=f"#/purchase-orders/{r['no']}",
                 detail=f"step {r['step']} · {r['supplier']}",
-                value=r["total"],
+                value=r["taxable"],  # before GST, as its approval band (owner, 11 Dec)
                 since=r["created_at"],
                 today=today,
                 calendar=cal,

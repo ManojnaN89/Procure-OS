@@ -63,7 +63,8 @@ def test_p1_the_buyer_proposes_and_the_director_is_named_for_the_value_with_no_o
         "where d.rfq_no = :n",
         n=rfq,
     )
-    assert (action, permission, value, status) == ("rfq.award_approve", "po.approve", D("934560.00"), "pending")
+    # the proposal carries the value before GST, the one its approval band compares (owner, 11 Dec)
+    assert (action, permission, value, status) == ("rfq.award_approve", "po.approve", D("792000.00"), "pending")
     task = apex.one("select title from task where kind = 'award_approval' and status = 'open'")
     assert task is not None and rfq in task[0]
     # while it waits, no new quote and no new award

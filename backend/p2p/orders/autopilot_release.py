@@ -15,6 +15,7 @@ from p2p.approvals import budget, budget_periods, rules
 from p2p.approvals.workflow import org_code_of
 from p2p.erp import freshness
 from p2p.formulas.calendar import IST
+from p2p.formulas.orders import approval_value
 from p2p.masters import suppliers
 from p2p.orders import approved_versions, contracts, dispatch, quotes, touchless, versions, workflow
 from p2p.platform import audit, notifications, outbox, permissions, routing, tasks, worker
@@ -252,7 +253,7 @@ def _facts(db: Session, po: dict[str, Any], row: dict[str, Any], now: datetime) 
     prices = quotes.last_prices(db, [r["item_code"] for r in lines if r["item_code"]])
     supplier = po["supplier_code"]
     active = db.execute(text("select status from supplier where code = :s for share"), {"s": supplier}).scalar()
-    band = rules.find_rule(db, "po", Decimal(po["total"]), today)
+    band = rules.find_rule(db, "po", approval_value(po), today)
     routes = [
         "price_list"
         if r["source_ref"] == "price_list"
@@ -443,7 +444,7 @@ def _release_due(
         row = stop_or_hold(db, row, capacity)
         db.commit()
         return present(db, row, now)
-    band = rules.find_rule(db, "po", po["total"], business_date(now))
+    band = rules.find_rule(db, "po", approval_value(po), business_date(now))
     db.execute(
         text("""
         update po set status = 'approved', approved_at = :at, approval_tier = :tier, rule_code = :code,
@@ -765,7 +766,7 @@ def decision_view(db: Session, no: str, now: datetime) -> dict[str, Any]:
     po = rows(db, "select * from po where no = :n", n=no)[0]
     row = find(db, no, po["version"])
     basis = row["basis"] if row else _basis(db, po, now)
-    band = rules.find_rule(db, "po", Decimal(po["total"]), business_date(now))
+    band = rules.find_rule(db, "po", approval_value(po), business_date(now))
     shown = present(db, row, now) if row else None
     recommendation = basis["recommendation"]
     if isinstance(recommendation["id"], int):

@@ -395,7 +395,7 @@ def authorise(
         rule = rules.find_rule(
             db,
             "non_po_invoice",
-            Decimal(inv["total"]),
+            Decimal(inv["taxable"]),  # the band compares the value before GST (owner, 11 Dec)
             today,
             category=inv["category_code"],
             department=cc["department_code"],

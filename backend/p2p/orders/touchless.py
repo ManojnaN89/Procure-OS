@@ -21,6 +21,7 @@ from p2p.agents import autonomy
 from p2p.approvals import budget, rules
 from p2p.erp import freshness
 from p2p.formulas import touchless as tl
+from p2p.formulas.orders import approval_value
 from p2p.formulas.touchless import PRICE_LIST
 from p2p.orders import contracts as contract_usage
 from p2p.orders import dispatch
@@ -137,7 +138,7 @@ def facts(db: Session, po_no: str, rule: rules.ApprovalRule, today: date) -> tl.
     po = (
         db.execute(
             text(
-                "select p.supplier_code, p.total, coalesce(t.advance_pct, 0) as advance_pct from po p "
+                "select p.supplier_code, p.total, p.taxable, coalesce(t.advance_pct, 0) as advance_pct from po p "
                 "left join payment_terms t on t.code = p.payment_terms_code where p.no = :n"
             ),
             {"n": po_no},
@@ -185,11 +186,11 @@ def facts(db: Session, po_no: str, rule: rules.ApprovalRule, today: date) -> tl.
         ceilings.append(tl.ContractCeiling(code, use.max_value, use.used))
     checks = budget.check_order(db, po_no, today)
     over = budget.summary(checks) if any(c.check.status == "over" for c in checks) else None
-    gate = autonomy.gate(db, DECISION_TYPE, value=Decimal(po["total"]), confidence=1.0)  # no model guessed anything
+    gate = autonomy.gate(db, DECISION_TYPE, value=approval_value(po), confidence=1.0)  # no model guessed anything
     # the figures an order is made on come from the ERP: stale data pauses an order that would be sent with no person
     paused = freshness.paused(db, FRESH_FROM)
     return tl.Facts(
-        total=Decimal(po["total"]),
+        total=approval_value(po),  # the limits compare the value before GST (owner, 11 Dec)
         buyer_tier=rule.is_automatic,
         buyer_tier_max=_buyer_tier_max(db, rule, today),
         supplier=str(po["supplier_code"]),
