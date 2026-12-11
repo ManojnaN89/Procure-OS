@@ -1,0 +1,370 @@
+"""The Negotiation tab of an RFQ (owner, 12 Dec): the price map of every item, the four boxes and the rounds.
+
+Reads only. Prices are per unit, landed (the price and the quote's freight and packing share), before GST. Every figure
+is worked out in formulas/negotiation.py; nothing here is typed into a screen. A quote's "first" price is its first
+revision, "now" the latest revision the comparison uses.
+"""
+
+from datetime import date
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from p2p.formulas import comparison as rules
+from p2p.formulas import negotiation as figures
+from p2p.formulas.money import round_money
+from p2p.formulas.orders import net_unit_price
+from p2p.orders import quotes
+from p2p.sourcing import negotiations, price_history
+
+ASKING = ("pending", "needs_person")
+
+
+def setting(db: Session, key: str) -> str | None:
+    value = db.execute(text("select value from org_setting where key = :k"), {"k": key}).scalar()
+    return None if value in (None, "") else str(value)
+
+
+def money_setting(db: Session, key: str, default: str) -> Decimal:
+    try:
+        return Decimal(setting(db, key) or default)
+    except ArithmeticError:
+        return Decimal(default)
+
+
+def tolerance_pct(db: Session) -> Decimal:
+    return figures.tolerance(setting(db, "negotiation_tolerance_pct"))
+
+
+def _s(value: Decimal | None) -> str | None:
+    return None if value is None else str(round_money(value))
+
+
+def _p(value: Decimal | None) -> str | None:
+    """A percent as figures.pct_of made it: one place."""
+    return None if value is None else str(value.quantize(figures.ONE_PLACE))
+
+
+def landed_by_line(db: Session, quote_no: str, qty_by_line: dict[int, Decimal]) -> dict[int, Decimal]:
+    """A quote's landed unit price per RFQ line: its freight and packing shared over the lines it prices, as the
+    comparison shares it."""
+    q = db.execute(
+        text("select freight, packing_forwarding, insurance, one_off_charge from quote where no = :q"), {"q": quote_no}
+    ).mappings().one()  # fmt: skip
+    rows = [
+        (r["rfq_line_no"], round_money(qty_by_line[r["rfq_line_no"]] * net_unit_price(r["unit_price"], r["discount_pct"])))
+        for r in db.execute(
+            text("select rfq_line_no, unit_price, discount_pct from quote_line where quote_no = :q order by rfq_line_no"),
+            {"q": quote_no},
+        ).mappings()
+        if r["rfq_line_no"] in qty_by_line
+    ]  # fmt: skip
+    charges = rules.delivered_charges(q["freight"], q["packing_forwarding"], q["insurance"], q["one_off_charge"])
+    shares = rules.allocate(charges, [value for _, value in rows])
+    return {
+        no: figures.landed_unit(value, share, qty_by_line[no]) for (no, value), share in zip(rows, shares, strict=True)
+    }
+
+
+def _short(name: str) -> str:
+    return name.split()[0] if name.split() else name
+
+
+def _first_quotes(db: Session, no: str, qty: dict[int, Decimal]) -> dict[tuple[str, int], Decimal]:
+    """The first revision's landed price of every supplier that revised its quote."""
+    out: dict[tuple[str, int], Decimal] = {}
+    for quote_no, supplier in db.execute(
+        text(
+            "select q.no, q.supplier_code from quote q where q.rfq_no = :n and q.revision = 1 and exists "
+            "(select 1 from quote x where x.rfq_no = q.rfq_no and x.supplier_code = q.supplier_code and x.revision > 1)"
+        ),
+        {"n": no},
+    ):
+        for line, price in landed_by_line(db, quote_no, qty).items():
+            out[(supplier, line)] = price
+    return out
+
+
+def _answers(db: Session, no: str, today: date) -> dict[tuple[str, int], dict[str, Any]]:
+    """The latest counter-offer that asked a supplier about a line."""
+    out: dict[tuple[str, int], dict[str, Any]] = {}
+    for row in negotiations.history(db, no, today):
+        for line in row["targets"]:
+            out[(row["supplier"], int(line))] = row
+    return out
+
+
+def _lane_status(revision: int, asked: dict[str, Any] | None, moved: bool) -> str:
+    if asked is None:
+        return "Revised quote" if revision > 1 and moved else "First quote"  # a revision of another item only
+    n = asked["round"]
+    return {
+        "pending": f"Asked in round {n}",
+        "expired": f"No answer to round {n}",
+        "decline": f"Kept its price in round {n}",
+    }.get(asked["status"], f"Revised in round {n}" if moved else f"Kept its price in round {n}")
+
+
+def _lane(  # noqa: PLR0913 - one lane of the map
+    o: quotes.Offer, line: quotes.LineComparison, first: Decimal | None, plan: figures.Plan | None,
+    asked: dict[str, Any] | None, valid_until: date | None, today: date,
+) -> dict[str, Any]:  # fmt: skip
+    now = figures.landed_unit(o.value, o.charges, line.qty)
+    expired = valid_until is not None and valid_until < today
+    reason = None
+    if not (o.compliant and o.counts) or o.partial:
+        reason = (
+            "Quote expired" if expired else o.why_not or ("Part of the quantity only" if o.partial else "Not usable")
+        )
+    moved = figures.move(first, now, line.qty) if first is not None and first != now else None
+    gap = figures.standing(now, plan.target, line.qty) if plan and reason is None else None
+    left = figures.days_left(valid_until, today)
+    return {
+        "supplier": o.supplier_code, "name": o.supplier_name, "short": _short(o.supplier_name), "quote_no": o.quote_no,
+        "eligible": reason is None, "reason": reason, "now": _s(now), "first": _s(first) if moved else None,
+        "moved": {"delta": _s(moved.delta), "pct": _p(moved.pct), "value": _s(moved.value)} if moved else None,
+        "gap": {"gap": _s(gap.gap), "pct": _p(gap.gap_pct), "value": _s(gap.gap_value)} if gap else None,
+        "valid_until": valid_until.isoformat() if valid_until else None, "days_left": left,
+        "status": _lane_status(o.revision, asked, moved is not None),
+        "inside": plan is not None and reason is None and now <= plan.target,
+    }  # fmt: skip
+
+
+def _item(  # noqa: PLR0913
+    db: Session, comp: quotes.Comparison, line: quotes.LineComparison, ctx: dict[str, Any],
+) -> dict[str, Any]:  # fmt: skip
+    today: date = ctx["today"]
+    valid = ctx["valid"]
+    firsts = ctx["firsts"]
+    asked = ctx["asked"]
+    paid = price_history.last_paid_at(db, line.item_code, ctx["location"], line.uom, today) if line.item_code else None
+    probe = [
+        (o, figures.landed_unit(o.value, o.charges, line.qty))
+        for o in line.offers
+        if o.compliant and o.counts and not o.partial
+    ]
+    best = min((p for _, p in probe), default=None)
+    plan = figures.plan(paid.price, best, ctx["tolerance"]) if paid and best is not None else None
+    lanes = [
+        _lane(o, line, firsts.get((o.supplier_code, line.rfq_line_no)), plan, asked.get((o.supplier_code, line.rfq_line_no)),
+              valid.get(o.quote_no), today)
+        for o in sorted(line.offers, key=lambda x: (x.supplier_name, x.supplier_code))
+    ]  # fmt: skip
+    lanes.sort(
+        key=lambda lane: (not lane["eligible"], Decimal(lane["now"]), lane["supplier"])
+    )  # the lowest landed first
+    eligible = [lane for lane in lanes if lane["eligible"]]
+    ask = min(eligible, key=lambda lane: (Decimal(lane["now"]), lane["supplier"]), default=None)
+    if ask:
+        ask["is_ask"] = True
+    # who a new draft goes to: the lowest landed quote that has not been asked and is still waiting to answer
+    free = next((lane for lane in eligible if not lane["status"].startswith("Asked in round")), None)
+    for lane in lanes:
+        lane.setdefault("is_ask", False)
+    for supplier, name in ctx["checking"].items():
+        if supplier not in {lane["supplier"] for lane in lanes}:
+            lanes.append({"supplier": supplier, "name": name, "short": _short(name), "eligible": False,
+                          "reason": "Reply to check", "now": None, "first": None, "moved": None, "gap": None,
+                          "valid_until": None, "days_left": None, "status": "Reply to check", "is_ask": False,
+                          "inside": False})  # fmt: skip
+    value = round_money((best or Decimal(0)) * line.qty)
+    open_ = bool(plan and figures.above_target(plan))
+    item: dict[str, Any] = {
+        "line": line.rfq_line_no, "name": line.name, "qty": f"{line.qty.normalize():f}", "uom": line.uom,
+        "item_code": line.item_code, "abc_class": ctx["abc"].get(line.item_code or ""), "value": _s(value),
+        "last_paid": {"price": _s(paid.price), "po_no": paid.po_no, "on": paid.on.isoformat()} if paid else None,
+        "plan": None, "open": open_, "awarded": bool(line.awarded), "lanes": lanes,
+        "ask_supplier": free["supplier"] if free else None,
+    }  # fmt: skip
+    if plan:
+        item["plan"] = {
+            "ask": _s(plan.ask),
+            "target": _s(plan.target),
+            "walk_away": _s(plan.walk_away),
+            "above_pct": _p(figures.pct_of(plan.walk_away - plan.target, plan.target)) if open_ else None,
+            "saving_at_target": _s(figures.saving_at_target(plan, line.qty)),
+            "saving_at_ask": _s(figures.saving_at_ask(plan, line.qty)),
+            "against_last_paid_pct": _p(figures.pct_of(plan.walk_away - plan.ask, plan.ask)),
+        }
+    item["_figures"] = figures.ItemFigures(line.qty, plan) if plan else None
+    return item
+
+
+def _day(value: Any) -> str:
+    return f"{value.day} {value:%b}" if value else ""
+
+
+def _answer(row: dict[str, Any]) -> str:
+    quote = str(row["response_quote_no"] or "").rpartition("-")[2]
+    return {
+        "accept": f"Accepted the ask · quote {quote}", "revise": f"Revised · quote {quote}",
+        "decline": "Kept its price", "pending": "Waiting", "expired": "No answer",
+    }[row["status"]]  # fmt: skip
+
+
+def _round_rows(db: Session, no: str, qty: dict[int, Decimal], history: list[dict[str, Any]],
+                names: dict[str, str]) -> list[dict[str, Any]]:  # fmt: skip
+    base = {
+        r[0]: r[1]
+        for r in db.execute(text("select id, base_quote_no from rfq_counter_offer where rfq_no = :n"), {"n": no})
+    }
+    rows = []
+    for row in history:
+        moved, total = 0, Decimal(0)
+        if row["response_quote_no"]:
+            asked = {int(k): qty[int(k)] for k in row["targets"] if int(k) in qty}
+            before = landed_by_line(db, base[row["id"]], asked)
+            after = landed_by_line(db, row["response_quote_no"], asked)
+            for line, now in after.items():
+                if line in before and before[line] != now:
+                    moved += 1
+                    total += (now - before[line]) * qty[line]
+        rows.append({
+            "round": row["round"], "supplier": row["supplier"], "name": names.get(row["supplier"], row["supplier"]),
+            "sent": _day(row["sent_at"].date() if row["sent_at"] else None),
+            "answered": _day(row["responded_at"].date() if row["responded_at"] else None),
+            "answer": _answer(row), "status": row["status"], "asked": len(row["targets"]), "moved": moved,
+            "moved_value": _s(total) if moved else None,
+        })  # fmt: skip
+    return rows
+
+
+def _steps(rows: list[dict[str, Any]], quoted: int, invited: int, first_on: date | None, next_round: int, limit: int,
+           can_send: bool) -> list[dict[str, str]]:  # fmt: skip
+    steps = [
+        {
+            "label": "First quotes",
+            "state": "done" if quoted >= invited else "part",
+            "detail": f"{_day(first_on)} · {quoted} of {invited} in" if first_on else f"{quoted} of {invited} in",
+        }
+    ]
+    for n in range(1, limit + 1):
+        mine = [r for r in rows if r["round"] == n]
+        last = " · Last round" if n == limit else ""
+        if mine:
+            sent = mine[0]["sent"]
+            waiting = [r for r in mine if r["status"] == "pending"]
+            moved = sum(1 for r in mine if r["moved"])
+            detail = (
+                f"Sent {sent} · waiting for {len(waiting)}"
+                if waiting
+                else (f"Sent {sent} · {moved} of {len(mine)} moved")
+            )
+            steps.append({"label": f"Round {n}", "state": "now" if waiting else "done", "detail": detail})
+        elif n == next_round and can_send:
+            steps.append({"label": f"Round {n}", "state": "now", "detail": f"To draft · with you{last}"})
+        else:
+            steps.append({"label": f"Round {n}", "state": "todo", "detail": last.removeprefix(" · ")})
+    return steps
+
+
+def build(db: Session, no: str, today: date, *, can_send: bool) -> dict[str, Any]:
+    rfq = (
+        db.execute(text("select status, delivery_location, request_no, due_date from rfq where no = :n"), {"n": no})
+        .mappings()
+        .one()
+    )
+    comp = quotes.comparison(db, no, today)
+    location = (
+        rfq["delivery_location"]
+        or db.execute(text("select ship_to_location from request where no = :n"), {"n": rfq["request_no"]}).scalar()
+    )
+    qty = {ln.rfq_line_no: ln.qty for ln in comp.lines}
+    valid = {
+        r[0]: r[1] for r in db.execute(text("select no, valid_until from quote where rfq_no = :n"), {"n": no}).all()
+    }
+    codes = [ln.item_code for ln in comp.lines if ln.item_code]
+    abc: dict[str, str | None] = (
+        dict(db.execute(text("select code, abc_class from item where code = any(:c)"), {"c": codes}).all())
+        if codes
+        else {}
+    )
+    checking = {
+        str(r[0]): str(r[1])
+        for r in db.execute(
+            text(
+                "select distinct d.supplier_code, coalesce(s.trade_name, s.legal_name) from quote_draft d "
+                "join supplier s on s.code = d.supplier_code where d.rfq_no = :n and d.status = any(:s)"
+            ),
+            {"n": no, "s": list(ASKING)},
+        )
+    }
+    tolerance = tolerance_pct(db)
+    ctx = {
+        "today": today,
+        "location": location,
+        "valid": valid,
+        "firsts": _first_quotes(db, no, qty),
+        "asked": _answers(db, no, today),
+        "tolerance": tolerance,
+        "abc": abc,
+        "checking": checking,
+    }
+    items = [_item(db, comp, line, ctx) for line in comp.lines if line.offers]
+    open_items = [i["_figures"] for i in items if i["_figures"] is not None]
+    tile = figures.tiles(open_items)
+    rfq_value = sum((Decimal(i["value"]) for i in items), Decimal(0))
+    rfq_min = money_setting(db, "negotiation_rfq_value", "500000")
+    line_min = money_setting(db, "negotiation_line_value", "50000")
+    for item in items:
+        item["suggested"] = bool(
+            item["plan"]
+            and figures.suggested(
+                rfq_value=rfq_value, line_value=Decimal(item["value"]), abc_class=item["abc_class"],
+                rfq_min=rfq_min, line_min=line_min,
+            )
+        )  # fmt: skip
+        item.pop("_figures")
+    history = negotiations.history(db, no, today)
+    summary = negotiations.summary(db, comp, rfq["status"], today, can_send=can_send)
+    moved_total, moved_items = Decimal(0), set()
+    for item in items:
+        for lane in item["lanes"]:
+            if lane["moved"]:
+                moved_total += Decimal(lane["moved"]["value"])
+                moved_items.add(item["line"])
+    names = {o.supplier_code: o.supplier_name for ln in comp.lines for o in ln.offers}
+    round_rows = _round_rows(db, no, qty, history, names)
+    first_on = db.execute(
+        text("select min(received_on) from quote where rfq_no = :n and revision = 1"), {"n": no}
+    ).scalar()
+    answered = sorted({row["round"] for row in history if row["status"] in ("accept", "revise", "decline")})
+    sent = rfq["status"] == "sent"
+    for item in items:
+        item["can_draft"] = bool(can_send and sent and item["suggested"] and item["open"] and not item["awarded"]
+                                 and item["ask_supplier"] and summary["next_round"] <= summary["limit"])  # fmt: skip
+    return {
+        "rfq": no,
+        "status": rfq["status"],
+        "can_send": can_send,
+        "tolerance_pct": _s(tolerance),
+        "suggested": any(i["suggested"] for i in items),
+        "items": items,
+        "tiles": {
+            "best_offers": _s(tile.best_offers),
+            "at_target": _s(tile.at_target),
+            "saving_at_target": _s(tile.saving_at_target),
+            "above_target_pct": _p(tile.above_target_pct),
+            "open_lines": [i["line"] for i in items if i["open"]],
+            "moved": _s(moved_total) if moved_items else None,
+            "moved_items": len(moved_items),
+            "moved_round": answered[-1] if answered else None,
+        },
+        "rounds": {
+            "limit": summary["limit"],
+            "next_round": summary["next_round"],
+            "can_send": summary["can_send"],
+            "steps": _steps(
+                round_rows,
+                comp.quotes_received,
+                comp.invited,
+                first_on,
+                summary["next_round"],
+                summary["limit"],
+                summary["can_send"],
+            ),
+            "rows": round_rows,
+        },
+    }

@@ -53,6 +53,7 @@ from p2p.platform.material_api import store_router
 from p2p.platform.message_api import router as message_router
 from p2p.platform.mrp_api import router as mrp_router
 from p2p.platform.mrp_setup_api import router as mrp_setup_router
+from p2p.platform.negotiation_api import router as negotiation_router
 from p2p.platform.observation_api import router as observation_router
 from p2p.platform.order_api import router as order_router
 from p2p.platform.payment_api import router as payment_router
@@ -172,6 +173,7 @@ app.include_router(mrp_setup_router)
 app.include_router(prospect_router)
 app.include_router(price_router)
 app.include_router(quote_router)
+app.include_router(negotiation_router)
 app.include_router(order_router)
 app.include_router(agent_router)
 app.include_router(approval_link_router)

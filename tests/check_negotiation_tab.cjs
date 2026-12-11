@@ -1,0 +1,107 @@
+// The Negotiation tab of an RFQ (ui/js/views/rfq-negotiation.js) against the owner's mock: four boxes, the price map with
+// its "All quotes" strip and reference lines, one Draft negotiation button per open item, no "+" before amounts, the panel.
+// Run: node --test tests/check_negotiation_tab.cjs
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const test = require("node:test");
+const vm = require("node:vm");
+
+const ui = (file) => fs.readFileSync(path.join(__dirname, "../ui", file), "utf8");
+const escapeHtml = (value) => String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const load = (file, name, globals = {}) => vm.runInNewContext(ui(`js/${file}`) + "\n" + name, globals, { filename: file });
+const rupeeDigits = load("badges.js", "rupeeDigits");
+const formatRupees = load("badges.js", "formatRupees", { rupeeDigits });
+const UI = load("ui-kit.js", "UI", {
+  escapeHtml, rupeeDigits, formatRupees, tidyMoney: load("badges.js", "tidyMoney", { rupeeDigits }),
+  Router: { mayReadAutopilotLog: () => true }, businessToday: () => "2026-12-11", document: { readyState: "loading", addEventListener() {}, createElement: () => ({ content: {} }) },
+});
+UI.panelHasActions = () => true;
+const source = ui("js/views/rfq-negotiation.js").replace("export function install", "function install");
+const view = vm.runInNewContext(`${source}\n({ render, panelHtml, negotiationHost })`, { escapeHtml, UI, document: { createElement: () => ({ content: {} }) } });
+
+const lane = (over) => ({ supplier: "S1", name: "Shree Wires", short: "Shree", eligible: true, reason: null, now: "927.00", first: null, moved: null,
+  gap: { gap: "51.84", pct: "5.9", value: "10368.00" }, valid_until: "2027-01-08", days_left: 29, status: "First quote", inside: false, is_ask: false, ...over });
+const item = (over) => ({ line: 1, name: "Copper winding wire", qty: "200", uom: "kg", suggested: true, open: true, can_draft: true, approval: null,
+  plan: { ask: "858.00", target: "875.16", walk_away: "927.00", above_pct: "5.9", saving_at_target: "10368.00", saving_at_ask: "13800.00", against_last_paid_pct: "8.0" },
+  lanes: [lane({ is_ask: true }), lane({ supplier: "S2", name: "Pune Copper", short: "Pune", now: "941.50", gap: { gap: "66.34", pct: "7.6", value: "13268.00" } }),
+    lane({ supplier: "S3", name: "Vatrak Enamel", short: "Vatrak", eligible: false, reason: "Not set up as supplier", gap: null, now: "977.42" })], ...over });
+const data = (items) => ({ items, suggested: true, tolerance_pct: "2.00",
+  tiles: { best_offers: "185400.00", at_target: "175032.00", saving_at_target: "10368.00", above_target_pct: "5.9", open_lines: [1], moved: null, moved_items: 0, moved_round: null },
+  rounds: { steps: [{ label: "First quotes", state: "part", detail: "9 Dec · 2 of 3 in" }, { label: "Round 1", state: "now", detail: "To draft · with you" }, { label: "Round 2", state: "todo", detail: "Last round" }], rows: [] } });
+const host = () => ({ innerHTML: "" });
+
+test("four boxes, then the price map with its reference lines, the All quotes strip and one lane per supplier", () => {
+  const h = host();
+  view.render(h, data([item()]));
+  for (const label of ["Best offers now", "At target", "Saving at target", "Moved so far"]) assert.match(h.innerHTML, new RegExp(label));
+  assert.match(h.innerHTML, /no round sent yet/);
+  for (const word of ["Last paid", "Target", "Walk-away"]) assert.match(h.innerHTML, new RegExp(`${word}<b>`));
+  assert.equal((h.innerHTML.match(/All quotes/g) || []).length, 1, "one All quotes row for the item");
+  assert.equal((h.innerHTML.match(/class="cell c1(?! all)/g) || []).length, 3, "one lane per supplier");
+  assert.match(h.innerHTML, /dot grey/, "a quote that cannot be awarded is a grey dot");
+  assert.match(h.innerHTML, /Not set up as supplier/);
+  assert.match(h.innerHTML, />Ask</, "the lowest landed quote carries Ask");
+});
+
+test("one Draft negotiation button per open item; an item a round moved inside its target has none and says Within target", () => {
+  const h = host();
+  const met = { ask: "650.00", target: "663.00", walk_away: "651.74", above_pct: null, saving_at_target: "0.00", saving_at_ask: "1044.00", against_last_paid_pct: "0.3" };
+  view.render(h, data([item(), item({ line: 2, name: "Motor body casting", open: false, can_draft: false, plan: met,
+    lanes: [lane({ now: "651.74", first: "667.73", moved: { delta: "-15.99", pct: "-2.4", value: "-9594.00" }, status: "Revised in round 1", inside: true })] }),
+  item({ line: 3, name: "Gasket never above target", open: false, can_draft: false, plan: met })]));
+  assert.equal((h.innerHTML.match(/data-neg-draft=/g) || []).length, 1);
+  assert.match(h.innerHTML, /Within target/);
+  assert.match(h.innerHTML, /Against last paid/);
+  assert.doesNotMatch(h.innerHTML, /Gasket never above target/, "as the mock: an item no round touched and inside its target is left out");
+});
+
+test("units read as the mock: 200 kg, a kg; pcs is a piece", () => {
+  const h = host();
+  view.render(h, data([item({ uom: "KGS" })]));
+  assert.match(h.innerHTML, /200 kg</);
+  const panel = (uom) => view.panelHtml({ line: 1, round: 1, supplier: { code: "S1", name: "Shree", email: "", others: [] }, item: { name: "Seal", qty: "600", uom },
+    plan: { last_paid: "1.00", target: "1.02", walk_away: "2.00", their_quote: "2.00" }, ask: { price: "1.00", freight: "included", reply_by: "2026-12-14", final: false, saves: "1.00" },
+    subject: "s", message: "m", drafted_by: "template", approval: { needed: false, state: "none" } });
+  assert.match(panel("KGS"), /Price a kg/);
+  assert.match(panel("NOS"), /Price a piece/);
+  assert.doesNotMatch(panel("KGS"), /a kgs|KGS/);
+});
+
+test("no plus sign before an amount, and the gap is shown in rupees with paise", () => {
+  const h = host();
+  view.render(h, data([item()]));
+  assert.doesNotMatch(h.innerHTML, /\+\s*₹/);
+  assert.match(h.innerHTML, /₹51\.84/);
+});
+
+test("a request with nothing worth negotiating says so", () => {
+  const h = host();
+  view.render(h, { ...data([item({ suggested: false })]), suggested: false });
+  assert.match(h.innerHTML, /Nothing to negotiate/);
+});
+
+test("the tab is left out of a draft request and of one with no quote", () => {
+  assert.equal(view.negotiationHost({ status: "draft", comparison: { quotes_received: 1 } }), "");
+  assert.equal(view.negotiationHost({ status: "sent", comparison: { quotes_received: 0 } }), "");
+  assert.match(view.negotiationHost({ status: "sent", comparison: { quotes_received: 2 } }), /data-negotiation/);
+});
+
+test("the panel: who and the ask, the plan marked not sent, the ask fields, the message, Draft again, Cancel, Send", () => {
+  const html = view.panelHtml({ line: 1, round: 1, last_round: false, blocked: null, supplier: { code: "S1", name: "Shree Wires and Electricals Pvt Ltd", email: "sales@shreewires.example", others: [] },
+    item: { name: "Copper winding wire", qty: "200", uom: "kg" }, plan: { last_paid: "858.00", target: "875.16", walk_away: "927.00", their_quote: "927.00" },
+    ask: { price: "858.00", freight: "included", reply_by: "2026-12-14", final: false, saves: "13800.00" }, subject: "[Counter-offer round 1] RFQ-1",
+    message: "Dear Shree Wires team,", drafted_by: "template", approval: { needed: false, state: "none" } });
+  for (const text of ["Your plan · not sent", "The ask", "Message", "Draft again", "Cancel", ">Send<", "Round 1", "Draft</span>"]) assert.ok(html.includes(text), text);
+  for (const name of ["price", "freight", "reply_by", "final", "message"]) assert.ok(html.includes(`name="${name}"`), name);
+});
+
+test("above the buyer's band the primary button asks the Manager first, and waits while it is pending", () => {
+  const base = { line: 1, round: 1, supplier: { code: "S1", name: "Shree", email: "", others: [] }, item: { name: "Wire", qty: "1", uom: "kg" },
+    plan: { last_paid: "1.00", target: "1.02", walk_away: "2.00", their_quote: "2.00" }, ask: { price: "1.00", freight: "included", reply_by: "2026-12-14", final: false, saves: "1.00" },
+    subject: "s", message: "m", drafted_by: "template" };
+  assert.match(view.panelHtml({ ...base, approval: { needed: true, state: "none" } }), /Ask the Manager to approve/);
+  const waiting = view.panelHtml({ ...base, approval: { needed: true, state: "pending" } });
+  assert.match(waiting, /Waiting for the Manager/);
+  assert.match(waiting, /data-panel-primary[^>]*disabled/);
+});

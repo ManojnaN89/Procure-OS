@@ -1,0 +1,153 @@
+/* The Negotiation tab of an RFQ (owner, 12 Dec): the price map, the rounds and the Draft negotiation panel.
+   Built from comparison-v3/negotiation.html; everything sits under .neg so it touches nothing else. */
+.neg { display: grid; gap: 16px; padding: 16px; }
+.neg .suite-kpi-row { margin: 0; }
+.neg .pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 500; line-height: 16px; }
+.neg .pill::before { display: none; }
+.neg .pill.amber { background: var(--color-warning-soft); color: var(--color-warning-text); }
+.neg .pill.green { background: var(--color-success-soft); color: var(--color-success-text); }
+.neg-empty { padding: 32px 16px; color: var(--color-text-muted); }
+.neg .btn-row-end { display: flex; justify-content: flex-end; }
+.neg .v.amb { color: var(--color-warning-text); }
+.neg .v.grn { color: var(--color-success-text); }
+.neg-note { font-size: 12px; color: var(--color-warning-text); font-weight: 500; }
+.neg .card-h { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid var(--color-border); }
+.neg .card-h h2 { margin: 0; font-size: 16px; line-height: 24px; font-weight: 600; }
+.neg .rn-t .bd b::after { content: ""; flex: 1; height: 2px; margin-left: 12px; background: var(--color-border-strong); }
+.neg .rn-t li.done .bd b::after { background: var(--color-success); }
+.neg .rn-t li:last-child .bd b::after { display: none; }
+.neg .mk { position: relative; z-index: 1; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; border: 2px solid var(--color-border-strong); background: #fff; color: #fff; font-size: 12px; font-weight: 600; line-height: 1; }
+.neg .done .mk { background: var(--color-success); border-color: var(--color-success); }
+.neg .done .mk::after { content: ""; width: 10px; height: 5px; border: solid #fff; border-width: 0 0 2px 2px; transform: translateY(-1px) rotate(-45deg); }
+.neg .now .mk { border-color: var(--color-primary); box-shadow: 0 0 0 4px var(--color-selected-hover); }
+.neg .now .mk::after { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--color-primary); }
+.neg .part .mk { border-color: var(--color-success); background: linear-gradient(90deg, var(--color-success) 50%, #fff 50%); }
+.neg .pm-g .hd.c1, .neg .pm-g .hd.r, .neg .pm-g .hd.c { font-weight: 500; }
+.neg .pm-h .btn { flex: none; }
+/* ---------- negotiation tab ---------- */
+.neg .pm {border:1px solid var(--color-border);border-radius:8px;background:#fff;overflow:hidden}
+.neg .pm-h {display:flex;align-items:center;gap:12px;min-height:56px;padding:8px 16px;border-bottom:1px solid var(--color-border)}
+.neg .pm-h .t {display:flex;align-items:baseline;gap:8px;min-width:0;white-space:nowrap}
+.neg .pm-h .t .n {color:var(--color-text-muted)}
+.neg .pm-h .t b {font-size:16px;line-height:24px;font-weight:600}
+.neg .pm-h .t .q {font-size:12px;color:var(--color-text-muted)}
+.neg .pm-h .sp {flex:1}
+.neg .pm-h .fact+.fact {margin-left:12px}
+.neg .pm-h .fact+.btn {margin-left:12px}
+.neg .pm-h .fact {display:grid;justify-items:end;gap:0;white-space:nowrap}
+.neg .pm-h .fact span {font-size:12px;line-height:16px;font-weight:500;color:var(--color-text-muted)}
+.neg .pm-h .fact b {font-size:14px;line-height:20px;font-weight:600;font-variant-numeric:tabular-nums}
+.neg .pm-h .fact b.grn {color:var(--color-success-text)}
+.neg .pm-g {display:grid;grid-template-columns:232px minmax(0,1fr) 96px 136px 144px 112px;font-variant-numeric:tabular-nums}
+.neg .pm-g>div {padding:0 8px;border-bottom:1px solid var(--color-border);min-width:0}
+.neg .pm-g>div.c1 {padding-left:16px}
+.neg .pm-g>div.c6 {padding-right:16px}
+.neg .pm-g>.hd {height:44px;position:relative;display:flex;align-items:flex-end;padding-bottom:6px;background:var(--color-surface-muted);font-size:12px;line-height:16px;font-weight:500;color:var(--color-text-muted)}
+.neg .pm-g.tall>.hd {height:68px}
+.neg .map .rl.up {bottom:38px}
+.neg .pm-g>.hd.r {justify-content:flex-end}
+.neg .pm-g>.hd.c {justify-content:center}
+.neg .pm-g>.cell {height:52px;display:grid;align-content:center}
+.neg .pm-g>.cell.r {justify-items:end;text-align:right}
+.neg .pm-g>.cell.c {justify-items:center;text-align:center}
+.neg .pm-g>.last {border-bottom:0}
+.neg .pm-g .nm {display:flex;align-items:center;gap:6px;font-weight:500;white-space:nowrap;min-width:0}
+.neg .pm-g .nm span.tx {overflow:hidden;text-overflow:ellipsis}
+.neg .pm-g .sm {font-size:12px;line-height:16px;color:var(--color-text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.neg .pm-g .sm.amb {color:var(--color-warning-text);font-weight:500}
+.neg .pm-g .sm.red {color:var(--color-danger-text);font-weight:500}
+.neg .pm-g .sm.grn {color:var(--color-success-text);font-weight:500}
+.neg .pm-g .v {font-weight:500;white-space:nowrap}
+.neg .pm-g .v.b {font-weight:600}
+.neg .pm-g .dim,
+.neg .pm-g .dim .nm {color:var(--color-text-muted)}
+.neg .pm-g .dim .v {font-weight:400}
+.neg .pill.ask {background:var(--color-primary-soft);color:var(--color-primary-text)}
+/* the map column: one shared scale per item; guides run through every lane */
+.neg .pm-g>div.map {position:relative;padding:0;overflow:visible}
+.neg .map .zone {position:absolute;top:0;bottom:0;background:var(--color-success-soft);opacity:.55}
+.neg .map .gd {position:absolute;top:0;bottom:0;width:0;border-left:2px solid var(--c-gray-400)}
+.neg .map .gd.last {border-left:2px dashed var(--c-gray-400)}
+.neg .map .gd.target {border-left:2px solid var(--color-success)}
+.neg .map .gd.walk {border-left:2px solid var(--color-danger)}
+.neg .map .rl {position:absolute;bottom:6px;display:grid;justify-items:center;transform:translateX(-50%);white-space:nowrap;font-size:12px;line-height:16px;
+  color:var(--color-text-secondary);font-weight:500}
+.neg .map .rl b {font-weight:600;color:var(--color-text)}
+.neg .map .rl.e {transform:translateX(-100%);justify-items:end;padding-right:6px}
+.neg .map .rl.s {transform:none;justify-items:start;padding-left:6px}
+.neg .map .rl.target b {color:var(--color-success-text)}
+.neg .map .rl.walk b {color:var(--color-danger-text)}
+.neg .map .tk {position:absolute;bottom:0;height:6px;width:0;border-left:2px solid var(--c-gray-400)}
+.neg .map .tk.target {border-color:var(--color-success)}
+.neg .map .tk.walk {border-color:var(--color-danger)}
+.neg .map .tk.last {border-left-style:dashed}
+.neg .map .ln {position:absolute;left:12px;right:12px;top:50%;height:1px;background:var(--c-gray-200)}
+.neg .map .mv {position:absolute;top:50%;height:2px;margin-top:-1px;background:var(--c-gray-500)}
+.neg .map .mv::after {content:"";position:absolute;left:5px;top:-4px;border:5px solid transparent;border-right-color:var(--c-gray-500);border-left:0}
+.neg .map .dot {position:absolute;top:50%;width:14px;height:14px;margin:-7px 0 0 -7px;border-radius:50%;background:var(--c-gray-900);border:2px solid #fff;box-shadow:0 0 0 1px var(--c-gray-900);z-index:2}
+.neg .map .dot.in {background:var(--color-success);box-shadow:0 0 0 1px var(--color-success)}
+.neg .map .dot.first {width:10px;height:10px;margin:-5px 0 0 -5px;background:#fff;border:2px solid var(--c-gray-500);box-shadow:none;z-index:1}
+.neg .map .dot.grey {background:var(--c-gray-300);box-shadow:0 0 0 1px var(--c-gray-300)}
+.neg .pm-g>.cell.all {height:84px;background:var(--color-surface-muted);border-bottom:1px solid var(--color-border-strong)}
+.neg .pm-g>.cell.all .nm {font-weight:600}
+.neg .map .all-x {}
+.neg .cell.all .dot {width:10px;height:10px;margin:-5px 0 0 -5px;border-width:1px}
+.neg .cell.all .dot.first {width:8px;height:8px;margin:-4px 0 0 -4px;border-width:2px}
+.neg .map .qn {position:absolute;transform:translateX(-50%);padding:0 3px;border-radius:3px;background:var(--color-surface-muted);font-size:12px;line-height:14px;font-weight:500;color:var(--color-text);white-space:nowrap;z-index:3}
+.neg .map .qn.g {color:var(--color-text-muted);font-weight:400}
+.neg .map .qn.a1 {bottom:calc(50% + 9px)}
+.neg .map .qn.b1 {top:calc(50% + 9px)}
+.neg .map .qn.a2 {bottom:calc(50% + 25px)}
+.neg .map .qn.b2 {top:calc(50% + 25px)}
+.neg .map .ld {position:absolute;width:1px;margin-left:-.5px;background:var(--c-gray-400);z-index:1}
+.neg .map .ld.a2 {bottom:calc(50% + 6px);height:18px}
+.neg .map .ld.b2 {top:calc(50% + 6px);height:18px}
+.neg .map .wait {position:absolute;left:12px;top:50%;transform:translateY(-50%);font-size:12px;color:var(--color-text-muted)}
+.neg .pm-f {display:flex;align-items:center;gap:16px;height:24px;margin-bottom:-4px;font-size:12px;color:var(--color-text-muted)}
+.neg .pm-f h2 {font-size:16px;line-height:24px;font-weight:600;color:var(--color-text)}
+.neg .pm-f .k {display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.neg .pm-f .k i {display:inline-block;flex:none}
+.neg .pm-f .k .d1 {width:8px;height:8px;border-radius:50%;border:2px solid var(--c-gray-500)}
+.neg .pm-f .k .d2 {width:10px;height:10px;border-radius:50%;background:var(--c-gray-900)}
+.neg .pm-f .k .d3 {width:10px;height:10px;border-radius:50%;background:var(--c-gray-300)}
+.neg .pm-f .k .z {width:16px;height:10px;background:var(--color-success-soft)}
+.neg .pm-f .sp {flex:1}
+/* rounds */
+.neg .rn-t {list-style:none;margin:0;padding:16px 16px 12px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-bottom:1px solid var(--color-border)}
+.neg .rn-t li {position:relative;display:grid;grid-template-columns:24px minmax(0,1fr);gap:12px;align-items:start;padding-right:16px}
+.neg .rn-t li.done .bd b::after {background:var(--color-success)}
+.neg .rn-t li:last-child .bd b::after {display:none}
+.neg .rn-t .bd {display:grid;gap:0;min-width:0}
+.neg .rn-t .bd b {display:flex;align-items:center;font-weight:600;line-height:24px;white-space:nowrap}
+.neg .rn-t .bd span {font-size:12px;line-height:16px;color:var(--color-text-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.neg .rn-t li.todo .bd b {font-weight:500;color:var(--color-text-secondary)}
+.neg .rt {width:100%;border-collapse:separate;border-spacing:0;table-layout:fixed;font-variant-numeric:tabular-nums}
+.neg .rt th {height:36px;padding:0 8px;background:var(--color-surface-muted);font-size:12px;font-weight:500;color:var(--color-text-muted);text-align:left;border-bottom:1px solid var(--color-border)}
+.neg .rt td {height:40px;padding:0 8px;border-bottom:1px solid var(--color-border);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.neg .rt tr>*:first-child {padding-left:16px}
+.neg .rt tr>*:last-child {padding-right:16px}
+.neg .rt tbody tr:last-child td {border-bottom:0}
+.neg .rt .c {text-align:center}
+.neg .rt .r {text-align:right}
+.neg .rt td.name {font-weight:500}
+.neg .rt td.mut {color:var(--color-text-muted)}
+.neg .rt td.empty {height:56px;color:var(--color-text-muted)}
+/* the Draft negotiation panel, on the kit's grouped side panel */
+.neg-plan { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 1px solid var(--color-border); border-radius: 8px; background: var(--color-surface-muted); }
+.neg-plan div { display: grid; padding: 8px 12px; border-left: 1px solid var(--color-border); }
+.neg-plan div:first-child { border-left: 0; }
+.neg-plan span { font-size: 12px; line-height: 16px; font-weight: 500; color: var(--color-text-muted); }
+.neg-plan b { font-weight: 600; font-variant-numeric: tabular-nums; }
+.neg-plan .t b { color: var(--color-success-text); }
+.neg-plan .w b { color: var(--color-danger-text); }
+.neg-ask { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; align-items: end; }
+.neg-ask .toggle { display: flex; align-items: center; gap: 8px; min-height: 36px; font-size: 14px; font-weight: 400; }
+.neg-saves { display: flex; justify-content: space-between; margin-bottom: 8px; font-size: 12px; font-weight: 500; color: var(--color-text-muted); }
+.neg-saves b { color: var(--color-success-text); font-weight: 600; }
+.neg-to { display: grid; grid-template-columns: 56px minmax(0, 1fr); gap: 4px 8px; margin: 0 0 8px; }
+.neg-to dt { font-size: 12px; line-height: 20px; font-weight: 500; color: var(--color-text-muted); }
+.neg-to dd { margin: 0; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.neg-to dd span { font-weight: 400; color: var(--color-text-muted); }
+.sp-body textarea.neg-message { display: block; inline-size: 100%; min-height: 260px; font: inherit; line-height: 20px; padding: 10px 12px; border: 1px solid var(--color-border-strong); border-radius: 8px; resize: vertical; }
+.neg-gate { font-size: 14px; }
+.neg-gate b { font-weight: 600; }

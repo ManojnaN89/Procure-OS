@@ -156,6 +156,7 @@ PROPOSALS = {
     "rfq.send": ("RFQ to send", "#/rfqs"),
     "rfq.award_approve": ("Award", "#/rfqs"),  # both open their RFQ: _award_row
     "rfq.award_short": ("Award with too few quotes", "#/rfqs"),
+    "rfq.negotiation_plan": ("Negotiation plan", "#/rfqs"),
     "sourcing.agree_direct": ("Direct buy", "#/rfqs"),
     "sourcing.loosen_route": ("Looser buying route", "#/rfqs"),
     "payment_run.approve": ("Payment run", "#/payments"),
@@ -228,6 +229,11 @@ def _proposals(db: Session, user_id: int, today: date, cal: BusinessCalendar) ->
             continue
         if p["action"] == "invoice.release_block" and release.decision_refusal(db, p["payload"] or {}, user_id):
             continue
+        if p["action"] == "rfq.negotiation_plan":
+            from p2p.sourcing.negotiation_ask import may_approve  # noqa: PLC0415 - sourcing builds on the platform
+
+            if not may_approve(db, p["payload"] or {}, user_id):
+                continue  # the plan waits for the approver the `po` rows named
         label, link = PROPOSALS.get(p["action"], ("Review change", "#/decisions"))
         asked_by = p["asked_by"]
         value = p["value"]
@@ -256,6 +262,9 @@ def _proposals(db: Session, user_id: int, today: date, cal: BusinessCalendar) ->
                 item.update(link=f"#/invoices/{p['invoice_no']}", supplier_name=p["supplier_name"])
         elif p["action"].startswith("supplier.") and p["supplier_name"]:
             item.update(title=p["supplier_name"], supplier_code=p["supplier_code"])
+        elif p["action"] == "rfq.negotiation_plan":
+            rfq_no = str((p["payload"] or {}).get("rfq_no") or "")
+            item.update(link=f"#/rfqs/{rfq_no}?tab=negotiation", rfq_no=rfq_no, subject=rfq_no)
         elif p["action"] in AWARD_PROPOSALS:
             item.update(_award_row(db, p, today))
         item["proposal_id"] = p["id"]
