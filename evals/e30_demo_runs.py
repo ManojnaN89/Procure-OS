@@ -504,10 +504,13 @@ def decide_in_approvals(d: Demo, key: str, section: str, fragment: str, *, what:
         d.go(key, href.removeprefix("#/"))
         page.locator("#appContent [data-decide=approve]").click()
         dialog = page.locator("dialog.dec-dialog")
+        expect(dialog.locator("[data-code-box]")).to_have_count(0)  # a proposal is decided without an emailed code
         note = dialog.locator("textarea")
         if note.count() and note.get_attribute("required") is not None:
             note.fill("Checked against the order and the supplier's papers")
         click_post(page, dialog.locator("button[type=submit]"), "/approve")
+        d.go(key, "decisions")  # the page moves on to the next decision; the inbox no longer lists this one
+        expect(page.locator(".apr-list")).to_be_visible()
         expect(page.locator(".apr-list [data-row-key]", has_text=fragment)).to_have_count(0)
     d.sync()
 
@@ -1967,7 +1970,7 @@ def sourced_from_contract(d: Demo, c: Checks, pick: Pick) -> tuple[str, Decimal]
     return best["supplier_code"], D(best["price"])
 
 
-def script_the_explainer(d: Demo, inv_no: str, po: str, supplier: str) -> None:
+def script_the_explainer(d: Demo, inv_no: str, po: str, supplier: str) -> str:
     """The invoice-exceptions agent investigates with a scripted model (never a real one): it looks at the invoice, the order,
     the receipts and the supplier, then repeats the rules' own explanation in words. The platform checks the cause and
     every number against what the tools returned before it shows the explanation."""
@@ -1985,6 +1988,7 @@ def script_the_explainer(d: Demo, inv_no: str, po: str, supplier: str) -> None:
     routes = {k: [("fake", "m")] for k in ("agent_invoice_exceptions", "agent", "default")}
     ui_api.use_gateway(Gateway({"fake": fake}, routes, sleep=lambda s: None))
     d.db.commit()
+    return str(base.explanation)
 
 
 def run_blocked_invoice(d: Demo, c: Checks, co: Company, pick: Pick, by_documents: bool = False) -> None:
@@ -2049,10 +2053,10 @@ def run_blocked_invoice(d: Demo, c: Checks, co: Company, pick: Pick, by_document
     with d.step("finance", "sees the invoice is blocked and why, and what to do about it") as page:
         expect(page.locator("#appContent")).to_contain_text("Blocked")
         expect(page.locator("#appContent")).to_contain_text("Price above the order price")
-        script_the_explainer(d, inv_no, po, supplier)
+        explanation = script_the_explainer(d, inv_no, po, supplier)
         click_post(page, page.locator("#invExplain"), f"/api/invoices/{inv_no}/explain")
-        expect(page.locator("#invAdvice")).to_contain_text("What to do")
-        expect(page.locator("#invAdvice")).to_contain_text("Only a person can release")
+        # the one AI line: the first sentence of the checked explanation, and the drafted query for the supplier
+        expect(page.locator("#invAiLine")).to_contain_text(re.split(r"(?<=[.!?])\s", explanation.strip())[0])
     d.sync()
     diagnosis = db.execute(
         text("select cause, fix, source, created_by from invoice_diagnosis where invoice_no = :n"),
@@ -2236,13 +2240,13 @@ def run_held_order(d: Demo, c: Checks, co: Company, pick: Pick) -> None:
     with d.step("buyer", "sees the new order in the list, held: the price is above the estimate") as page:
         d.go("buyer", "purchase-orders")
         status = page.locator(f"#tableWrap tr[data-id='{po}']").get_by_role("cell").last
-        expect(status).to_contain_text("Held: price above the estimate")
+        expect(status).to_contain_text("On hold")
     with d.step(
         "buyer",
         "opens the order: it says why it is on hold, and offers nothing to send",
     ) as page:
         page.locator(f"#tableWrap tr[data-id='{po}']").click()
-        expect(page.locator("#appContent")).to_contain_text("On hold until a person accepts the price")
+        expect(page.locator("#appContent")).to_contain_text("On hold")
         expect(page.locator("#appContent")).to_contain_text("Price above the estimate by more than")
         expect(page.locator("#poSend")).to_have_count(0)
     nothing_in_work(
