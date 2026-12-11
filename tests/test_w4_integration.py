@@ -144,3 +144,22 @@ def test_approving_a_plan_whose_figures_moved_closes_it_and_records_no_approval(
     assert approved == 0
 
 
+# ---- 2. the blocked-invoice alert: price holds to the Buyer, the rest to AP -------------------------------------------
+
+
+def test_a_hold_that_is_not_about_price_still_alerts_ap_and_not_the_buyer(ledger: Session, outbox: Outbox) -> None:
+    # Given an invoice for more than the order holds (12 billed, 10 ordered and received): not a price hold
+    people = _roles(ledger)
+    po_no, _ = _goods(ledger, qty="10", price="1000")
+    held = _invoice(ledger, po_no, "12", "1000", number="Q-1")
+    assert ledger.execute(text("select status from invoice where no = :n"), {"n": held.no}).scalar() == "blocked"
+
+    # When it has waited too long
+    done = alerts.run(ledger, ledger.info["slug"], today=date(2026, 11, 13))
+
+    # Then AP is told and the buyer is not
+    assert done.opened == [f"invoice_blocked:{held.no}"]
+    assert _notified(ledger, people["AP"])[0][2] == f"#/invoices/{held.no}"
+    assert _notified(ledger, people["Buyer"]) == []
+
+

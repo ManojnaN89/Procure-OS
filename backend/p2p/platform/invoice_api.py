@@ -270,14 +270,19 @@ def _releasing(db: Session) -> set[str]:
     }
 
 
-def waiting_numbers(db: Session) -> set[str]:
-    """The held invoices that only wait for their goods: the one reading every Finance count and list uses to leave
-    them out (the invoice list's `queue` is `waiting` for exactly these)."""
+def held_reasons(db: Session) -> dict[str, dict[str, Any]]:
+    """Why each held invoice is held (`_block_why`), by invoice number."""
     releasing = _releasing(db)
     held = _rows(
         db, "select no, status, payment_block, block_reason from invoice where status = 'blocked' and type = 'invoice'"
     )
-    return {r["no"] for r in held if (why := _block_why(db, r, r["no"] in releasing)) and why["waiting"]}
+    return {r["no"]: why for r in held if (why := _block_why(db, r, r["no"] in releasing))}
+
+
+def waiting_numbers(db: Session) -> set[str]:
+    """The held invoices that only wait for their goods: the one reading every Finance count and list uses to leave
+    them out (the invoice list's `queue` is `waiting` for exactly these)."""
+    return {no for no, why in held_reasons(db).items() if why["waiting"]}
 
 
 @router.get("/invoices")

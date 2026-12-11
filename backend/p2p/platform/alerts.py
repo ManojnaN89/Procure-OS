@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from p2p.approvals import budget
 from p2p.formulas.calendar import IST, BusinessCalendar, business_today
 from p2p.formulas.deliveries import line_due
+from p2p.formulas.invoice_holds import PRICE_CAUSE
 from p2p.formulas.kpis import working_days_between
 from p2p.formulas.money import format_inr
 from p2p.formulas.words import count
@@ -176,7 +177,7 @@ def invoices_blocked_long(c: Context) -> list[Finding]:
     from p2p.platform import invoice_api  # noqa: PLC0415 - the invoice screens' API builds on the platform
 
     limit = c.days("invoice_block_alert_days", 3)
-    waiting = invoice_api.waiting_numbers(c.db)  # only waiting for goods: nothing for AP to do, so no alert
+    held = invoice_api.held_reasons(c.db)
     out = []
     for no, number, since, reason in c.db.execute(
         text(
@@ -184,12 +185,17 @@ def invoices_blocked_long(c: Context) -> list[Finding]:
             "where status = 'blocked' and payment_block <> 'duplicate' and type = 'invoice'"
         )
     ):
+        why = held.get(no) or {}
+        if why.get("waiting"):
+            continue  # only waiting for goods: nothing for anyone to do, so no alert
         waited = c.waited(since)
-        if waited > limit and no not in waiting:
+        if waited > limit:
+            # a price above the order is the buyer's to clear (the `buyer` queue), never Finance's
+            roles = ("Buyer",) if why.get("code") == PRICE_CAUSE else ("AP",)
             out.append(
                 Finding(
                     "invoice_blocked", "invoice", no, "medium", f"Invoice {number} has been blocked for {waited} working days",
-                    reason or "", f"#/invoices/{no}", ("AP",),
+                    reason or "", f"#/invoices/{no}", roles,
                 )
             )  # fmt: skip
     return out

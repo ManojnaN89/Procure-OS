@@ -193,7 +193,7 @@ def test_an_order_not_acknowledged_in_time_and_goods_later_than_promised_alert_t
     ]
 
 
-def test_a_blocked_invoice_that_waits_too_long_alerts_ap_and_a_duplicate_does_not(
+def test_a_price_hold_that_waits_too_long_alerts_the_buyer_and_a_duplicate_does_not(
     ledger: Session, outbox: Outbox
 ) -> None:  # noqa: F811
     people = _roles(ledger)
@@ -205,7 +205,9 @@ def test_a_blocked_invoice_that_waits_too_long_alerts_ap_and_a_duplicate_does_no
     assert alerts.run(ledger, slug, today=TODAY).opened == []  # just arrived
     later = alerts.run(ledger, slug, today=date(2026, 11, 13))
     assert later.opened == [f"invoice_blocked:{blocked.no}"]
-    assert _notified(ledger, people["AP"])[0][2] == f"#/invoices/{blocked.no}"
+    # a price above the order is the buyer's to clear (the buyer queue, wave 4): Finance's AP is not told
+    assert _notified(ledger, people["Buyer"])[0][2] == f"#/invoices/{blocked.no}"
+    assert _notified(ledger, people["AP"]) == []
 
 
 def test_an_invoice_falling_due_alerts_finance_high_for_a_small_supplier_and_not_when_it_is_already_in_a_run(
