@@ -9,7 +9,6 @@ make them, through the real API under the role logins (owner, 12 Dec).
   automatic limit that waits for the Manager.
 """
 
-from datetime import date
 from decimal import Decimal
 from typing import Any
 
@@ -50,9 +49,7 @@ def _award_over_the_limit(run: _Run) -> None:
 def _late_quote(run: _Run) -> None:
     """A quote two days late on an item with stock cover is the Buyer's; one on an item with none is the Manager's, who
     signs it off with a note."""
-    covered = next(
-        (i for i in ("RM-06", "RM-07", "RM-08") if (_cover(run, i) or Decimal(0)) >= 3), None
-    )
+    covered = next((i for i in ("RM-06", "RM-07", "RM-08") if (_cover(run, i) or Decimal(0)) >= 3), None)
     for item, story, expect_manager in (
         (covered, "Cover for a late quote the Buyer decides.", False),
         ("SP-01", "No cover for a late quote: production would wait.", True),
@@ -73,27 +70,30 @@ def _late_quote(run: _Run) -> None:
 
 
 def _price_rises(run: _Run) -> None:
-    """A supplier asks for 1.5% more on one order (the Buyer accepts, with a reason) and 4% more on another (the Manager
-    decides). Capacitors and terminal boxes are bought by quotation, not on a contract."""
-    anyone = tuple(f"SUP-00{n}" for n in range(1, 7))
-    for item, rise, note, story in (
-        ("RM-09", "1.5", "Supplier's new price list", "Supplier price rise inside the Buyer's limit, accepted"),
-        ("RM-10", "4", None, "Supplier price rise above the Buyer's limit, waiting for the Manager"),
-    ):
-        base = "85.00" if item == "RM-09" else "58.00"
-        po = run.buy(item, 150, date.fromisoformat(run.day(12)), story, requester=BUYER, quote=(anyone, base))
-        supplier = str(run.q("select supplier_code from po where no = :n", n=po)[0][0])
-        line = int(run.q("select min(line_no) from po_line where po_no = :n", n=po)[0][0])
+    """A supplier asks for 1.5% more on one order the company has with it (the Buyer accepts, with a reason) and 4% more
+    on another (the Manager decides). Orders on a rate contract are left alone: those are always the Manager's."""
+    open_orders = run.q(
+        "select p.no, min(l.line_no), p.supplier_code from po p join po_line l on l.po_no = p.no "
+        "where p.status = any(:s) and l.source <> 'contract' and l.status in ('open', 'part_received') "
+        "and not exists (select 1 from po_change c where c.po_no = p.no) "
+        "group by p.no, p.supplier_code order by p.no desc limit 2",
+        s=list(confirmation.ANSWERABLE),
+    )
+    stories = (
+        ("1.5", "Supplier's new price list", "Supplier price rise inside the Buyer's limit, accepted"),
+        ("4", None, "Supplier price rise above the Buyer's limit, waiting for the Manager"),
+    )
+    for (po, line, supplier), (rise, note, story) in zip(open_orders, stories, strict=False):
         price = Decimal(run.q("select unit_price from po_line where po_no = :n and line_no = :l", n=po, l=line)[0][0])
         asked = (price * (1 + Decimal(rise) / 100)).quantize(Decimal("0.01"))
         confirmation.propose(
-            run.db, run.slug, po, [confirmation.Proposed("price", line, str(asked))], source="email",
-            reason="Raw material cost rose this month", actor=confirmation.supplier_actor(supplier),
+            run.db, run.slug, str(po), [confirmation.Proposed("price", int(line), str(asked))], source="email",
+            reason="Raw material cost rose this month", actor=confirmation.supplier_actor(str(supplier)),
         )  # fmt: skip
         change = int(run.q("select max(id) from po_change where po_no = :n", n=po)[0][0])
         body: dict[str, Any] = {"accept": True, "note": note or "Raw material cost rose; supplier's revised rate card"}
         run.call(BUYER, "POST", f"/api/supplier-changes/{change}/decide", body)
-        run.out.cases[story] = po
+        run.out.cases[story] = str(po)
 
 
 def _top_up(run: _Run) -> None:
