@@ -338,9 +338,7 @@ def test_the_free_checks_flag_a_risk_and_pass_a_clean_supplier(
         by["duplicates"]["result"] == "passed" and by["sanctions"]["result"] == "passed"
     )
     assert detail["flags"] == 1
-    clean = _registered(
-        p, box, pan="AABCB0000F"
-    )  # the same PAN again: a duplicate
+    clean = _registered(p, box, pan="AABCB0000F")  # the same PAN again: a duplicate
     dup = {c["code"]: c for c in _detail(p, clean[0])["auto"]}["duplicates"]
     assert dup["result"] == "flag" and "same PAN" in dup["found"]
 
