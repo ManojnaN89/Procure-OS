@@ -421,8 +421,11 @@ def supplier(db: Session, ctx: routing.TenantContext, ref: str) -> dict[str, Any
     flags = [flag("red", r) for r in reasons]
     if s["shared_bank"]:
         flags.append(flag("red", f"Bank account is shared with {s['shared_bank']}"))
+    checker = supplier_status.checked_identity(db, ref, ctx.user_id)
+    if checker:
+        flags.append(flag("red", supplier_status.CHECKER_ACTIVATES))
     activates = supplier_status.can_activate(db, ctx.user_id)
-    ready = not reasons and not s["shared_bank"] and activates
+    ready = not reasons and not s["shared_bank"] and activates and not checker
     return header("supplier", ref, ref, f"{ref} · {s['name']}", "A new supplier", "A new supplier needs approval before its first order",
                   facts, flags, {"approve": ready, "return": False, "reject": False},
                   checks=[{"label": "PAN", "pass": bool(s["pan"]) and not any("PAN" in r for r in reasons)},

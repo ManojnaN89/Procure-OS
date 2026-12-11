@@ -127,6 +127,22 @@ def _dated_problems(db: Session, code: str, today: date, problems: list[str]) ->
     return [expired.get(problem, problem) for problem in problems]
 
 
+CHECKER_ACTIVATES = "You checked its identity; another person activates it (segregation of duties)."
+
+
+def checked_identity(db: Session, code: str, user_id: int | None) -> bool:
+    """Whether this person recorded the supplier's identity check (stored as their organisation code or `user:<id>`):
+    the checker never activates the same supplier."""
+    if user_id is None:
+        return False
+    by = db.execute(text("select identity_checked_by from supplier where code = :c"), {"c": code}).scalar()
+    if not by:
+        return False
+    from p2p.approvals.workflow import org_code_of  # noqa: PLC0415 - the workflow builds on the masters
+
+    return str(by) in {org_code_of(db, user_id), f"user:{user_id}", str(user_id)} - {None}
+
+
 def new_suppliers(db: Session) -> list[dict[str, Any]]:
     return [
         dict(row)
@@ -155,16 +171,37 @@ def onboarding_queue(db: Session, user_id: int, today: date, *, include_supplier
     can_verify = permissions.can_anywhere(db, user_id, prospects.VERIFY)
     may_activate = can_activate(db, user_id)
     rows = new_suppliers(db) if include_suppliers and (can_verify or may_activate) else []
+    # a new supplier reaches the activator (the Manager) only once its checks pass (owner, 11 Dec): while someone else
+    # can do the checks, they wait with that person, never in the activator's list
+    checks_elsewhere = bool(rows) and can_verify and may_activate and _another_checker(db, user_id)
     excluded = prospects.verification_exclusions(db, user_id) if rows and can_verify else set()
     to_verify = []
     to_activate = []
     for row in rows:
-        if can_verify and row["id"] not in excluded and (not row["identity_checked"] or row["unverified_documents"]):
+        checks_due = not row["identity_checked"] or row["unverified_documents"]
+        if can_verify and not checks_elsewhere and row["id"] not in excluded and checks_due:
             to_verify.append(row)
         if may_activate:
             reasons = activation_reasons(db, row["id"], today)
+            if checked_identity(db, row["id"], user_id):
+                reasons.append(CHECKER_ACTIVATES)
             to_activate.append({**row, "ready_to_activate": not reasons, "reasons": reasons})
     return {"can_verify": can_verify, "can_activate": may_activate, "to_verify": to_verify, "to_activate": to_activate}
+
+
+def _another_checker(db: Session, user_id: int) -> bool:
+    """Whether a person other than this one may check suppliers (identity and documents)."""
+    from p2p.masters import prospects  # noqa: PLC0415 - prospects builds on this module
+
+    return bool(
+        db.execute(
+            text(
+                "select 1 from user_role ur join role_permission rp on rp.role = ur.role "
+                "where rp.action = :a and ur.user_id <> :u limit 1"
+            ),
+            {"a": prospects.VERIFY, "u": user_id},
+        ).first()
+    )
 
 
 def is_activation(db: Session, code: str, to: str) -> bool:
@@ -227,6 +264,12 @@ def _activate_one(db: Session, tenant: str, code: str, actor: Actor, reason: str
         return False
     if current not in NEW:
         raise SupplierStatusError(f"a supplier that is {current} is unblocked by asking for it, not activated")
+    uid = int(actor.id) if actor.kind == "user" and str(actor.id).isdigit() else None
+    if checked_identity(db, code, uid):
+        db.rollback()
+        raise SupplierStatusError(
+            "segregation of duties: the person who checked the supplier's identity cannot activate it", 403
+        )
     db.execute(text("select id from supplier_document where supplier_code = :c order by id for share"), {"c": code})
     _check_move(db, code, current, "active", today)
     _write(db, code, current, "active", reason, actor)
