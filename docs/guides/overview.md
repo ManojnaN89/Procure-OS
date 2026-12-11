@@ -5,7 +5,7 @@ Start on **Dashboard** for the work that needs your role. Use **Exceptions** whe
 | Step | Who | Where |
 |---|---|---|
 | Ask for goods or a service | Requester | **Purchase Requisitions** → **New request** |
-| Check whether stock can cover a material need | Store | **Material requests** → **Stock Checks** → **Confirm and set aside** |
+| Check whether stock can cover a material need | Store | **Material requests** → **Stock checks** → **Confirm and set aside** |
 | Decide a purchase request | Approver | **Approvals** → **Review**, then **Approve**; **Reject** and **Return** are under **More** |
 | Source the request and compare quotes | Buyer | **Requisitions** → **To source** → **Find suppliers**, then **RFQs & Quotations** |
 | Approve and send the order | Approver, buyer | **Approvals**, then **Purchase orders** → **Send** |

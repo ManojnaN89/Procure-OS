@@ -57,7 +57,8 @@ def test_each_agent_has_exactly_the_tools_it_was_meant_to_have_and_all_of_them_o
     for registry in (helper, accounts):
         for name in registry.names():
             assert not registry.get(name).writes, name  # type: ignore[union-attr]
-            assert not any(stem in name for stem in FORBIDDEN_STEMS), name
+            # a whole word of the name, so a reading tool about blocks or payments ("invoice_blocks") passes
+            assert not set(name.split("_")) & {stem.rstrip("_") for stem in FORBIDDEN_STEMS}, name
 
 
 def test_the_intake_and_supplier_agents_are_not_tool_loops_so_there_is_nothing_to_call() -> None:

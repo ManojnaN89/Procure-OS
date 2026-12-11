@@ -4,7 +4,7 @@ Start on **Dashboard** for due deliveries, checks to confirm and material reques
 
 ## Check stock for a material request
 
-1. Open **Material requests** → **Stock Checks** and choose **Confirm check**. Review what can be covered from stock, what is already on order and what must be bought.
+1. Open **Material requests** → **Stock checks** and choose **Confirm check**. Review what can be covered from stock, what is already on order and what must be bought.
 2. To lower the shelf quantity, choose **Correct**, give a reason and choose **Save correction**. Use a stock count if you find more.
 3. Choose **Confirm and set aside**. This reserves stock and raises purchase requests for shortages. Review and submit any drafts that come to you. A purchase request the store check makes for a shortage is made by the system, so it needs no approval at any value.
 4. Open **Requests** under **Material requests**. Use **Run stock check** to start a check and **Issue for production** → **Issue what is set aside** to issue the reserved stock. If the need is cancelled, choose **Cancel request** with a reason.
