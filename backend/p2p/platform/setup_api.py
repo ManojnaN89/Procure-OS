@@ -282,6 +282,17 @@ POLICIES: dict[str, tuple[str, str, str, str, str, float | None, float | None, t
         100,
         (),
     ),
+    "budget_period": (
+        "org",
+        "choice",
+        "Budget period",
+        "A budget check counts from 1 April to the end of this month, this quarter or the year; what was not used in an "
+        "earlier month is still there. The Budgets page and the Manager dashboard count the same months",
+        "month",
+        None,
+        None,
+        ("month", "quarter", "year"),
+    ),
     "budget_block_pct": (
         "org",
         "decimal",

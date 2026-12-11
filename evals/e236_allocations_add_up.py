@@ -55,13 +55,18 @@ def run(ctx: object) -> lib.Outcome:
     try:
         db = world.db
         # ---- the oracle: two cost centres of the plan, each with the account it is budgeted on ----------------
+        # the budget counts from April to the end of the company's budget period (decision 12: month, quarter, year)
+        basis = next((r["value"] for r in _csv("setting") if r["key"] == "budget_period"), "month")
+        step = {"quarter": 2 - (lib.TODAY.month - 4) % 3, "year": (3 - lib.TODAY.month) % 12}.get(basis, 0)
+        end_month = (lib.TODAY.month - 1 + step) % 12 + 1
+        upto = f"{lib.TODAY.year + (lib.TODAY.month + step > 12)}-{end_month:02d}"
         budgets = [
             r
             for r in _csv("budget")
             if r["cost_centre_code"]
             and r["gl_code"]
             and r["period"][:7] >= "2026-04"
-            and r["period"][:7] <= lib.TODAY.strftime("%Y-%m")
+            and r["period"][:7] <= upto
         ]
         by_place: dict[tuple[str, str], Decimal] = {}
         for r in budgets:

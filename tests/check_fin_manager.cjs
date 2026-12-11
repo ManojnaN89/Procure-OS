@@ -1,5 +1,5 @@
 // Part B of the Finance lane: the Finance dashboard's work queues and tiles, the Manager's Budgets and Reports.
-// Analysis tables (budgets, reports): compact money with the exact amount on hover, no Next step column.
+// Analysis tables (reports): compact money with the exact amount on hover, no Next step column.
 // Run: node --test tests/check_fin_manager.cjs
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -26,44 +26,7 @@ const reports = (extra = {}) => load("views/manager-reports.js", "ManagerReports
 
 const headings = (html) => [...html.matchAll(/data-column="([^"]+)"[^>]*>\s*(?:<button[^>]*>)?([^<]+)/g)].map((m) => m[2].trim());
 
-test("Budgets: an analysis table, with Spent / On order / Waiting for approval / Left and no Next step column", () => {
-  const view = budgets();
-  const data = { near_pct: "80", total: { budget: "1000000", actual: "100000", committed: "50000", pending: "0", available: "850000", used_pct: 15, projected: null, projected_pct: null },
-    rows: [{ centre: true, holder: "CC-1", name: "Press shop", plant: "Chakan", budget: "1250000", actual: "412500.50", committed: "100000", pending: "25000",
-      available: "737499.50", used_pct: 41, projected: "1500000", projected_pct: 120, status: "over" }] };
-  const columns = view.columns();
-  assert.deepEqual([...columns.map((c) => c.label)], ["Cost centre", "Plant", "Budget", "Spent", "On order", "Waiting for approval", "Left", "% used", "Projected year end", "Status"]);
-  const html = UI.dataTable({ label: "Budgets", columns, rows: view.tableRows(data), open: true });
-  assert.doesNotMatch(html, /Next step|btn-next/, "an analysis table has no Next step column");
-  assert.doesNotMatch(html, /Actual|Committed|Available/);
-  assert.match(html, /<span title="₹4,12,500.50">₹4\.13 L<\/span>/, "compact money, the exact amount on hover");
-  assert.match(html, /<span title="₹12,50,000">₹12\.5 L<\/span>/);
-});
-
-test("Budgets: a chip only for Near limit and Over budget; the other states are plain words", () => {
-  const view = budgets();
-  assert.match(view.status({ status: "over" }), /pill pill-rejected[^>]*>Over budget</);
-  assert.match(view.status({ status: "near" }), /pill pill-waiting[^>]*>Near limit</);
-  assert.equal(view.status({ status: "ok" }), '<span class="status-plain">Within budget</span>');
-  assert.equal(view.status({ status: "unchecked" }), '<span class="status-plain">No budget</span>');
-});
-
-test("Budgets panel: Orders held for budget, Old orders to close, On order; every table is the standard table", () => {
-  const view = budgets();
-  const mgrKit = { docLink: (no) => no };
-  const panel = load("views/manager-budgets.js", "ManagerBudgetsView", { ...base, UI, FinKit, ManagerKit: mgrKit, Auth: { can: () => true } });
-  const html = panel.panelBody({ budget: "100", actual: "10", committed: "20", pending: "5", available: "65", used_pct: 30, projected_pct: null },
-    { fy: "2026-27", blocked: [{ doc_no: "PO-1", items: "Seal", since: "2026-12-01T00:00:00Z", amount: "150000", short_by: "20000" }],
-      old: [{ doc_no: "PO-2", supplier: "Deccan", items: "Shaft", sent_at: "2026-01-01T00:00:00Z", balance: "99999" }],
-      waiting: [{ kind: "Requisition", doc_no: "PR-3", amount: "5000" }], commitments: [{ doc_no: "PO-4", kind: "Order", supplier: "Deccan", amount: "20000" }] });
-  for (const title of ["Orders held for budget", "Old orders to close", "Waiting for approval", "On order"]) assert.match(html, new RegExp(`<h3>${title} `));
-  assert.doesNotMatch(html, /Orders blocked by budget|Old commitments|>Committed </);
-  assert.doesNotMatch(html, /<table class="data-table">/, "no hand-made table");
-  assert.equal((html.match(/class="data-table suite-table"/g) || []).length, 4);
-  assert.match(html, /<span title="₹1,50,000">₹1\.5 L<\/span>/);
-  assert.match(html, /<span>Spent<\/span>[\s\S]*<span>On order<\/span>[\s\S]*<span>Waiting for approval<\/span>[\s\S]*<span>Left<\/span>/);
-  assert.ok(view);
-});
+// The Budgets page itself is checked in check_w3_budget.cjs (owner, 12 Dec: full amounts, columns that add up, Action).
 
 test("Reports: the tabs use the menu words, tables carry compact money with the exact amount and have no Next step", () => {
   const view = reports();

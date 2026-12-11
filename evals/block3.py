@@ -157,6 +157,7 @@ class Budgets:
         settings = {r["key"]: r["value"] for r in b.read_csv(dataset / "master" / "setting.csv")}
         self.warn = D(settings.get("budget_warn_pct") or "90")
         self.block = D(settings.get("budget_block_pct") or "100")
+        self.basis = settings.get("budget_period") or "month"  # decision 12: month, quarter or year
         latest: dict[tuple[str, str, str, str], tuple[int, Decimal]] = {}
         for r in self.rows:  # the latest version of each (cost centre, GL, location, month)
             k = (r.get("cost_centre_code", ""), r["gl_code"], r.get("location_code", ""), r["period"])
@@ -167,18 +168,24 @@ class Budgets:
         self.extra: dict[tuple[str, str, str, str], Decimal] = defaultdict(Decimal)  # adjustments the eval made
 
     def scope(self, department: str, location: str) -> list[str]:
-        """A department's cost centres at a location (the `department` level of the existing check)."""
-        return sorted(
+        """Where a planned line of a department is charged (the `department` level of the existing check): the
+        department's own cost centre at the location (CC-PRD for PRD) when it has one, else its first by code."""
+        own = sorted(
             c
             for c, r in self.cost_centres.items()
             if r["department_code"] == department and r["location_code"] == location
         )
+        named = [c for c in own if c.startswith(f"CC-{department}")]
+        return (named or own)[:1]
 
     def total(
         self, gl: str, upto: str, *, cost_centres: Iterable[str] = (), location: str | None = None
     ) -> Decimal | None:
-        """The budget from April of `upto`'s financial year to `upto` (spec 4.1: the FY of the check)."""
-        months = [p for p in fy_periods(fy_of(upto)) if p <= upto]
+        """The budget from April of `upto`'s financial year (spec 4.1: the FY of the check) to the end of the company's
+        budget period holding `upto`: that month, its quarter or the year (decision 12, 10 Dec)."""
+        months = fy_periods(fy_of(upto))
+        end = {"quarter": months[(months.index(upto) // 3) * 3 + 2], "year": months[-1]}.get(self.basis, upto)
+        months = [p for p in months if p <= end]
         ccs = set(cost_centres)
         found = False
         total = Z

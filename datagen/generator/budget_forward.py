@@ -18,7 +18,8 @@ Scenario files (outside master/, never loaded by a reset) and truth:
 The rules, as the block 3 spec says them:
 - used = held by requests (lines open or sourcing on requests submitted or approved, at qty x estimate) + held by orders
   (open order lines at (qty - short closed) x price less what is actual on the line) + spent (actuals of the financial
-  year up to the month); the request checked counts in none of them;
+  year up to the end of the budget period: the month, or the quarter for a company whose `budget_period` is quarter,
+  decision 12); the budget counts the same months; the request checked counts in none of them;
 - a stocked line is actual when accepted at receipt, at the order price; freight on an invoice is actual when paid;
 - forward buying: trend = least squares over the monthly averages of verified delivered in-region benchmarks of the 12
   complete months before; price now = the latest counting benchmark (fresh, verified, delivered, in region); dip above the
@@ -33,7 +34,7 @@ from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal, getcontext
 from pathlib import Path
 from typing import Any
 
-from common import Calendar
+from common import Calendar, budget_last_month
 from master_files import months, read, write_csv
 
 getcontext().prec = 28
@@ -295,12 +296,15 @@ class Dataset:
         return sum((Decimal(r["amount"]) for r in rows), ZERO) if rows else None
 
     def department_scope(self, department: str, location: str) -> list[str]:
-        own = [
+        """Where a planned line of the department is charged: the department's own cost centre at the location (CC-PRD
+        for PRD) when it has one, else its first by code; with none, every cost centre there."""
+        own = sorted(
             c["code"]
             for c in self.cost_centres
             if c["department_code"] == department and c["location_code"] == location
-        ]
-        return sorted(own or [c["code"] for c in self.cost_centres if c["location_code"] == location])
+        )
+        named = [c for c in own if c.startswith(f"CC-{department}")]
+        return (named or own)[:1] or sorted(c["code"] for c in self.cost_centres if c["location_code"] == location)
 
 
 # ---- budget scenarios ---------------------------------------------------------------------------------------
@@ -362,7 +366,8 @@ class Budgets:
         mine = [x for x in self.lines if x.order == request_of]
         if not mine:
             mine = [Line(o.order, o.item, o.qty, o.price, o.gl, on) for o in self.orders if o.order == request_of]
-        first, last = fy_from or fy_start(on), _month(on)
+        # 1 April to the end of the company's budget period (decision 12: Apex counts to the end of the quarter)
+        first, last = fy_from or fy_start(on), budget_last_month(on, self.p["settings"])
         scope = self.ds.department_scope(self.department, self.location)
         out = []
         for gl in sorted({x.gl for x in mine}):

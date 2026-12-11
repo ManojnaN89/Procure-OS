@@ -52,6 +52,19 @@ def fy_start(d):
     return date(d.year if d.month >= 4 else d.year - 1, 4, 1)
 
 
+def budget_last_month(d, settings):
+    """The last month a budget check on day d counts (decision 12): from 1 April to the end of this month, quarter or
+    year, as the company's `budget_period` setting says ('month' when it says nothing). `settings` is the profile's
+    settings list of [key, value, description]. 'YYYY-MM'."""
+    basis = next((str(v) for k, v, *_ in settings or [] if k == "budget_period"), "month")
+    if basis == "year":
+        return f"{fy_start(d).year + 1}-03"
+    if basis == "quarter":
+        last = add_months(fy_start(d), ((d.month - 4) % 12) // 3 * 3 + 2)
+        return f"{last.year}-{last.month:02d}"
+    return f"{d.year}-{d.month:02d}"
+
+
 def ts(d, hour=10, minute=0):
     """ISO timestamp in India time. d is a date or a datetime."""
     if isinstance(d, datetime):

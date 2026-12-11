@@ -209,6 +209,10 @@ def ensure_dataset(dataset: Path, demo: DemoCompany) -> Path:
                 built = {(r["rule_code"], r["document"], r["version"]) for r in csv.DictReader(file)}
             wanted = csv.DictReader(str(demo.data["approval_rules"]).strip().splitlines())
             rebuild = built != {(r["rule_code"], r["document"], r["version"]) for r in wanted}
+        if not rebuild and demo.data.get("settings"):  # a setting added or changed in the profile reaches the dataset
+            with (dataset / "master" / "setting.csv").open(encoding="utf-8-sig", newline="") as file:
+                built_settings = {row["key"]: row["value"] for row in csv.DictReader(file)}
+            rebuild = any(built_settings.get(str(k)) != str(v) for k, v, *_ in demo.data["settings"])
         if not rebuild and demo.data.get("autopilot_policy"):
             with (dataset / "master" / "setting.csv").open(encoding="utf-8-sig", newline="") as file:
                 rebuild = not any(

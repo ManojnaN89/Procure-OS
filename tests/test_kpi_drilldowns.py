@@ -408,6 +408,7 @@ def test_the_budgets_tile_counts_the_budgets_the_budgets_page_marks_near_or_over
     monkeypatch.setattr(budget_overview, "_plants", lambda _db: {"P1": "Plant 1"})
     monkeypatch.setattr(manager, "_rows", lambda *_args, **_kwargs: planned)
     monkeypatch.setattr(budget, "warn_pct", lambda _db: Decimal(90))
+    monkeypatch.setattr(budget, "basis", lambda _db: "month")  # the company's budget period (decision 12)
     # When the Manager's tile and the Budgets page are drawn
     tile = manager.budget_figure(env, manager.budgets(env))
     page = budget_overview.overview(env.db, TODAY)

@@ -1,8 +1,9 @@
 """E154: the budget holds a bill without an order from its authorisation, and refuses nothing for budget alone (block 10 N6).
 
-The plant administration's professional-fees budget is 3,20,000.00 for April to November. The accountant's fee of 75,000.00
-is approved; then three more fees of 80,000.00, 85,000.00 and 90,000.00 follow. At the last one 3,30,000.00 of taxable value
-is held (103.13% of the budget), so the last decider must give a reason; 85,000.00 (75%) needed none. The figures are this
+The plant administration's professional-fees budget is 3,60,000.00 for April to December (Apex budgets by quarter, decision
+12: on 6 November the check counts to the end of Q3). The accountant's fee of 75,000.00 is approved; then three more fees of
+80,000.00, 85,000.00 and 1,30,000.00 follow. At the last one 3,70,000.00 of taxable value is held (102.78% of the budget),
+so the last decider must give a reason; 85,000.00 (66.67%) needed none. The figures are this
 eval's own sums of taxable values, from the bill rows themselves.
 
 Mutations this eval must catch: the bill counted from entry instead of authorisation; the bill never posted to the budget.
@@ -44,11 +45,11 @@ def held(world: Any, cost_centre: str = "CC-ADM", gl: str = "5410") -> Decimal:
 
 def run(ctx) -> Outcome:
     out = Outcome(True)
-    values = [D("75000.00"), D("80000.00"), D("85000.00"), D("90000.00")]
-    budget = D("320000.00")
+    values = [D("75000.00"), D("80000.00"), D("85000.00"), D("130000.00")]
+    budget = D("360000.00")
     run_held = sum(values, D(0))
     out.metrics["held at the last bill / budget"] = f"{run_held} / {budget}"
-    if run_held != D("330000.00"):
+    if run_held != D("370000.00"):
         out.find("high", "this eval's own sum is wrong")
     if not b.interface(
         out,
@@ -110,13 +111,13 @@ def run(ctx) -> Outcome:
         client.post(f"/api/invoices/{no}/authorise", json={}, headers=b.org_login(world, "U07"))
         client.post(f"/api/invoices/{no}/approve", json={}, headers=b.org_login(world, "U05"))
     if held(world) - before != D("240000.00"):
-        out.find("high", f"after three fees the budget holds {held(world) - before}, not 2,40,000.00 (75% of the budget)")
+        out.find("high", f"after three fees the budget holds {held(world) - before}, not 2,40,000.00 (66.67% of the budget)")
 
-    last = fee("90000.00", "MG/2627/117")
+    last = fee("130000.00", "MG/2627/117")
     client.post(f"/api/invoices/{last}/authorise", json={}, headers=b.org_login(world, "U07"))
     over = client.post(f"/api/invoices/{last}/approve", json={}, headers=b.org_login(world, "U05"))
     if over.status_code != 409:
-        out.find("high", f"a bill taking the budget to 103.13% was approved without a reason: {over.status_code}")
+        out.find("high", f"a bill taking the budget to 102.78% was approved without a reason: {over.status_code}")
     elif "10,000" not in over.text and "10000" not in over.text:
         out.find("medium", f"the refusal does not name the amount over the budget: {over.text[:200]}")
     with_reason = client.post(

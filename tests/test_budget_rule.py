@@ -131,7 +131,7 @@ def test_a_request_for_stock_from_the_erp_is_not_checked_and_holds_no_budget(db:
     (other,) = _check(db, _ask(db, "R-2", "1000", cc="CC1"))
     assert other.check.committed == D("795000") and other.check.status == "warn"
     row = next(r for r in budget_overview.overview(db, date(2026, 11, 20))["rows"] if r["holder"] == "CC1")
-    assert row["committed"] == "795000.00" and row["pending"] == "0.00"
+    assert row["on_order"] == "795000.00" and row["waiting"] == "0.00"
 
 
 def test_a_reorder_point_request_is_not_budgeted_even_when_a_person_restocks(db: Session) -> None:  # noqa: F811

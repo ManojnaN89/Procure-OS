@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 import close_data
-from common import Calendar, add_months, daterange, dt_at, fy4, iso, month_start, sub_rng
+from common import Calendar, add_months, budget_last_month, daterange, dt_at, fy4, iso, month_start, sub_rng
 from history import History, simulate
 from history_close import Closing
 from history_close import write as write_tables
@@ -1645,7 +1645,8 @@ class Checker:
             for e in self.f["events"]
             if e["kind"] == "budget_revised" and e["date"] == b["cut"]
         )
-        year = sum((Decimal(r["amount"]) for r in cut["rows"] if r["period"] <= f"{day:%Y-%m}"), Decimal(0))
+        last = budget_last_month(day, self.rp["settings"])  # the check counts to the end of the budget period
+        year = sum((Decimal(r["amount"]) for r in cut["rows"] if r["period"] <= last), Decimal(0))
         asked = Decimal(row["qty"]) * Decimal(self.items[row["item_code"]]["standard_price"])
         if (
             not b["cut"] <= iso(day) < b["restore"]

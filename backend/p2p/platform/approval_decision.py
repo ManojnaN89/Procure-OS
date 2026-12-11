@@ -15,11 +15,11 @@ from typing import Any
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
+from p2p.approvals import budget as budgets
 from p2p.approvals import rules as approval_rules
 from p2p.formulas import approvals as rules
 from p2p.formulas.boards import PRODUCTION_SOON_DAYS
 from p2p.formulas.calendar import business_today
-from p2p.formulas.fy import financial_year, fy_bounds
 from p2p.formulas.money import format_inr, format_qty
 from p2p.formulas.words import count, unit_words
 from p2p.platform import approval_inbox as inbox
@@ -315,14 +315,15 @@ def budget_change(db: Session, ctx: routing.TenantContext, ref: str) -> dict[str
     name = holder_name[0]["name"] if holder_name else frm.get("cost_centre_code") or frm.get("location_code")
     place = holder_name[0]["place"] if holder_name else None
     today = business_today()
-    start, end = fy_bounds(today)
+    span = budgets.window(db, today)
     code = frm.get("cost_centre_code") or frm["location_code"]
-    window = {"c": code, "a": start.strftime("%Y-%m"), "z": end.strftime("%Y-%m"), "t": today.strftime("%Y-%m")}
-    # the same figures the Budgets card counts: the year's budget, spent to date, and what requests and orders hold
+    window = {"c": code, **span.months}
+    # the same figures the check and the Budgets page count: the budget from 1 April to the end of the budget period
+    # (decision 12), spent in it, and what requests and orders hold
     current = _d(
         _rows(
             db,
-            "select coalesce(sum(amount), 0) as a from budget where (cost_centre_code = :c or location_code = :c) and period between :a and :z",
+            "select coalesce(sum(amount), 0) as a from budget where (cost_centre_code = :c or location_code = :c) and period between :a and :b",
             **window,
         )[0]["a"]
     )
@@ -330,7 +331,7 @@ def budget_change(db: Session, ctx: routing.TenantContext, ref: str) -> dict[str
         _rows(
             db,
             "select coalesce(sum(amount), 0) as a from budget_use where (cost_centre_code = :c or location_code = :c) "
-            "and part = 'spent' and period between :a and :t",
+            "and part = 'spent' and period between :a and :b",
             **window,
         )[0]["a"]
     )
@@ -355,7 +356,7 @@ def budget_change(db: Session, ctx: routing.TenantContext, ref: str) -> dict[str
     )
     facts = [
         fact("Cost centre" if frm.get("cost_centre_code") else "Location", text=str(name), sub=place or ""),
-        fact("Current budget", money=current, sub=f"FY {financial_year(today)}"),
+        fact("Current budget", money=current, sub=span.label),
         fact("Change requested", money=signed, sub={"supplement": "Added", "return": "Taken off", "transfer": "Moved away"}[payload["kind"]]),
         fact("New total", money=current + signed, sub="After the change"),
     ]  # fmt: skip
