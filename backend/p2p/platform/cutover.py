@@ -180,6 +180,8 @@ NOT_CARRIED = (
     # block 13: short-closes, measures, GSTR-2B, month closes and their exports are transactions
     "po_short_close", "price_measure", "gstr2b_import", "gstr2b_line", "period_close", "accounting_export",
     "accounting_export_doc",
+    # round 2 (11 Dec): accepted close checks and their reminders, links asking a supplier for new bank details
+    "period_close_check", "period_close_reminder", "bank_details_link",
     # WP10: a proposal, the lines it holds and the request lines an order serves are transactions (po_request is a view)
     "consolidation_proposal", "consolidation_line", "po_line_source",
     # loaded fresh into the new database

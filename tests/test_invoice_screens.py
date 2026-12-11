@@ -35,7 +35,9 @@ def test_the_on_hold_tab_lists_each_held_invoice_with_its_reason_and_who_it_wait
     sign_in(page, ap)
     page.goto(f"{URL}/#/invoices")
     views = page.get_by_role("group", name="Invoice views")
-    expect(views.locator(":scope > button")).to_have_count(6)  # Open, New, On hold, Waiting for goods, To pay, All (last)
+    expect(views.locator(":scope > button")).to_have_count(
+        6
+    )  # Open, New, On hold, Waiting for goods, To pay, All (last)
     views.locator('[data-s="hold"]').click()
 
     row = record_rows(page, "Invoices")

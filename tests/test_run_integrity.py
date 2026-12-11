@@ -100,12 +100,13 @@ def test_a_blocked_invoice_is_taken_out_at_approval_and_the_run_is_approved_for_
     assert first
 
 
-def test_a_pending_bank_change_does_not_hold_the_verified_account_in_force_out_of_a_run(
+def test_a_pending_bank_change_holds_the_suppliers_payment_out_of_a_run_at_approval(
     ledger: Session,
     outbox: Outbox,  # noqa: F811
 ) -> None:
-    # given a verified supplier, when a bank change waits for Finance (D61), then the verified account in force stays the
-    # one paid into, and a run approved meanwhile still pays it
+    # given a verified supplier's bill in a run, when a bank change waits for its check (owner 11 Dec: a pending bank
+    # change holds payments to that supplier until the call-back is done or the change is rejected), then the approval
+    # takes the bill out with the reason, and a run with nothing left is ended, not approved
     finance, approver, _ = _people(ledger)
     _, inv_no = _two_suppliers(ledger)
     _due_on(ledger, inv_no, date(2026, 11, 12))
@@ -117,11 +118,13 @@ def test_a_pending_bank_change_does_not_hold_the_verified_account_in_force_out_o
         ledger, "S1", {"account_no": "11122233344", "ifsc": "ICIC0004321"}, user(buyer), "moved bank"
     )
     assert made["changed"] is False and made["status"] == "pending"
-    _approve(ledger, outbox, run_no, approver)
-    assert (
-        ledger.execute(text("select status from payment_run where no = :r"), {"r": run_no}).scalar_one() == "approved"
-    )
-    assert ledger.execute(text("select count(*) from payment where run_no = :r"), {"r": run_no}).scalar_one() == 1
+    with pytest.raises(InvoiceError, match="nothing was left to pay"):
+        _approve(ledger, outbox, run_no, approver)
+    reason = ledger.execute(
+        text("select after->>'reason' from audit_event where action = 'payment_run.item_removed' and entity_id = :r"),
+        {"r": run_no},
+    ).scalar_one()
+    assert reason == "Bank account change waiting for its check"
 
 
 def test_an_approved_bank_change_takes_the_supplier_out_of_a_run_whose_file_was_made(

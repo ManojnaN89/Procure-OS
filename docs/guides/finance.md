@@ -10,7 +10,7 @@ Start on **Dashboard** for due payments and runs that need action.
 ## Pay and reconcile
 
 1. Open **Payments** → **Payment runs** and open the run. On the approved run, choose **Make bank file** on its run date, then **Download bank file** for the bank.
-2. On the **Payments** tab choose **Record payment** on a line. Enter the real bank reference and value date. Attach proof if there is no reference. A returned payment shows **Pay again**: pay again or fix the bank details first.
+2. On the **Payments** tab choose **Record payment** on a line. Enter the real bank reference and value date. Attach proof if there is no reference. A payment the bank returned reads "Returned by the bank": on its invoice choose **Ask for new bank details** (the supplier gets a link, and the new account is checked before any payment), then add it to a run again from **To pay**.
 3. Go to **Reconciliation** → **Bank lines**, choose the CSV and use **Import statement**. Under **Unmatched**, choose **Confirm** when one payment fits the line, or **Review** for the rest. **Matched** lists lines already settled.
 4. The line at the top of **Reconciliation** counts how many of its four checks are done for the last month: **Supplier statements**, **GST credit check**, **Received, not invoiced** and **Bank lines**.
 

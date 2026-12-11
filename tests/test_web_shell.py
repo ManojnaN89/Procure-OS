@@ -301,10 +301,10 @@ def test_finance_can_open_the_bank_account_checks_from_the_sidebar(company: Comp
     page = open_page(browser, LAPTOP)
     sign_in(page, company.emails["Finance"])
 
-    # Finance's sidebar is four flat pages (Dashboard, Invoices, Payments, Reconciliation); the checks are a tab of Payments.
+    # Finance's sidebar is flat pages; the checks are a tab of Payments' one tab row (owner 11 Dec).
     menu = page.get_by_role("navigation", name="Main menu", exact=True)
     menu.get_by_role("link", name="Payments", exact=True).click()
-    page.get_by_role("button", name=re.compile(r"^Bank account checks"), exact=False).click()  # the views are chips
+    page.get_by_role("tab", name=re.compile(r"^Bank account checks"), exact=False).click()
 
     expect(page.get_by_role("table", name="Bank account checks")).to_be_visible()
 

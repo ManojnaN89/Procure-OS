@@ -996,6 +996,8 @@ def _after_shrink(db: Session, run_no: str, actor: Actor) -> None:
         .mappings()
         .one()
     )
+    if run["status"] == "cancelled":  # an earlier removal in the same check already ended the run
+        return
     if not db.execute(text("select 1 from payment where run_no = :r limit 1"), {"r": run_no}).first():
         who = int(actor.id) if actor.kind == "user" and str(actor.id).isdigit() else None
         cancel(db, run_no, who, "nothing is left to pay", _system=True)
