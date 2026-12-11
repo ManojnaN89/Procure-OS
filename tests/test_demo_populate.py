@@ -363,8 +363,8 @@ def test_every_buyer_situation_of_the_new_screens_has_a_case_in_apex(review: Rev
             timeline = client.get(f"/api/rfqs/{elsewhere}/timeline", headers=buyer).json()
             assert "instead of recommended" in " ".join(str(e["what"]) for group in timeline.values() for e in group)
 
-            # and an award to a quote that fails a must-have waits in the Manager's inbox as a proposal
-            waiting = cases["RFQ award waiting for the Manager (a quote fails a must-have)"]
+            # and an award to a quote more than seven days late, with stock cover, waits for Operations, not the Manager
+            waiting = cases["RFQ award waiting for Operations (a late quote, stock covers the wait)"]
             status = review.db.scalar(text("select status from rfq where no = :n"), {"n": waiting})
             assert status == "award_proposed"
             pending = review.db.scalars(
@@ -375,8 +375,10 @@ def test_every_buyer_situation_of_the_new_screens_has_a_case_in_apex(review: Rev
                 {"n": waiting},
             ).all()
             assert len(pending) == 1
-            inbox = client.get("/api/decisions", headers=manager).json()
+            inbox = client.get("/api/decisions", headers=_as(client, "operations")).json()
             assert waiting in [item["record"] for item in inbox["items"]]
+            theirs = client.get("/api/decisions", headers=manager).json()
+            assert waiting not in [item["record"] for item in theirs["items"]]
 
             # and one requisition is split between a contract order and an RFQ, one line shared by two suppliers
             request = cases["Requisition split between an RFQ and a contract order"]
