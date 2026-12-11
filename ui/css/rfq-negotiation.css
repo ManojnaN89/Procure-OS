@@ -38,7 +38,7 @@
 .neg .pm-h .fact span {font-size:12px;line-height:16px;font-weight:500;color:var(--color-text-muted)}
 .neg .pm-h .fact b {font-size:14px;line-height:20px;font-weight:600;font-variant-numeric:tabular-nums}
 .neg .pm-h .fact b.grn {color:var(--color-success-text)}
-.neg .pm-g {display:grid;grid-template-columns:200px minmax(0,1fr) 96px 136px 144px 112px;font-variant-numeric:tabular-nums}
+.neg .pm-g {display:grid;grid-template-columns:232px minmax(0,1fr) 96px 136px 144px 112px;font-variant-numeric:tabular-nums}
 .neg .pm-g>div {padding:0 8px;border-bottom:1px solid var(--color-border);min-width:0}
 .neg .pm-g>div.c1 {padding-left:16px}
 .neg .pm-g>div.c6 {padding-right:16px}

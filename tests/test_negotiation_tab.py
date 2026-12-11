@@ -14,6 +14,7 @@ from test_orders import PASSWORD, TODAY, _headers, _quote, _sent_rfq, shop  # no
 from test_sourcing import Outbox, _sender, db, outbox  # noqa: F401 - fixtures
 
 from p2p.ai_steps import negotiation_message as words
+from p2p.formulas import message_leaks as leaks
 from p2p.formulas import negotiation as fig
 from p2p.formulas.calendar import IST
 from p2p.main import app
@@ -157,13 +158,17 @@ def test_days_left_counts_the_last_valid_day_as_zero() -> None:
 
 
 def test_amounts_are_read_through_commas_the_rupee_sign_and_document_numbers() -> None:
-    found = fig.amounts_in("RFQ-2627-00067: from ₹1,75,032.00, Rs. 875.16 or INR 927 for 200 kg")
+    found = leaks.amounts_in("RFQ-2627-00067: from ₹1,75,032.00, Rs. 875.16 or INR 927 for 200 kg")
     assert found == {D("175032.00"), D("875.16"), D("927"), D("200")}
 
 
+def _secrets(**changes: Any) -> leaks.Secrets:
+    return leaks.Secrets(
+        **{"amounts": {D("875.16"), D("927.00")}, "allowed_amounts": {D("858.00"), D("200")}, **changes}
+    )
+
+
 def test_a_message_that_holds_a_secret_price_or_word_is_caught_whatever_its_form() -> None:
-    secret = {D("875.16"), D("927.00")}
-    allowed = {D("858.00"), D("200")}
     for said in (
         "at ₹875.16 a kg",
         "we could pay 927",
@@ -171,31 +176,23 @@ def test_a_message_that_holds_a_secret_price_or_word_is_caught_whatever_its_form
         "Walk away price",
         "the target is close",
     ):
-        assert fig.leaks(said, secret_amounts=secret, allowed_amounts=allowed, other_names=[]), said
+        assert leaks.leaks(said, _secrets()), said
     clean = "Could you deliver 200 kg at ₹858.00 a kg before GST? Reply by 14 Dec 2026."
-    assert fig.leaks(clean, secret_amounts=secret, allowed_amounts=allowed, other_names=[]) == []
+    assert leaks.leaks(clean, _secrets()) == []
 
 
 def test_the_ask_is_never_a_leak_even_when_it_equals_a_secret_price() -> None:
-    assert (
-        fig.leaks(
-            "₹858.00",
-            secret_amounts={D("858.00")},
-            allowed_amounts={D("858.00")},
-            other_names=[],
-        )
-        == []
-    )
+    assert leaks.leaks("₹858.00", leaks.Secrets(amounts={D("858.00")}, allowed_amounts={D("858.00")})) == []
 
 
-def test_only_the_full_name_of_another_supplier_is_a_leak() -> None:
+def test_another_suppliers_name_is_caught_in_full_short_or_without_its_legal_ending_but_not_a_place() -> None:
     names = ["Pune Copper Co.", "Shree Wires and Electricals Pvt Ltd"]
+    s = leaks.Secrets(names=names, allowed_text=["Plant, Chakan (Pune)", "Copper winding wire"])
     chakan = "Could you deliver to our Chakan (Pune) plant?"  # the plant is in Pune: not the supplier Pune Copper
-    assert fig.leaks(chakan, secret_amounts=set(), allowed_amounts=set(), other_names=names) == []
-    said = "We also asked pune copper co. about this."
-    assert fig.leaks(said, secret_amounts=set(), allowed_amounts=set(), other_names=names) == [
-        "the name of Pune Copper Co."
-    ]
+    assert leaks.leaks(chakan, s) == []
+    for said in ("We also asked pune copper co. about this.", "Pune Copper is lower", "PuneCopper", "Shree Wires",
+                 "shree wires & electricals", "Shree quoted less"):  # fmt: skip
+        assert leaks.leaks(said, s), said
 
 
 # ---- the world: item B at 150.00 last paid, three quotes ---------------------------------------------------------------
@@ -225,11 +222,12 @@ def _request(shop: Session, rfq: str, **changes: Any) -> ask.AskSend:
 
 
 def _manager(shop: Session) -> int:
-    """An approver, with no limit row (as at Apex: an order's approval has no per-user limit)."""
-    user = users.create_user(
-        shop.info["slug"], f"mgr{shop.info['sfx']}@x.example", PASSWORD, "Plan Manager", "Approver"
-    )
-    return user
+    """The procurement head (U5), whom the shop's `po` rows name for an order of this value."""
+    if "plan_manager" not in shop.info:
+        shop.info["plan_manager"] = users.create_user(
+            shop.info["slug"], f"pur{shop.info['sfx']}@x.example", PASSWORD, "Procure Vikram", "Approver"
+        )
+    return int(shop.info["plan_manager"])
 
 
 def _free_band(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -431,7 +429,7 @@ def test_the_template_is_what_the_model_must_not_stray_from() -> None:
     facts = words.Facts(
         supplier_name="Shree Wires", item_name="Copper winding wire", qty=D(200), uom="kg", location="Plant, Chakan (Pune)",
         quote_date=date(2026, 12, 9), ask=D("858.00"), reply_by=date(2026, 12, 14), buyer="Neha Kulkarni",
-        company="Apex Pumps", secret_amounts={D("875.16"), D("927.00")}, other_names=["Pune Copper Co."],
+        company="Apex Pumps", secrets=leaks.Secrets(amounts={D("875.16"), D("927.00")}, names=["Pune Copper Co."]),
     )  # fmt: skip
     message = words.template(facts)
     assert "₹858.00 a kg before GST" in message and "Monday 14 Dec 2026" in message
@@ -595,3 +593,179 @@ def test_the_api_reads_drafts_and_sends_for_a_buyer_and_not_for_a_store_keeper(
         ).status_code
         == 403
     )
+
+
+# ---- the leak check, in every form a person may write a figure (review, 12 Dec) ------------------------------------
+# Copper wire, 200 kg: last paid 858.00 (the ask), target 875.16, walk-away 914.00 (another supplier's quote).
+
+COPPER = leaks.Secrets(
+    amounts={D("875.16"), D("914.00"), D("175032.00"), D("182800.00")},
+    derived={D("56.00"), D("11200.00")},  # walk-away less the ask, a unit and on the quantity
+    percents={D("2.00"), D("4.44"), D("6.53")},  # the tolerance, walk-away over target, walk-away over last paid
+    names=["Pune Copper Co."],
+    allowed_amounts={D("858.00"), D("200"), D("171600.00")},
+    allowed_percents={D("8.87")},
+    allowed_text=["Plant, Chakan (Pune)", "Copper winding wire"],
+)
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "₹875",  # the target in whole rupees
+        "875.2",  # to one place
+        "Rs 876/-",  # rounded up
+        "₹914/-",
+        "rate914",  # glued to a word
+        "Best-914",
+        "1.75 L for the lot",  # the target on the quantity, in lakh
+        "1.75L",
+        "1.75 lakh",
+        "175k",
+        "1 75 032",  # grouped with spaces
+        "1,75,032",
+        "₹1.83 L",  # the walk-away on the quantity, rounded
+        "one lakh seventy five thousand",
+        "eight hundred seventy five rupees and sixteen paise",
+        "nine hundred and fourteen rupees",
+        "875 rupees and 16 paise",
+        "we are Rs 56 apart",  # walk-away less the ask
+        "₹11,200 separates you",
+        "2% above our last price",  # the tolerance
+        "two per cent",
+        "4.4% too high",
+        "6.5 percent",
+        "Pune Copper is lower",
+        "pune-copper",
+    ],
+)
+def test_the_leak_check_catches_a_secret_in_any_form(said: str) -> None:
+    assert leaks.leaks(f"Could you do ₹858.00 a kg? {said}", COPPER), said
+
+
+def test_the_leak_check_lets_through_the_ask_dates_quantities_gst_and_the_place() -> None:
+    message = (
+        "Dear Shree Wires team,\n\nThank you for your quote of 9 Dec for 200 kg of Copper winding wire. Could you deliver "
+        "to Plant, Chakan (Pune), with freight and packing included, at ₹858.00 a kg before GST (18% GST extra), that is "
+        "₹1,71,600.00 for the lot, delivery in 56 days, payment in 45 days, about 9% below your quote?\n\n"
+        "Please reply by Thursday 17 Dec 2026 (17/12/2026).\n\nRegards,\nNeha\nApex Pumps"
+    )
+    assert leaks.leaks(message, COPPER) == []
+
+
+def test_a_number_too_long_to_be_an_amount_is_ignored_not_an_error() -> None:
+    assert leaks.leaks("ref " + "9" * 40, COPPER) == []
+
+
+def test_the_secrets_of_a_message_cover_every_item_other_quotes_their_totals_and_the_gaps(
+    shop: Session, outbox: Outbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Given quotes of 180 (S1), 190 (S2) and 195 (S3) for 2000 pcs, last paid 150.00
+    _free_band(monkeypatch)
+    rfq = _world(shop, outbox)
+
+    # When a message to S1 says the target, S2's quote total, a gap or a short name, in any form
+    ask_line = "Could you do ₹150.00 a piece before GST for the 2000 pcs of Seal?"
+    for leak in ("₹153", "3.8 L", "Rs 3,80,000", "₹40 lower elsewhere", "a 2% margin", "Bravo"):
+        with pytest.raises(ask.AskError, match="cannot go"):
+            ask.send(shop, shop.info["slug"], rfq, _request(shop, rfq, message=f"{ask_line} {leak}"),
+                     sod.user(_sender(shop)), NOW)  # fmt: skip
+        shop.rollback()
+
+    # Then nothing was sent; the plain ask goes
+    assert shop.execute(text("select count(*) from rfq_counter_offer")).scalar_one() == 0
+    assert _send(shop, rfq)["round"] == 1
+
+
+def test_the_api_refuses_an_edited_message_that_leaks_and_nothing_is_stored_or_mailed(
+    shop: Session, outbox: Outbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _free_band(monkeypatch)
+    rfq = _world(shop, outbox)
+    buyer = _headers(shop.info["slug"], _sender(shop), "Buyer")
+    drafted = client.post(f"/api/rfqs/{rfq}/negotiation/draft", json={"line": 1, "supplier": "S1"}, headers=buyer)
+    message = drafted.json()["message"] + "\nCharlie Works is at 3.9 lakh for the lot."
+    body = {"line": 1, "supplier": "S1", "price": "150.00", "reply_by": TODAY.isoformat(), "message": message}
+
+    refused = client.post(f"/api/rfqs/{rfq}/negotiation/send", json=body, headers=buyer)
+
+    assert refused.status_code == 422
+    assert "Charlie Works" in refused.json()["detail"] and "price" in refused.json()["detail"]
+    assert shop.execute(text("select count(*) from rfq_counter_offer")).scalar_one() == 0
+    emails.send_queued(shop)
+    assert not [m for m in outbox.sent if "Counter-offer" in m["subject"]]
+
+
+# ---- who approves the plan (N-c) ------------------------------------------------------------------------------------
+
+
+def test_only_the_approver_the_po_rows_name_approves_the_plan_never_the_buyer_or_another_buyer(
+    shop: Session, outbox: Outbox
+) -> None:
+    rfq = _world(shop, outbox)
+    state = ask.ask_approval(shop, shop.info["slug"], rfq, ask.AskRequest(line=1, supplier="S1"),
+                             sod.user(_sender(shop)), TODAY)  # fmt: skip
+    payload = shop.execute(text("select payload from proposal where id = :i"), {"i": state["proposal_id"]}).scalar_one()
+    assert payload["approver"] == "U5"  # the procurement head, for a plan of Rs 3.6 lakh
+
+    peer = users.create_user(shop.info["slug"], f"peer{shop.info['sfx']}@x.example", PASSWORD, "Peer Buyer", "Buyer")
+    for who in (_sender(shop), peer):
+        with pytest.raises(Exception, match="waits for|segregat|requester|permission|role"):
+            proposals.approve(shop, state["proposal_id"], who)
+        shop.rollback()
+    assert shop.execute(text("select status from proposal where id = :i"), {"i": state["proposal_id"]}).scalar() == (
+        "pending"
+    )
+
+    # the inbox shows it to the named approver only, and the API refuses the peer
+    from p2p.platform import decisions, reference  # noqa: PLC0415
+
+    def waiting_for(user: int) -> bool:
+        inbox = decisions.inbox(shop, user, TODAY, reference.calendar_for_location(shop, None))
+        return any(i.get("proposal_id") == state["proposal_id"] for i in inbox["items"])
+
+    assert waiting_for(_manager(shop)) and not waiting_for(peer)
+    url = f"/api/rfqs/{rfq}/negotiation/approval/{state['proposal_id']}/approve"
+    assert client.post(url, headers=_headers(shop.info["slug"], peer, "Buyer")).status_code == 403
+    assert client.post(url, headers=_headers(shop.info["slug"], _manager(shop), "Approver")).status_code == 200
+
+
+def test_a_moved_walk_away_needs_a_fresh_approval_before_send(shop: Session, outbox: Outbox) -> None:
+    rfq = _world(shop, outbox)
+    buyer = sod.user(_sender(shop))
+    state = ask.ask_approval(shop, shop.info["slug"], rfq, ask.AskRequest(line=1, supplier="S1"), buyer, TODAY)
+    proposals.approve(shop, state["proposal_id"], _manager(shop))
+
+    # a cheaper quote moves the walk-away to 170.00: Send is refused until the new figures are approved
+    _quote(shop, rfq, "S2", "170")
+    with pytest.raises(ask.AskError, match="Manager has to approve"):
+        _send(shop, rfq, supplier="S2")
+    shop.rollback()
+    fresh = ask.ask_approval(shop, shop.info["slug"], rfq, ask.AskRequest(line=1, supplier="S2"), buyer, TODAY)
+    assert fresh["proposal_id"] != state["proposal_id"] and fresh["state"] == "pending"
+    proposals.approve(shop, fresh["proposal_id"], _manager(shop))
+    assert _send(shop, rfq, supplier="S2")["round"] == 1
+
+
+# ---- tenant safety ------------------------------------------------------------------------------------------------
+
+
+def test_a_buyer_of_another_company_cannot_read_draft_or_send_this_rfqs_negotiation(
+    shop: Session, outbox: Outbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import uuid  # noqa: PLC0415
+
+    from p2p.platform import tenants  # noqa: PLC0415
+
+    _free_band(monkeypatch)
+    rfq = _world(shop, outbox)
+    other = "q" + uuid.uuid4().hex[:8]
+    assert tenants.create_tenant(other, load_reference=False).ok
+    stranger = users.create_user(other, f"b{uuid.uuid4().hex[:6]}@x.example", PASSWORD, "Other Buyer", "Buyer")
+    headers = _headers(other, stranger, "Buyer")
+    body = {"line": 1, "supplier": "S1", "price": "150.00", "reply_by": TODAY.isoformat(), "message": "₹150.00 Seal"}
+
+    assert client.get(f"/api/rfqs/{rfq}/negotiation", headers=headers).status_code == 404
+    assert client.post(f"/api/rfqs/{rfq}/negotiation/draft", json=body, headers=headers).status_code == 404
+    assert client.post(f"/api/rfqs/{rfq}/negotiation/send", json=body, headers=headers).status_code == 404
+    assert shop.execute(text("select count(*) from rfq_counter_offer")).scalar_one() == 0

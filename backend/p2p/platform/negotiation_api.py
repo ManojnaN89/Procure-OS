@@ -39,16 +39,15 @@ def negotiation(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     today = business_today()
     can_send = permissions.can(db, ctx.user_id, "rfq.send", location=rfq["delivery_location"])
     data = negotiation_map.build(db, no, today, can_send=can_send)
-    approver = permissions.can_anywhere(db, ctx.user_id, ask.PERMISSION)
     for item in data["items"]:
         item["approval"] = None
         if item["plan"] and item["open"] and item["suggested"]:
             state = ask.approval_state(db, no, item, today)
             if state["state"] == "pending" and state["proposal_id"]:
-                by = db.execute(
-                    text("select proposed_by_id from proposal where id = :i"), {"i": state["proposal_id"]}
+                payload = db.execute(
+                    text("select payload from proposal where id = :i"), {"i": state["proposal_id"]}
                 ).scalar()
-                state["can_approve"] = bool(approver and str(by) != str(ctx.user_id))
+                state["can_approve"] = ask.may_approve(db, dict(payload or {}), ctx.user_id)
             item["approval"] = state
     return data
 

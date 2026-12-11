@@ -8,6 +8,9 @@ const money = (value) => UI.money(value, true);
 const num = (value) => Number(value);
 const sign = (value) => (num(value) < 0 ? "−" : "");
 const absMoney = (value) => `${sign(value)}${money(String(Math.abs(num(value))))}`;
+const unit = (uom) => UI.unit(uom).toLowerCase();
+/** "a kg", "a piece": the unit a price is for. */
+const perUnit = (uom) => (uom ? `a ${unit(uom) === "pcs" ? "piece" : unit(uom)}` : "a unit");
 
 /** The tab's place in the page; empty (so no tab) while the request is a draft or has no quote yet. */
 function negotiationHost(r) {
@@ -89,7 +92,7 @@ function laneRow(lane, item, at, last) {
   const cls = `${lane.eligible ? "" : " dim"}${last ? " last" : ""}`;
   const guide = guides(at, item.plan);
   const stateTone = lane.reason ? (lane.reason === "Reply to check" ? "amb" : "") : "";
-  const name = `<span class="nm"><span class="tx" title="${esc(lane.supplier)} · ${esc(lane.name)}">${esc(lane.name)}</span>${lane.is_ask ? '<span class="pill ask" title="Lowest landed quote: the first to ask">Ask</span>' : ""}</span>
+  const name = `<span class="nm"><span class="tx" title="${esc(lane.name)}">${esc(lane.name)}</span>${lane.is_ask ? '<span class="pill ask" title="Lowest landed quote: the first to ask">Ask</span>' : ""}</span>
     <span class="sm ${stateTone}">${esc(lane.reason || lane.status)}</span>`;
   const moved = lane.moved
     ? `<span class="v">${absMoney(lane.moved.delta)}</span><span class="sm">${esc(lane.moved.pct)}% · from ${money(lane.first)}</span>`
@@ -100,9 +103,8 @@ function laneRow(lane, item, at, last) {
     : "—";
   const valid = lane.valid_until
     ? `<span class="v" style="font-weight:400">${esc(UI.listDate(lane.valid_until))}</span>${daysLeft(lane)}` : "—";
-  const wait = !lane.now ? "" : "";
   return `<div class="cell c1${cls}">${name}</div>
-    <div class="cell map${cls}">${guide}${laneDots(lane, at)}${wait}</div>
+    <div class="cell map${cls}">${guide}${laneDots(lane, at)}</div>
     <div class="cell r${cls}">${lane.now ? `<span class="v${lane.is_ask ? " b" : ""}">${money(lane.now)}</span>` : "—"}</div>
     <div class="cell r${cls}${lane.moved || /^Kept/.test(lane.status) ? "" : " dim"}">${moved}</div>
     <div class="cell r${cls}${lane.gap ? "" : " dim"}">${gap}</div>
@@ -111,7 +113,7 @@ function laneRow(lane, item, at, last) {
 
 function itemHead(item, many, sendable) {
   const plan = item.plan;
-  const q = `${esc(item.qty)} ${esc((item.uom || "").toLowerCase())}`.trim();
+  const q = `${esc(item.qty)} ${esc(unit(item.uom))}`.trim();
   const pill = !plan ? '<span class="pill">No last price paid</span>'
     : item.open ? `<span class="pill amber" title="Best offer ${esc(money(plan.walk_away))} against the target ${esc(money(plan.target))}">${esc(plan.above_pct)}% above target</span>`
       : '<span class="pill green">Within target</span>';
@@ -198,7 +200,8 @@ function render(host, data) {
     return;
   }
   const many = data.items.length > 1;
-  const shown = data.items.filter((item) => item.suggested || item.lanes.some((lane) => lane.moved) || data.rounds.rows.length);
+  // as the mock: the items still above their target, and those a round has moved (an item met stays, "Within target")
+  const shown = data.items.filter((item) => (item.suggested && item.open) || item.lanes.some((lane) => lane.moved));
   const order = [...shown].sort((a, b) => Number(b.open) - Number(a.open) || a.line - b.line);
   host.innerHTML = `${tiles(data)}${legend()}${order.map((item) => itemCard(item, many)).join("")}${rounds(data)}`;
 }
@@ -213,10 +216,10 @@ function planCells(plan) {
 }
 
 function askFields(d) {
-  const unit = d.item.uom ? `Price a ${esc(d.item.uom.toLowerCase())}` : "Price a unit";
+  const label = `Price ${perUnit(d.item.uom)}`;
   return `<div class="neg-saves"><span></span><span>If met, saves <b>${money(d.ask.saves)}</b></span></div>
     <div class="neg-ask">
-      <label class="field">${unit}<input type="number" name="price" min="0.01" step="0.01" inputmode="decimal" required value="${esc(d.ask.price)}"></label>
+      <label class="field">${esc(label)}<input type="number" name="price" min="0.01" step="0.01" inputmode="decimal" required value="${esc(d.ask.price)}"></label>
       <label class="field">Freight and packing<select name="freight"><option value="included"${d.ask.freight === "included" ? " selected" : ""}>Included</option>
         <option value="extra"${d.ask.freight === "extra" ? " selected" : ""}>Extra</option></select></label>
       <label class="field">Reply by<input type="date" name="reply_by" required value="${esc(d.ask.reply_by)}"></label>
@@ -238,8 +241,7 @@ function messageGroup(d) {
 function approvalGroup(d) {
   const a = d.approval;
   if (!a?.needed) return null;
-  const word = a.state === "approved" ? "Approved by the Manager" : a.state === "pending" ? "Waiting for the Manager"
-    : "Needed: the best offer is above your order band";
+  const word = a.state === "approved" ? "Approved" : a.state === "pending" ? "Waiting for the Manager" : "Needed";
   return { label: "Manager approval", html: `<p class="neg-gate">${esc(word)}</p>` };
 }
 
@@ -251,8 +253,8 @@ function panelHtml(d) {
   const primary = ask ? "Ask the Manager to approve" : "Send";
   return UI.sidePanel({
     id: "negotiationPanel", title: d.supplier.name, modal: true, form: "negotiationForm", novalidate: true,
-    subtitle: esc(`Negotiation · Round ${d.round}${d.last_round ? " · last round" : ""} · ${d.item.name} · ${d.item.qty} ${(d.item.uom || "").toLowerCase()}`.trim()),
-    amount: d.ask.price, amountNote: `${d.item.uom ? `a ${d.item.uom.toLowerCase()}` : "a unit"} · ask`,
+    subtitle: esc(`Negotiation · Round ${d.round}${d.last_round ? " · last round" : ""} · ${d.item.name} · ${d.item.qty} ${unit(d.item.uom)}`.trim()),
+    amount: d.ask.price, amountNote: `${perUnit(d.item.uom)} · ask`,
     status: '<span class="pill pill-draft">Draft</span>',
     ai: d.drafted_by === "ai" ? "Drafted · check before sending" : "Drafted from a template · check before sending",
     groups: [
@@ -312,6 +314,9 @@ function mountPanel(view, host, r, d, opener) {
     event?.preventDefault();
   };
   panel.querySelector("[data-neg-again]").onclick = (event) => again(event);
+  form.elements.final.addEventListener("change", (event) => {
+    event.target.nextElementSibling.textContent = event.target.checked ? "Yes" : "No";
+  });
   form.elements.supplier?.addEventListener("change", (event) => again(event, event.target.value));
   form.addEventListener("submit", async (event) => {
     event.preventDefault();

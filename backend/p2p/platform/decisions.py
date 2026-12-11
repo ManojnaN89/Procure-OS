@@ -222,6 +222,11 @@ def _proposals(db: Session, user_id: int, today: date, cal: BusinessCalendar) ->
             continue
         if p["action"] == "invoice.release_block" and release.decision_refusal(db, p["payload"] or {}, user_id):
             continue
+        if p["action"] == "rfq.negotiation_plan":
+            from p2p.sourcing.negotiation_ask import may_approve  # noqa: PLC0415 - sourcing builds on the platform
+
+            if not may_approve(db, p["payload"] or {}, user_id):
+                continue  # the plan waits for the approver the `po` rows named
         label, link = PROPOSALS.get(p["action"], ("Review change", "#/decisions"))
         asked_by = p["asked_by"]
         value = p["value"]

@@ -568,10 +568,7 @@ const RfqsView = {
       || (params.trail === "1" ? "history" : r.status === "draft" ? "documents" : "quotes");
     return `<article class="rec-page rfq-record">${this.recordHead(r)}<div id="rfqPlan"></div>${this.awardWaitingBar(r)}
       ${r.award_decision && !r.award_waiting ? this.awardPanel(r) : ""}${UI.tabs("rfqTabs", tabs, active)}
-      ${this.trialComparison(r)}
-      ${r.negotiation?.targets?.length || r.negotiation?.rounds?.length ? `<section class="rfq-tab" data-rfq-negotiation hidden>
-        <div><button type="button" class="btn btn-sm" data-rfq-close-panel>Close negotiation</button></div>
-        ${this.roundCharts(r)}${this.negotiationCard(r)}</section>` : ""}</article>`;
+      ${this.trialComparison(r)}</article>`;
   },
 
   /** The Documents tab: who was invited and what each was sent or sent back, the letter before the send (D42), then the send. */
@@ -638,7 +635,6 @@ const RfqsView = {
     const item = (action, label, hint = "") => UI.moreItem(label, { icon: ICONS[action] || "", title: hint, data: { rfqAction: action },
       danger: action === "cancel" });
     const trial = r.comparison.lines.some((line) => line.explanation?.trial);
-    const negotiate = r.negotiation?.targets?.length || r.negotiation?.rounds?.length;
     const canPreview = r.status === "draft" && r.proposal_id && Auth.can("rfq.send");
     return [
       canPreview ? UI.moreItem("Preview supplier letters", { id: "rfqOpenLetter", icon: "mail" }) : "",
@@ -647,7 +643,6 @@ const RfqsView = {
       r.can_resend ? item("resend", "Resend RFQ", "Send it again to the suppliers who have not replied") : "",
       r.status !== "draft" ? item("download", "Download comparison (Excel)") : "",
       trial ? UI.moreItem("Try different weights", { icon: "adjustments", data: { rfqMore: "trial" }, title: "Rank again using different criteria" }) : "",
-      negotiate ? UI.moreItem("Negotiate", { icon: "messages", data: { rfqMore: "negotiation" }, title: "Counter-offer round" }) : "",
       r.can_cancel ? item("cancel", "Cancel RFQ") : "",
     ].filter(Boolean);
   },
@@ -1313,65 +1308,6 @@ const RfqsView = {
     return (r.negotiation?.rounds || []).some((offer) => offer.status === "pending");
   },
 
-  roundCharts(r) {
-    const series = [];
-    const rounds = [...(r.negotiation?.rounds || [])].sort((a, b) => a.round - b.round);
-    for (const line of r.lines || []) {
-      const quotes = new Map();
-      for (const row of rounds) {
-        const base = row.base_prices?.[line.line_no];
-        const revised = row.response_prices?.[line.line_no];
-        if (base == null && revised == null) continue;
-        if (!quotes.has(row.supplier)) quotes.set(row.supplier, []);
-        const points = quotes.get(row.supplier);
-        if (base != null && (!points.length || UI.compareValues(String(base), String(points.at(-1).value), true) !== 0)) {
-          points.push({ label: `Before round ${row.round}`, value: base });
-        }
-        if (revised != null) points.push({ label: `Round ${row.round}`, value: revised });
-      }
-      for (const [supplier, points] of quotes) {
-        if (points.length < 2) continue;
-        const label = `${this.supplierName(r, supplier)} · ${line.name} · per ${UI.unit(line.uom)}`;
-        const chart = Charts.line({ title: label, points, format: (value) => UI.money(value, true), detail: true });
-        series.push(`<figure class="u-m-0"><figcaption>${this.esc(label)}</figcaption>${chart}</figure>`);
-      }
-    }
-    const revised = r.quotes?.some((quote) => quote.revision > 1) ||
-      rounds.some((round) => Object.keys(round.response_prices || {}).length);
-    return UI.card({ title: "Price per unit by round", body: series.length
-      ? `<div data-rfq-round-charts>${series.join("")}</div>`
-      : UI.recordEmpty(revised ? "Earlier revision prices are unavailable." : "No revisions yet") });
-  },
-
-  negotiationCard(r) {
-    const n = r.negotiation;
-    if (!n?.targets?.length) return UI.card({ title: "Negotiation", body: UI.recordEmpty("No data yet") });
-    const bases = { last_paid: "Last price paid", market: "Verified market price", other_quote: "Best other quote" };
-    const explanations = n.targets.map((target) => target.ai_message || target.message).filter(Boolean);
-    const rows = n.targets.map((target) => ({
-      key: target.line,
-      cells: {
-        item: this.esc(target.item_name), basis: this.esc(bases[target.target_basis])
-          + (target.references || []).filter((ref) => ref.kind === target.target_basis).map((ref) =>
-            UI.tableText([UI.wholeMoney(ref.price), ref.ref, UI.date(ref.on)].join(" · "), "cell-muted")).join(""),
-        best: UI.wholeMoney(target.l1?.net_price),
-        target: UI.wholeMoney(target.target), gap: UI.wholeMoney(target.gap),
-        saving: UI.wholeMoney(target.saving_at_target),
-      },
-    }));
-    return UI.card({
-      title: "Negotiation",
-      sub: `Round ${n.next_round - 1} of ${n.limit}`,
-      actions: n.can_send ? '<button class="btn" type="button" id="openNegotiation">Negotiate</button><button class="btn" type="button" data-final-round>Ask for best and final offer</button>' : "",
-      body: UI.dataTable({ label: "Targets before GST", rows,
-        columns: [{ key: "item", label: "Item" }, { key: "basis", label: "Basis" }, { key: "best", label: "Best offer", numeric: true },
-          { key: "target", label: "Target per unit", numeric: true }, { key: "gap", label: "Gap per unit", numeric: true },
-          { key: "saving", label: "Possible saving", numeric: true }] })
-        + (explanations.length ? `<details class="more" open><summary>Drafted message</summary>
-          <ul>${explanations.map((explanation) => `<li>${UI.documentText(explanation)}</li>`).join("")}</ul></details>` : "")
-        + '<div id="negotiationForm"></div>',
-    });
-  },
   noResponseCard(r) {
     const t = r.no_response_task;
     if (!t || (t.status !== "open" && t.status !== "overdue")) return "";
@@ -1556,78 +1492,6 @@ const RfqsView = {
     });
   },
 
-  wireNegotiation(root, r, refresh) {
-    root.querySelector("#openNegotiation")?.addEventListener("click", () => this.editNegotiation(r, refresh, root));
-    root.querySelector("[data-final-round]")?.addEventListener("click", () => this.editNegotiation(r, refresh, root, true));
-  },
-
-  editNegotiation(r, refresh, host, final = false) {
-    const root = host.querySelector("#negotiationForm");
-    if (root?.firstElementChild && final) {
-      root.querySelector('[name="final_round"]').checked = true;
-      root.querySelector('[name="final_round"]').focus();
-      return;
-    }
-    if (!root || root.firstElementChild) return;
-    const targets = new Map(r.negotiation.targets.map((line) => [line.line, line]));
-    const suggested = new Set(r.negotiation.targets.map((line) => line.l1.supplier));
-    const suppliers = r.comparison.suppliers.filter((quote) => r.suppliers.some(
-      (s) => s.code === quote.code && s.invited_at && s.state !== "declined"));
-    root.innerHTML = `<form class="form-grid">
-      <fieldset><legend>Suppliers to contact</legend>${suppliers.map((s) =>
-        `<label class="u-row"><input type="checkbox" name="supplier" value="${this.esc(s.code)}"
-          ${suggested.has(s.code) ? "checked" : ""}> ${this.esc(s.name)}</label>`).join("")}</fieldset>
-      <label>Price basis<select name="mode"><option value="items">Prices per item</option>
-        <option value="percentage">Percentage off each quote</option></select></label>
-      <fieldset data-target-prices><legend>Unit prices before GST</legend>
-        ${r.comparison.lines.filter((line) => !line.awarded && line.offers.length).map((line) =>
-          `<label>${this.esc(line.name)}<input type="number" min="0.01" step="0.01"
-            name="price-${line.rfq_line_no}" value="${this.esc(targets.get(line.rfq_line_no)?.target || "")}"></label>`).join("")}</fieldset>
-      <label data-percentage hidden>Reduction (%)<input type="number" name="percentage" min="0.01" max="99.99" step="0.01" disabled></label>
-      <label>Reply by<input type="date" name="reply_by" min="${businessToday()}" value="${businessToday()}" required></label>
-      <label>Note to suppliers <span class="cell-muted">(optional)</span><textarea name="note" rows="2" maxlength="2000"></textarea></label>
-      <label class="u-row"><input type="checkbox" name="final_round"${final ? " checked" : ""}> Request best and final offer</label>
-      <div class="btn-row"><button type="submit" class="btn btn-primary">Send counter-offer</button>
-        <button type="button" class="btn" data-cancel>Cancel</button></div>
-      <p class="field-error" role="alert" data-error></p></form>`;
-    const form = root.querySelector("form");
-    const mode = form.elements.namedItem("mode");
-    const prices = root.querySelector("[data-target-prices]");
-    const percentage = form.elements.namedItem("percentage");
-    mode.addEventListener("change", () => {
-      const byPercentage = mode.value === "percentage";
-      prices.hidden = prices.disabled = byPercentage;
-      percentage.parentElement.hidden = percentage.disabled = !byPercentage;
-      percentage.required = byPercentage;
-    });
-    form.querySelector("[data-cancel]").onclick = () => { root.replaceChildren(); host.querySelector("#openNegotiation")?.focus(); };
-    form.addEventListener("submit", (event) => {
-      event.preventDefault();
-      const data = new FormData(form);
-      const selected = data.getAll("supplier");
-      const submit = event.submitter || form.querySelector('[type="submit"]');
-      const error = form.querySelector("[data-error]");
-      error.textContent = "";
-      if (!selected.length) { error.textContent = "Choose at least one supplier."; return; }
-      const body = { suppliers: selected, expected_round: r.negotiation.next_round,
-        reply_by: data.get("reply_by"), note: data.get("note"),
-        final_round: data.has("final_round") };
-      if (mode.value === "percentage") body.percentage = data.get("percentage");
-      else body.targets = Object.fromEntries([...data].filter(([name, value]) => name.startsWith("price-") && value)
-        .map(([name, value]) => [name.slice(6), value]));
-      UI.confirmInline(submit, {
-        question: `Send ${body.final_round ? "a best and final offer request" : "a counter-offer"} to ${plural(selected.length, "supplier")}?`,
-        onYes: async () => {
-          const res = await API.postJSON(`/api/rfqs/${encodeURIComponent(r.id)}/counter-offers`, body);
-          if (!res.ok) throw Error(this.failWords(res, "Could not send the counter-offer."));
-          this.notify(r, `negotiation round ${res.data.round} sent`, `Awaiting replies from ${plural(res.data.suppliers, "supplier")}`);
-          await refresh();
-        },
-      });
-    });
-    form.querySelector("input")?.focus();
-  },
-
   wire(r) {
     const on = (id, fn) => { const el = document.getElementById(id); if (el) el.addEventListener("click", fn); };
     const rerender = () => this.renderDetail(document.getElementById("appContent"), r.id);
@@ -1643,7 +1507,6 @@ const RfqsView = {
     }
     const page = document.getElementById("appContent");
     this.wireSupplierActions(page, r, rerender);
-    this.wireNegotiation(page, r, rerender);
     on("extendBtn", async ({ currentTarget: button }) => {
       const date = document.getElementById("extendDate");
       if (!date.reportValidity()) return;
@@ -1674,11 +1537,10 @@ const RfqsView = {
       if (!panel) return;
       panel.hidden = false;
       panel.scrollIntoView({ block: "start" });
-      if (button.dataset.rfqMore === "negotiation" && r.negotiation?.can_send) panel.querySelector("#openNegotiation")?.click();
-      else panel.querySelector("button")?.focus({ preventScroll: true });
+      panel.querySelector("button")?.focus({ preventScroll: true });
     }));
     page.querySelectorAll("[data-rfq-close-panel]").forEach((button) => button.addEventListener("click", () => {
-      button.closest("[data-rfq-trial], [data-rfq-negotiation]").hidden = true;
+      button.closest("[data-rfq-trial]").hidden = true;
       page.querySelector(".rfq-more > summary")?.focus();
     }));
     const openQuote = (supplier) => {

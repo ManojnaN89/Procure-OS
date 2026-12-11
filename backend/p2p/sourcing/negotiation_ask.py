@@ -18,13 +18,15 @@ from sqlalchemy.orm import Session
 
 from p2p.ai_steps import negotiation_message as words
 from p2p.approvals import rules as approval_rules
+from p2p.approvals.workflow import org_code_of
+from p2p.formulas import message_leaks as leaks
 from p2p.formulas import negotiation as figures
 from p2p.formulas.calendar import IST
 from p2p.formulas.money import format_inr, round_money
 from p2p.formulas.orders import net_unit_price
 from p2p.platform import audit, notifications, permissions, proposals, reference
 from p2p.platform.sod import Actor
-from p2p.sourcing import negotiation_map, negotiations
+from p2p.sourcing import award_approval, negotiation_map, negotiations
 
 ACTION = "rfq.negotiation_plan"
 PERMISSION = "po.approve"
@@ -64,6 +66,7 @@ def _find(db: Session, no: str, line: int, supplier: str, today: date) -> tuple[
         raise AskError("This item is not one the company negotiates.", 422)
     if not item["open"]:
         raise AskError("The best offer is already inside the target.", 422)
+    item["_all"] = data["items"]  # every item's figures stay secret in a message about this one
     return item, lane
 
 
@@ -99,32 +102,111 @@ def approval_state(db: Session, no: str, item: dict[str, Any], today: date) -> d
     }
 
 
-def _secrets(db: Session, no: str, line: int, supplier: str, item: dict[str, Any]) -> tuple[set[Decimal], list[str]]:
-    secret = {Decimal(item["plan"]["target"]), Decimal(item["plan"]["walk_away"])}
-    for lane in item["lanes"]:
-        if lane["supplier"] != supplier:
-            secret |= {Decimal(lane[k]) for k in ("now", "first") if lane[k]}
-    for price, discount in db.execute(
+def _numbers_in(value: Any) -> list[Decimal]:
+    """Every price-like number in a stored reading of a supplier's reply (keys holding price, amount, total, rate)."""
+    out: list[Decimal] = []
+    if isinstance(value, dict):
+        for key, inner in value.items():
+            if isinstance(inner, (int, float, str)) and any(
+                w in str(key) for w in ("price", "amount", "total", "rate")
+            ):
+                try:
+                    got = Decimal(str(inner))
+                except ArithmeticError:
+                    continue
+                if got.is_finite() and got > 0:
+                    out.append(got)
+            else:
+                out += _numbers_in(inner)
+    elif isinstance(value, list):
+        for inner in value:
+            out += _numbers_in(inner)
+    return out
+
+
+def _with_totals(prices: set[Decimal], qty: Decimal) -> set[Decimal]:
+    return {round_money(p) for p in prices} | {round_money(p * qty) for p in prices}
+
+
+def _other_quotes(db: Session, no: str, supplier: str) -> set[Decimal]:
+    """Every other supplier's quoted figures on every line, every revision: price, net price, line value, quote total,
+    and the prices in replies still to check."""
+    found: set[Decimal] = set()
+    totals: dict[str, Decimal] = {}
+    for quote_no, price, discount, qty, charges in db.execute(
         text(
-            "select ql.unit_price, ql.discount_pct from quote_line ql join quote q on q.no = ql.quote_no "
-            "where q.rfq_no = :n and ql.rfq_line_no = :l and q.supplier_code <> :s"
+            "select q.no, ql.unit_price, ql.discount_pct, coalesce(ql.qty, rl.qty), "
+            "q.freight + q.packing_forwarding + q.insurance + q.one_off_charge "
+            "from quote_line ql join quote q on q.no = ql.quote_no "
+            "join rfq_line rl on rl.rfq_no = q.rfq_no and rl.line_no = ql.rfq_line_no "
+            "where q.rfq_no = :n and q.supplier_code <> :s"
         ),
-        {"n": no, "l": line, "s": supplier},
+        {"n": no, "s": supplier},
     ):
-        secret |= {Decimal(price), round_money(net_unit_price(price, discount))}
-    names = [
-        str(n)
-        for row in db.execute(
-            text(
-                "select s.legal_name, s.trade_name from rfq_supplier i join supplier s on s.code = i.supplier_code "
-                "where i.rfq_no = :n and i.supplier_code <> :s"
-            ),
-            {"n": no, "s": supplier},
-        )
-        for n in row
-        if n and len(str(n).strip()) >= 4
-    ]
-    return secret, names
+        net = round_money(net_unit_price(price, discount))
+        found |= {round_money(Decimal(price)), net, round_money(net * Decimal(qty))}
+        totals[quote_no] = totals.get(quote_no, Decimal(charges or 0)) + round_money(net * Decimal(qty))
+        found.add(round_money(totals[quote_no] - Decimal(charges or 0)))
+    found |= {round_money(t) for t in totals.values()}
+    for reading, proposal in db.execute(
+        text(
+            "select reading, proposal from quote_draft where rfq_no = :n and supplier_code is distinct from :s "
+            "and status = any(:st)"
+        ),
+        {"n": no, "s": supplier, "st": list(negotiation_map.ASKING)},
+    ):
+        found |= {round_money(x) for x in _numbers_in(reading) + _numbers_in(proposal)}
+    return found
+
+
+def _secrets(db: Session, no: str, supplier: str, item: dict[str, Any], ask_price: Decimal) -> leaks.Secrets:
+    """What a message to `supplier` about `item` must not give away (formulas/message_leaks.py)."""
+    amounts: set[Decimal] = set()
+    for each in item["_all"]:
+        qty = Decimal(each["qty"])
+        if each["plan"]:
+            amounts |= _with_totals({Decimal(each["plan"]["target"]), Decimal(each["plan"]["walk_away"])}, qty)
+        prices = {Decimal(lane[k]) for lane in each["lanes"] if lane["supplier"] != supplier for k in ("now", "first")
+                  if lane.get(k)}  # fmt: skip
+        amounts |= _with_totals(prices, qty)
+    amounts |= _other_quotes(db, no, supplier)
+    qty = Decimal(item["qty"])
+    plan = item["plan"]
+    last, target, walk = Decimal(plan["ask"]), Decimal(plan["target"]), Decimal(plan["walk_away"])
+    mine = next(Decimal(lane["now"]) for lane in item["lanes"] if lane["supplier"] == supplier)
+    others = [Decimal(lane["now"]) for lane in item["lanes"] if lane["supplier"] != supplier and lane.get("now")]
+    marks = [target, walk, *others]
+    # differences that, beside the ask or the supplier's own quote, give a mark away
+    derived = {abs(a - b) for a in (last, ask_price, mine) for b in marks} - {Decimal(0)}
+    derived = _with_totals(derived, qty)
+    percents: set[Decimal] = set()
+    for a, b in [(target, last), (walk, target), (walk, last), *((m, ask_price) for m in marks),
+                 *((mine, m) for m in marks)]:  # fmt: skip
+        for base in (a, b):
+            got = leaks.percent_of(abs(a - b), base)
+            if got:
+                percents.add(got)
+    allowed_percents = {p for p in (leaks.percent_of(mine - ask_price, mine), leaks.percent_of(mine - ask_price, ask_price))
+                        if p is not None}  # fmt: skip
+    names: list[str] = []
+    own: list[str] = []
+    for code, legal, trade in db.execute(
+        text(
+            "select s.code, s.legal_name, s.trade_name from supplier s where s.code in "
+            "(select supplier_code from rfq_supplier where rfq_no = :n union select supplier_code from quote where rfq_no = :n "
+            "union select supplier_code from quote_draft where rfq_no = :n and supplier_code is not null)"
+        ),
+        {"n": no},
+    ):
+        values = [str(v) for v in (legal, trade) if v and str(v).strip()]
+        if code == supplier:
+            own += values
+        else:
+            names += values + ([str(code)] if len(str(code)) >= 4 else [])
+    return leaks.Secrets(
+        amounts=amounts, derived=derived, percents=percents, names=names, allowed_percents=allowed_percents,
+        allowed_text=own,
+    )  # fmt: skip
 
 
 def _facts(db: Session, no: str, item: dict[str, Any], lane: dict[str, Any], req: AskRequest, price: Decimal,
@@ -136,12 +218,11 @@ def _facts(db: Session, no: str, item: dict[str, Any], lane: dict[str, Any], req
         ),
         {"q": lane["quote_no"]},
     ).one()
-    secret, names = _secrets(db, no, item["line"], req.supplier, item)
     return words.Facts(
         supplier_name=lane["name"], item_name=item["name"], qty=Decimal(item["qty"]),
         uom=item["uom"], location=location or "our plant", quote_date=quote_date, ask=price, reply_by=reply_by,
         freight=req.freight, final=req.final, buyer=buyer, company=notifications.company_name(db),
-        secret_amounts=secret, other_names=names,
+        secrets=_secrets(db, no, req.supplier, item, price),
     )  # fmt: skip
 
 
@@ -159,6 +240,7 @@ def _default_reply_by(db: Session, today: date, location: str | None) -> date:
 def panel(
     db: Session, no: str, req: AskRequest, user_id: int, today: date, gateway: Any | None = None
 ) -> dict[str, Any]:
+    permissions.need(db, user_id, "rfq.send", location=_location(db, no))
     item, lane = _find(db, no, req.line, req.supplier, today)
     plan = item["plan"]
     price = Decimal(plan["ask"])
@@ -223,6 +305,10 @@ def ask_approval(db: Session, tenant: str, no: str, req: AskRequest, actor: Acto
         return state
     plan = item["plan"]
     value = Decimal(plan["walk_away"]) * Decimal(item["qty"])
+    try:  # the person the `po` rows name for this value, never the buyer (as for an award)
+        _, step = award_approval.approver_for(db, value, today, org_code_of(db, int(actor.id)))
+    except approval_rules.ApprovalRuleError as exc:
+        raise AskError(f"No one is set up to approve this plan: {exc}") from None
     pid = proposals.propose(
         db, actor, action=ACTION, required_permission=PERMISSION, value=value, commit=False,
         summary=(
@@ -230,10 +316,25 @@ def ask_approval(db: Session, tenant: str, no: str, req: AskRequest, actor: Acto
             f"walk-away {format_inr(Decimal(plan['walk_away']))} a unit"
         ),
         payload={"rfq_no": no, "line": item["line"], "target": plan["target"], "walk_away": plan["walk_away"],
-                 "ask": plan["ask"], "buyer": actor.id, "tenant": tenant},
+                 "ask": plan["ask"], "buyer": actor.id, "tenant": tenant, "approver": step.approver,
+                 "delegate": step.delegate},
     )  # fmt: skip
     db.commit()
     return {"needed": True, "state": "pending", "proposal_id": pid}
+
+
+def may_approve(db: Session, payload: dict[str, Any], user_id: int) -> bool:
+    """Only the approver the `po` rows named for the plan's value, or their deputy; never the buyer who asked."""
+    if str(user_id) == str(payload.get("buyer")):
+        return False
+    return org_code_of(db, user_id) in {payload.get("approver"), payload.get("delegate")} - {None}
+
+
+@proposals.guard(ACTION)
+def _guard(db: Session, payload: dict[str, Any], actor: Actor) -> None:
+    if actor.kind != "user" or not may_approve(db, payload, int(actor.id)):
+        who = award_approval.person(db, payload.get("approver"))
+        raise permissions.PermissionDenied(f"the negotiation plan of {payload['rfq_no']} waits for {who}")
 
 
 @proposals.executor(ACTION)

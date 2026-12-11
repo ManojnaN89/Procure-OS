@@ -44,13 +44,28 @@ test("four boxes, then the price map with its reference lines, the All quotes st
   assert.match(h.innerHTML, />Ask</, "the lowest landed quote carries Ask");
 });
 
-test("one Draft negotiation button per open item; an item inside its target has none and says Within target", () => {
+test("one Draft negotiation button per open item; an item a round moved inside its target has none and says Within target", () => {
   const h = host();
-  view.render(h, data([item(), item({ line: 2, name: "Motor body casting", open: false, can_draft: false,
-    plan: { ask: "650.00", target: "663.00", walk_away: "651.74", above_pct: null, saving_at_target: "0.00", saving_at_ask: "1044.00", against_last_paid_pct: "0.3" } })]));
+  const met = { ask: "650.00", target: "663.00", walk_away: "651.74", above_pct: null, saving_at_target: "0.00", saving_at_ask: "1044.00", against_last_paid_pct: "0.3" };
+  view.render(h, data([item(), item({ line: 2, name: "Motor body casting", open: false, can_draft: false, plan: met,
+    lanes: [lane({ now: "651.74", first: "667.73", moved: { delta: "-15.99", pct: "-2.4", value: "-9594.00" }, status: "Revised in round 1", inside: true })] }),
+  item({ line: 3, name: "Gasket never above target", open: false, can_draft: false, plan: met })]));
   assert.equal((h.innerHTML.match(/data-neg-draft=/g) || []).length, 1);
   assert.match(h.innerHTML, /Within target/);
   assert.match(h.innerHTML, /Against last paid/);
+  assert.doesNotMatch(h.innerHTML, /Gasket never above target/, "as the mock: an item no round touched and inside its target is left out");
+});
+
+test("units read as the mock: 200 kg, a kg; pcs is a piece", () => {
+  const h = host();
+  view.render(h, data([item({ uom: "KGS" })]));
+  assert.match(h.innerHTML, /200 kg</);
+  const panel = (uom) => view.panelHtml({ line: 1, round: 1, supplier: { code: "S1", name: "Shree", email: "", others: [] }, item: { name: "Seal", qty: "600", uom },
+    plan: { last_paid: "1.00", target: "1.02", walk_away: "2.00", their_quote: "2.00" }, ask: { price: "1.00", freight: "included", reply_by: "2026-12-14", final: false, saves: "1.00" },
+    subject: "s", message: "m", drafted_by: "template", approval: { needed: false, state: "none" } });
+  assert.match(panel("KGS"), /Price a kg/);
+  assert.match(panel("NOS"), /Price a piece/);
+  assert.doesNotMatch(panel("KGS"), /a kgs|KGS/);
 });
 
 test("no plus sign before an amount, and the gap is shown in rupees with paise", () => {

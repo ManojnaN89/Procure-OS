@@ -8,7 +8,6 @@ A reference that passes every threshold triggers the brief. The target price is 
 up to paise) and the saving at target = (L1 - target) x quantity (paise, half up). No trigger, no brief.
 """
 
-import re
 from dataclasses import dataclass, replace
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
@@ -197,42 +196,3 @@ def suggested(
     """A line is worth a negotiation (N-b, N-h): an A item, a line worth the line minimum or more, or any line of an
     RFQ worth the RFQ minimum or more."""
     return abc_class == "A" or line_value >= line_min or rfq_value >= rfq_min
-
-
-# ---- what a message to a supplier must not hold -----------------------------------------------------------------
-
-_AMOUNT = re.compile(r"(?<![\w.])(?:₹|rs\.?|inr)?\s*(\d[\d,]*(?:\.\d+)?)", re.IGNORECASE)
-_DOCUMENT_NO = re.compile(r"\b[A-Z][A-Za-z]*-[\w-]*\d[\w-]*")  # RFQ-2627-00067 is not an amount
-_WORDS = re.compile(r"walk[\s-]?away|\b(?:our|the)\s+target\b", re.IGNORECASE)
-
-
-def amounts_in(message: str) -> set[Decimal]:
-    """Every number in a message as a value: commas and the rupee sign do not matter (1,75,032.00 is 175032)."""
-    found: set[Decimal] = set()
-    for token in _AMOUNT.findall(_DOCUMENT_NO.sub(" ", message)):
-        try:
-            found.add(Decimal(token.replace(",", "")))
-        except ArithmeticError:
-            continue
-    return found
-
-
-def leaks(
-    message: str,
-    *,
-    secret_amounts: set[Decimal],
-    allowed_amounts: set[Decimal],
-    other_names: list[str],
-) -> list[str]:
-    """What the message gives away: a secret price (the target, the walk-away, another supplier's price), a secret's
-    own word, or the full name of another supplier. An amount that is also allowed (the ask, a quantity) is not one."""
-    problems: list[str] = []
-    secrets = {_paise(a) for a in secret_amounts} - {_paise(a) for a in allowed_amounts}
-    seen = {_paise(a) for a in amounts_in(message)}
-    if seen & secrets:
-        problems.append("a price the buyer keeps back")
-    if _WORDS.search(message):
-        problems.append("the words walk-away or target")
-    lowered = message.lower()
-    problems += [f"the name of {name}" for name in other_names if name and name.lower() in lowered]
-    return problems

@@ -8,7 +8,7 @@ a price or name the buyer keeps back (`leaks`). The same check runs again when t
 ask.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import Decimal
 from typing import Any
@@ -20,8 +20,9 @@ from p2p.agents import capabilities, trace
 from p2p.ai_steps import grounded_note
 from p2p.ai_steps.evidence import contains_text
 from p2p.ai_steps.prompts import ModelOutput
-from p2p.formulas import negotiation as figures
-from p2p.formulas.money import format_inr
+from p2p.formulas import message_leaks as leaks
+from p2p.formulas.money import format_inr, round_money
+from p2p.formulas.words import unit_words
 from p2p.platform.sod import Actor
 
 NAME = "negotiation_draft"
@@ -61,9 +62,7 @@ class Facts:
     final: bool = False
     buyer: str = ""
     company: str = ""
-    secret_amounts: set[Decimal] = field(default_factory=set)
-    other_names: list[str] = field(default_factory=list)
-    allowed_amounts: set[Decimal] = field(default_factory=set)
+    secrets: leaks.Secrets = field(default_factory=leaks.Secrets)
 
 
 def _rupees(value: Decimal) -> str:
@@ -75,9 +74,10 @@ def _day(value: date) -> str:
 
 
 def template(f: Facts) -> str:
-    unit = f" {f.uom}" if f.uom else ""
+    label = unit_words(f.uom).lower()
+    unit = f" {label}" if label else ""
     quote = f" of {_day(f.quote_date)}" if f.quote_date else ""
-    per = f" a {f.uom}" if f.uom else " per unit"
+    per = f" a {'piece' if label == 'pcs' else label}" if label else " per unit"
     final = " This is our best and final request." if f.final else ""
     return (
         f"Dear {f.supplier_name} team,\n\n"
@@ -92,13 +92,14 @@ def template(f: Facts) -> str:
 
 def problems(message: str, f: Facts) -> list[str]:
     """Why a message may not go to the supplier: it gives something away, or it no longer asks."""
-    out = figures.leaks(
-        message,
-        secret_amounts=f.secret_amounts,
-        allowed_amounts={f.ask, f.qty, *f.allowed_amounts},
-        other_names=f.other_names,
+    s = f.secrets
+    may = replace(
+        s,
+        allowed_amounts={f.ask, f.qty, round_money(f.ask * f.qty), *s.allowed_amounts},
+        allowed_text=[f.item_name, f.location, f.supplier_name, f.company, f.buyer, *s.allowed_text],
     )
-    if f.ask not in {a.quantize(Decimal("0.01")) for a in figures.amounts_in(message)}:
+    out = leaks.leaks(message, may)
+    if f.ask not in leaks.amounts_in(message):
         out.append("the price asked for is missing")
     if not contains_text(message, f.item_name):
         out.append("the item is not named")
