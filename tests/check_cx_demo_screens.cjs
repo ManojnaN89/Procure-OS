@@ -835,7 +835,7 @@ test("the PO trail shows a late delivery, and adds sourcing steps only for an RF
   };
   const trail = view.trail(po);
   assert.match(trail, /automatically/);
-  assert.match(trail, /3 days late/);
+  assert.match(trail, /3 working days late/);  // the server counts working days late (w4)
   assert.match(trail, /is-now is-bad/);
   assert.match(trail, /class="rec-step-mark" aria-hidden="true">✓</);
   assert.doesNotMatch(trail, />RFQ<|>Award<|Not needed|class="rec-step-mark" aria-hidden="true">\d/);

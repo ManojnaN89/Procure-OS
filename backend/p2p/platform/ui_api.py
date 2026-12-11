@@ -33,7 +33,7 @@ from p2p.formulas import selection, sender_auth
 from p2p.formulas.calendar import IST, BusinessCalendar, business_now, business_today
 from p2p.formulas.comparison import landed_cost
 from p2p.formulas.contracts import ContractUse
-from p2p.formulas.deliveries import line_due, next_due
+from p2p.formulas.deliveries import line_due, next_due, working_days_late
 from p2p.formulas.kpis import working_days_between
 from p2p.formulas.money import format_qty, round_money
 from p2p.formulas.orders import current_gst_rate
@@ -2774,6 +2774,8 @@ def list_purchase_orders(db: Db, ctx: Ctx, tab: str | None = None) -> list[dict[
     reminded = manual_reminders.last_sent(db, numbers)
     # the same check the approve route applies (it locks each order: take them in one order so two lists never deadlock)
     approvable = {no for no in sorted(assigned) if po_workflow.can_act(db, no, ctx.user_id)}
+    # lateness in working days of the place the goods go to
+    calendars = {place: reference.calendar_for_location(db, place) for place in {r["ship_to_location"] for r in rows}}
     return [
         {
             **_po(r),
@@ -2782,7 +2784,14 @@ def list_purchase_orders(db: Db, ctx: Ctx, tab: str | None = None) -> list[dict[
             "sending": r["no"] in sending,
             "sent_at": _iso(r["sent_at"]),
             "title": titles.get(r["no"]),
-            **_po_register_facts(r, now, lines.get(r["no"], []), changes.get(r["no"]), r["no"] in dispatched),
+            **_po_register_facts(
+                r,
+                now,
+                lines.get(r["no"], []),
+                changes.get(r["no"]),
+                r["no"] in dispatched,
+                calendars[r["ship_to_location"]],
+            ),
             "autopilot_release": _po_undo(db, ctx, r, now, release_rows.get(r["no"])),
             "waiting_for": r["waiting_for"],
             "mine": bool(person and (r["buyer"] == person or r["no"] in assigned)),
@@ -2836,13 +2845,17 @@ def _po_undo(
     }
 
 
-def _po_delivery(head: dict[str, Any], now: datetime, lines: list[dict[str, Any]], dispatched: bool) -> dict[str, Any]:
-    """Where the goods stand: what is late, what is at risk, how much is in. The list and the order's own header both
-    read their delivery status from this one reading of the lines."""
+def _po_delivery(
+    head: dict[str, Any], now: datetime, lines: list[dict[str, Any]], dispatched: bool, calendar: BusinessCalendar
+) -> dict[str, Any]:
+    """Where the goods stand: what is late (in working days of the place they go to), what is at risk, how much is in.
+    The list and the order's own header both read their delivery status from this one reading of the lines."""
     active = [line for line in lines if line["status"] != "cancelled"]
     due = next_due(active)
     today = now.date()
-    over = (today - due).days if due and head["sent_at"] and head["status"] in goods.RECEIVABLE else 0
+    expected = bool(due and head["sent_at"] and head["status"] in goods.RECEIVABLE)
+    past_due = expected and due is not None and due < today
+    days_late = working_days_late(due, today, calendar) if expected else 0
     risk = []
     if head["status"] in board_rules.DELIVERY_ORDER_STATES:
         for line in lines:
@@ -2863,13 +2876,13 @@ def _po_delivery(head: dict[str, Any], now: datetime, lines: list[dict[str, Any]
                     }
                 )
     # the dashboard's words: overdue is past its date; delayed is promised after the date it is needed, not yet past
-    overdue = over > 0 or any(r["reason"] == "Overdue" for r in risk)
+    overdue = past_due or any(r["reason"] == "Overdue" for r in risk)
     return {
         "risk": risk,
         "overdue": overdue,
         "delayed": bool(risk) and not overdue,
         "due": _day_iso(due),
-        "days_late": max(0, over),
+        "days_late": days_late,
         "dispatched": dispatched,
         "received_lines": sum(line["received_qty"] >= line["qty"] for line in active),
         "part_received": any(line["received_qty"] > 0 for line in active),
@@ -2883,7 +2896,12 @@ def _po_delivery(head: dict[str, Any], now: datetime, lines: list[dict[str, Any]
 
 
 def _po_register_facts(
-    head: dict[str, Any], now: datetime, lines: list[dict[str, Any]], change: dict[str, Any] | None, dispatched: bool
+    head: dict[str, Any],
+    now: datetime,
+    lines: list[dict[str, Any]],
+    change: dict[str, Any] | None,
+    dispatched: bool,
+    calendar: BusinessCalendar,
 ) -> dict[str, Any]:
     today = now.date()
     return {
@@ -2906,7 +2924,7 @@ def _po_register_facts(
             "accepted": head["acknowledged_version"] == head["version"],
             "change": change,
         },
-        "delivery": _po_delivery(head, now, lines, dispatched),
+        "delivery": _po_delivery(head, now, lines, dispatched, calendar),
     }
 
 
@@ -3045,6 +3063,7 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     )
     awards = quotes.award_explanations(db, no) if can_read_award else []
     today = business_today()
+    calendar = reference.calendar_for_location(db, r["ship_to_location"])  # lateness in its working days
     people = People(db)
     ack = _ack_of(db, no, r["acknowledged_version"], people)
     accepted_contact = (
@@ -3173,13 +3192,14 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
                     {"n": no, "v": r["version"]},
                 ).first()
             ),
+            calendar,
         ),
         "delivery_progress": {
             "lines": len(delivery_lines),
             "covered": sum(line["received_qty"] + line["short_closed_qty"] >= line["qty"] for line in delivery_lines),
             "inspection_required": any(line["inspection_required"] for line in delivery_lines),
         },
-        "delivery_days_late": max(0, (today - overdue_on).days) if overdue_on else 0,
+        "delivery_days_late": working_days_late(overdue_on, today, calendar),
         "delivery_reminded_at": _iso(reminder),
         "reminders": [
             {
@@ -3526,9 +3546,7 @@ def _days_late(line: dict[str, Any], today: date, calendar: BusinessCalendar) ->
     not late, also when it is past its date but no working day has passed since (a Friday date seen on Saturday)."""
     if not _late(line, today):
         return 0
-    due, _ = line_due(line["promised_date"], line["need_by"])
-    assert due is not None  # noqa: S101 - a late line has a due date
-    return working_days_between(due, today, calendar)
+    return working_days_late(line_due(line["promised_date"], line["need_by"])[0], today, calendar)
 
 
 @router.get("/receiving/waiting", dependencies=[reads("receiving")])

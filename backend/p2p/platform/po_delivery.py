@@ -7,16 +7,17 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.formulas.calendar import business_today
-from p2p.formulas.deliveries import line_due
+from p2p.formulas.calendar import BusinessCalendar, business_today
+from p2p.formulas.deliveries import line_due, working_days_late
 from p2p.formulas.money import format_qty
 from p2p.orders import dispatch_notes, document
+from p2p.platform import reference
 from p2p.platform.permissions import can
 from p2p.receiving import goods
 from p2p.receiving.kinds import service_lines
 
 
-def _lines(db: Session, no: str, today: date, sent: bool) -> list[dict[str, Any]]:
+def _lines(db: Session, no: str, today: date, sent: bool, calendar: BusinessCalendar) -> list[dict[str, Any]]:
     rows = db.execute(
         text("""
             select l.line_no, l.item_code, l.description, l.qty, l.uom, l.need_by, l.promised_date, l.status,
@@ -51,7 +52,7 @@ def _lines(db: Session, no: str, today: date, sent: bool) -> list[dict[str, Any]
                 "passed_qty": format_qty(line["passed"]),
                 "still_due": format_qty(still_due),
                 "due": due,
-                "days_late": (today - due).days if sent and still_due and due and due < today else 0,
+                "days_late": working_days_late(due, today, calendar) if sent and still_due else 0,
                 "status": line["status"],
                 "open": still_due > 0,
                 "service": line["line_no"] in services,
@@ -160,7 +161,8 @@ def detail(db: Session, po: dict[str, Any], user_id: int, status: str) -> dict[s
         .one()
     )
     receivable = po["status"] in goods.RECEIVABLE
-    lines = _lines(db, no, business_today(), receivable)
+    calendar = reference.calendar_for_location(db, po["ship_to_location"])  # lateness in its working days
+    lines = _lines(db, no, business_today(), receivable, calendar)
     open_goods = [line for line in lines if line["open"] and not line["service"]]
     due = min((line["due"] for line in (open_goods or lines) if line["due"]), default=None)
     place, address = document.delivery_place(db, po["ship_to_location"])

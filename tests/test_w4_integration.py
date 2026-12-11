@@ -163,3 +163,46 @@ def test_a_hold_that_is_not_about_price_still_alerts_ap_and_not_the_buyer(ledger
     assert _notified(ledger, people["Buyer"]) == []
 
 
+# ---- 3. delivery lateness in working days on the PO list, the record and the delivery tab -----------------------------
+
+
+def test_working_days_late_counts_the_working_days_after_the_due_date() -> None:
+    closed_monday = BusinessCalendar.of({date(2026, 12, 14)})  # Monday to Friday, closed on Monday 14 Dec
+    friday = date(2026, 12, 11)
+    assert working_days_late(None, date(2026, 12, 18), closed_monday) == 0
+    assert working_days_late(friday, friday, closed_monday) == 0  # due today is not late
+    assert working_days_late(friday, date(2026, 12, 10), closed_monday) == 0  # not yet due
+    assert working_days_late(friday, date(2026, 12, 12), closed_monday) == 0  # Saturday: no working day yet
+    assert working_days_late(friday, date(2026, 12, 14), closed_monday) == 0  # the closed Monday
+    assert working_days_late(friday, date(2026, 12, 15), closed_monday) == 1
+    assert working_days_late(friday, date(2026, 12, 18), closed_monday) == 4
+
+
+def test_the_order_list_record_and_delivery_tab_count_lateness_in_working_days(shop: Session, outbox: Outbox) -> None:
+    # Given scenario P to a Monday-to-Saturday place: line 1 due Monday 7 Dec, line 2 promised Wednesday 9 Dec, line 3
+    # due on Monday 14 Dec, and Friday 11 Dec a closed day there
+    po_no, logins, token = send_p(shop, outbox)
+    assert answer(client, outbox.sent, token, {"action": "accept", "date_2": "2026-12-09"}).status_code == 200
+    shop.execute(
+        text(
+            "insert into ref_holiday (holiday_date, name, kind, scope) values ('2026-12-11', 'Closed', 'closed', 'central')"
+        )
+    )
+    shop.commit()
+
+    # When the buyer and the store read the order on Monday 14 Dec
+    pin_today(date(2026, 12, 14))
+    slug = shop.info["slug"]
+    listed = client.get("/api/purchase-orders", headers=_headers(slug, logins["buyer"], "Buyer")).json()
+    record = client.get(f"/api/purchase-orders/{po_no}", headers=_headers(slug, logins["buyer"], "Buyer")).json()
+    tab = client.get(f"/api/purchase-orders/{po_no}", headers=_headers(slug, logins["store"], "Store")).json()
+
+    # Then 7 Dec is five working days late (8, 9, 10, 12, 14), not seven calendar days, and 9 Dec three
+    (row,) = [o for o in listed if o["id"] == po_no]
+    assert row["delivery"]["days_late"] == 5 and row["delivery"]["overdue"] is True
+    assert record["delivery_days_late"] == 5
+    assert record["delivery"]["days_late"] == 5
+    assert tab["delivery_view"] is True and tab["days_late"] == 5
+    assert {ln["line_no"]: ln["days_late"] for ln in tab["lines"]} == {1: 5, 2: 3, 3: 0}
+
+

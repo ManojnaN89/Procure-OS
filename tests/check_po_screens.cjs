@@ -100,7 +100,7 @@ test("a chip only where someone must act; late dates are red with the days on ho
   assert.equal(view.dueCell({ status: "closed", deliveryDue: "2026-12-01" }), "—", "a finished order has no due date");
   assert.equal(view.dueCell({ status: "sent", deliveryDue: "2026-12-09" }), "2026-12-09", "the date column draws a plain date itself");
   const late = view.dueCell({ status: "sent", deliveryDue: "2026-12-02", delivery: { days_late: 7 } });
-  assert.match(late, /class="u-danger" title="7 days late">2 Dec</);
+  assert.match(late, /class="u-danger" title="7 working days late">2 Dec</, "the server counts working days late (w4)");
 });
 
 test("an order issued by Autopilot carries the star in the item, never a robot icon", () => {

@@ -17,6 +17,7 @@ from typing import Any
 
 from p2p.formulas import supplier_changes
 from p2p.formulas.calendar import BusinessCalendar
+from p2p.formulas.kpis import working_days_between
 
 
 def line_due(promised: date | None, need_by: date | None) -> tuple[date | None, str | None]:
@@ -26,6 +27,14 @@ def line_due(promised: date | None, need_by: date | None) -> tuple[date | None, 
     if need_by is not None:
         return need_by, "need_by"
     return None, None
+
+
+def working_days_late(due: date | None, today: date, calendar: BusinessCalendar) -> int:
+    """How late a delivery due on `due` is, in working days of the place the goods go to (its holidays and working
+    week): 0 when it is not past due, also when no working day has passed since (a Friday date seen on Saturday)."""
+    if due is None or due >= today:
+        return 0
+    return working_days_between(due, today, calendar)
 
 
 def next_due(lines: Iterable[dict[str, Any]]) -> date | None:

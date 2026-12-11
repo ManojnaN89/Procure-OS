@@ -230,5 +230,5 @@ test("the rest of the receiving words: Late with its days everywhere the order's
   const globals = world({ fin: true, can: ["grn.create"], extra: { ReceivingView: { inboundListHref: () => "#/goods-receipt/inbound", receiveHref: () => "#/receiving/PO-1" }, Labels: { term: () => "x" } } });
   const view = load("views/po-delivery-view.js", "PoDeliveryView", globals);
   const open = [{ still_due: "6", uom: "kg" }];
-  assert.deepEqual(Array.from(view.state({ days_late: 6, awaiting_delivery: true, dispatches: [] }, open, []).slice(0, 2)), ["Late · 6 days", "blocked"]);
+  assert.deepEqual(Array.from(view.state({ days_late: 6, awaiting_delivery: true, dispatches: [] }, open, []).slice(0, 2)), ["Late · 6 working days", "blocked"]);
 });

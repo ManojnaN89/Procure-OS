@@ -305,12 +305,12 @@ const PurchaseOrdersView = {
     return this.FINISHED.includes(String(r.status)) ? "" : r.deliveryDue || "";
   },
 
-  /** Delivery date: late in red with the days on hover (the date column draws a plain ISO date by itself). */
+  /** Delivery date: late in red with the working days on hover (the date column draws a plain ISO date by itself). */
   dueCell(r) {
     const due = this.dueDate(r);
     if (!due) return "—";
     const late = r.delivery?.days_late;
-    return late ? `<span class="u-danger" title="${this.esc(plural(late, "day"))} late">${UI.listDate(due)}</span>` : due;
+    return late ? `<span class="u-danger" title="${this.esc(plural(late, "working day"))} late">${UI.listDate(due)}</span>` : due;
   },
 
   /** The kit's status width: the longest chip is "Awaiting approval" or "Supplier to confirm". */
@@ -729,7 +729,7 @@ const PurchaseOrdersView = {
       done: receive.done && !quality?.failed, part: receive.part, href: receive.href,
       bad: !stopped && !(receive.done && !quality?.failed) && Boolean(receive.late || quality?.failed),
       title: quality?.failed ? "Some items failed the quality check" : "",
-      lines: [receive.done ? date(receive) : receive.late ? `${plural(receive.late, "day")} late` : receive.part ? "Part received"
+      lines: [receive.done ? date(receive) : receive.late ? `${plural(receive.late, "working day")} late` : receive.part ? "Part received"
         : receive.due && `Due ${UI.date(receive.due, { short: true })}`].filter(Boolean),
     };
     const invoice = by("Invoice");
