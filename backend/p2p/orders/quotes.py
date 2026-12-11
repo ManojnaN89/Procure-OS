@@ -1943,6 +1943,49 @@ def award(
     )
 
 
+def award_preview(
+    db: Session, rfq_no: str, choices: dict[int, str], splits: dict[int, Parts] | None, user_id: int | None, as_of: date
+) -> dict[str, Any]:
+    """What the limits say about an award before it is made (the award panel): the extra cost against the recommended
+    supplier, whether it is inside the buyer's limit, and who decides when it is not. Nothing is written."""
+    wanted: dict[int, Parts] = {**{k: [(v, Decimal(0))] for k, v in choices.items()}, **(splits or {})}
+    if not wanted:
+        raise QuoteError("choose a supplier for at least one line")
+    comp = comparison(db, rfq_no, as_of, explain=True)
+    by_line = {line.rfq_line_no: line for line in comp.lines}
+    chosen: dict[int, list[tuple[Offer, Decimal]]] = {}
+    overridden: list[int] = []
+    for line_no, asked in wanted.items():
+        line = by_line.get(line_no)
+        if line is None:
+            raise QuoteError(f"line {line_no} is not on {rfq_no}")
+        parts = list(asked) if splits and line_no in splits else _parts_of_choice(line, asked[0][0])
+        offers = {o.supplier_code: o for o in line.offers}
+        missing = [s for s, _ in parts if s not in offers]
+        if missing:
+            raise QuoteError(f"{missing[0]} has not quoted line {line_no}")
+        chosen[line_no] = [(offers[s], q) for s, q in parts]
+        if not _is_recommended(line, parts) or not all(offers[s].compliant for s, _ in parts):
+            overridden.append(line_no)
+    call = small_decisions.judge_award(db, rfq_no, chosen, by_line, overridden, as_of, user_id)
+    names = ", ".join(dict.fromkeys(o.supplier_name for parts in chosen.values() for o, _ in parts))
+    recommended = ", ".join(
+        dict.fromkeys(
+            str(r.supplier_name) for line_no in overridden if (r := _reference_offer(by_line[line_no])) is not None
+        )
+    )
+    out: dict[str, Any] = {"rfq": rfq_no, "pick": names, "recommended": recommended, "kind": "recommended",
+                           "overridden": overridden, "decider": small_formulas.BUYER, "rule_in_force": False}  # fmt: skip
+    if call is None:
+        return out
+    out.update(small_decisions.preview_of(call, names, recommended))
+    return out
+
+
+def _reference_offer(line: LineComparison) -> Offer | None:
+    return small_decisions.reference(line)
+
+
 SHORT_ACTION = short_award.ACTION
 
 

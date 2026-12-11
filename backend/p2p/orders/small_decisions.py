@@ -63,7 +63,7 @@ def _cost(offer: "Offer", qty: Decimal, line_qty: Decimal) -> Decimal:
     return round_money(offer.cost * qty / line_qty)
 
 
-def _reference(line: "LineComparison") -> "Offer | None":
+def reference(line: "LineComparison") -> "Offer | None":
     return next((o for o in line.offers if o.rank == 1), None) or next(
         (o for o in line.offers if o.supplier_code == line.recommended), None
     )
@@ -155,7 +155,7 @@ def judge_award(
     pick = Decimal(0)
     for line_no in overridden:
         line = by_line[line_no]
-        ref = _reference(line)
+        ref = reference(line)
         mine = sum((_cost(o, q, line.qty) for o, q in chosen[line_no]), Decimal(0))
         pick += mine
         if ref is None:
@@ -198,3 +198,42 @@ def limit_words(call: AwardCall) -> str:
         return (f"up to {lim['max_pct']:f}% and {format_inr(lim['max_award'])}; "
                 f"extra cost at most {format_inr(lim['max_extra'])}")  # fmt: skip
     return f"up to {lim['buyer_max_days']:f} days late and {format_inr(lim['buyer_max_value'])}, with stock cover"
+
+
+def preview_of(call: AwardCall, pick: str, recommended: str) -> dict[str, Any]:
+    """The award panel's figures: every number is the server's."""
+    lim = call.rule.limits if call.rule else {}
+    share: Decimal | None = None
+    if call.kind == "other_supplier" and lim:
+        share = max(
+            call.pct * 100 / lim["max_pct"] if lim["max_pct"] else Decimal(0),
+            call.extra * 100 / lim["max_extra"] if lim["max_extra"] else Decimal(0),
+            call.award_value * 100 / lim["max_award"] if lim["max_award"] else Decimal(0),
+        )
+    elif lim:
+        share = max(
+            Decimal(call.days_late) * 100 / lim["buyer_max_days"] if lim["buyer_max_days"] else Decimal(0),
+            call.award_value * 100 / lim["buyer_max_value"] if lim["buyer_max_value"] else Decimal(0),
+        )
+    return {
+        "rule_in_force": True,
+        "kind": call.kind,
+        "decider": call.decider,
+        "within": call.within,
+        "words": call.words,
+        "always": call.always,
+        "limit": limit_words(call),
+        "rule": call.rule.label if call.rule else None,
+        "extra": str(call.extra),
+        "pct": str(call.pct),
+        "award_value": str(call.award_value),
+        "recommended_total": str(call.recommended_total),
+        "pick_total": str(call.pick_total),
+        "days_late": call.days_late,
+        "cover_days": None if call.cover_days is None else str(call.cover_days),
+        "share": None if share is None else str(min(share, Decimal(100)).quantize(Decimal("1"))),
+        "pick": pick,
+        "recommended": recommended,
+        "reason_required": True,
+        "on_review": call.decider == sd.BUYER,
+    }

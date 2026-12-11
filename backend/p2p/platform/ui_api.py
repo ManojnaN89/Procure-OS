@@ -2617,6 +2617,24 @@ def award_rfq(
     }
 
 
+@router.post("/rfqs/{no}/award/preview")
+def preview_award(
+    no: str, payload: dict[str, Any], db: Db, ctx: Annotated[routing.TenantContext, Depends(require("rfq.create"))]
+) -> dict[str, Any]:
+    """What the small-decision limits say about this selection, before it is made (the award panel)."""
+    try:
+        choices = {int(k): str(v) for k, v in dict(payload.get("choices", {})).items()}
+        splits = {
+            int(k): [(str(s), _decimal(q, "qty")) for s, q in parts]
+            for k, parts in dict(payload.get("splits", {})).items()
+        }
+        return quotes.award_preview(db, no, choices, splits, ctx.user_id, business_today())
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(422, f"the selection could not be read: {exc}") from None
+    except quotes.QuoteError as exc:
+        raise HTTPException(409, str(exc)) from None
+
+
 @router.get("/rfqs/{no}/suppliers/{supplier_code}/pdf", dependencies=[reads("quotations")])
 def rfq_pdf(no: str, supplier_code: str, db: Db, ctx: Ctx) -> Response:
     """The quotation request as a printable PDF for one supplier that was asked."""
