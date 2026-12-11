@@ -47,7 +47,7 @@ class AskRequest(BaseModel):
 
 class AskSend(AskRequest):
     price: Decimal
-    reply_by: date  # type: ignore[assignment]
+    reply_by: date
     message: str = Field(min_length=1, max_length=2000)
     round: int | None = Field(default=None, ge=1)
 

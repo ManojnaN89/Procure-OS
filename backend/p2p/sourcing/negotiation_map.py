@@ -271,7 +271,7 @@ def build(db: Session, no: str, today: date, *, can_send: bool) -> dict[str, Any
         r[0]: r[1] for r in db.execute(text("select no, valid_until from quote where rfq_no = :n"), {"n": no}).all()
     }
     codes = [ln.item_code for ln in comp.lines if ln.item_code]
-    abc = (
+    abc: dict[str, str | None] = (
         dict(db.execute(text("select code, abc_class from item where code = any(:c)"), {"c": codes}).all())
         if codes
         else {}
@@ -286,13 +286,14 @@ def build(db: Session, no: str, today: date, *, can_send: bool) -> dict[str, Any
             {"n": no, "s": list(ASKING)},
         )
     }
+    tolerance = tolerance_pct(db)
     ctx = {
         "today": today,
         "location": location,
         "valid": valid,
         "firsts": _first_quotes(db, no, qty),
         "asked": _answers(db, no, today),
-        "tolerance": tolerance_pct(db),
+        "tolerance": tolerance,
         "abc": abc,
         "checking": checking,
     }
@@ -333,7 +334,7 @@ def build(db: Session, no: str, today: date, *, can_send: bool) -> dict[str, Any
         "rfq": no,
         "status": rfq["status"],
         "can_send": can_send,
-        "tolerance_pct": _s(ctx["tolerance"]),
+        "tolerance_pct": _s(tolerance),
         "suggested": any(i["suggested"] for i in items),
         "items": items,
         "tiles": {
