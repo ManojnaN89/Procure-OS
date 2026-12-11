@@ -43,7 +43,7 @@ from p2p.masters import suppliers
 from p2p.orders import short_close
 from p2p.platform import audit, demo, demo_cases, mail, readiness, routing, sod_review, sod_rules, tenants, users
 from p2p.platform.sod import user
-from p2p.receiving import goods
+from p2p.receiving import goods, reversal
 
 D = Decimal
 client = TestClient(app)
@@ -418,6 +418,39 @@ def test_under_allowed_logged_the_requester_receives_with_a_reason_and_it_is_log
     ).one()
     assert row[0] == "Only person at the gate on the night shift" and row[1] == "SOD-10 v2"
     assert row[2]["pair"] == "requester+receiver" and row[2]["po_no"] == po_no
+
+
+def test_a_requester_asking_to_reverse_their_own_receipt_late_is_logged_when_asked(
+    own_goods: tuple[Session, str],
+) -> None:
+    # Given the requester received their own goods under allowed_logged on 6 Nov
+    db_, po_no = own_goods
+    db_.execute(text("update sod_rule set effective_to = '2026-10-31' where code = 'SOD-10'"))
+    db_.execute(
+        text(
+            "insert into sod_rule (code, version, duty_a, duty_b, mode, effective_from) values "
+            "('SOD-10', 2, 'requester', 'receiver', 'allowed_logged', '2026-11-01')"
+        )
+    )
+    db_.commit()
+    posted = _post(db_, po_no, "Only person at the gate on the night shift")
+    db_.commit()
+
+    # When they ask to reverse it after the window (a proposal for someone else to decide)
+    asked = reversal.reverse_receipt(
+        db_, None, posted.no, db_.info["keeper"], "Counted twice", as_of=date(2026, 12, 31)
+    )
+
+    # Then the use is logged with the reversal's reason and the proposal, when it is asked
+    assert "proposal_id" in asked
+    row = db_.execute(
+        text(
+            "select reason, after->>'proposal' from audit_event where action = 'sod.exception' and entity_id = :g "
+            "and after->>'reversal' is not null"
+        ),
+        {"g": posted.no},
+    ).one()
+    assert row == ("Counted twice", str(asked["proposal_id"]))
 
 
 def test_a_rule_row_with_a_mode_its_pair_cannot_have_is_refused(store: Session) -> None:
