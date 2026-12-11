@@ -1081,6 +1081,7 @@ def _configure_setting(db: Session, key: str, value: str) -> None:
 def populate(slug: str = demo.MAIN) -> Populated:
     """Create the review queue in an empty Apex company."""
     from p2p.platform import demo_cases_buyer as buyer_cases  # noqa: PLC0415 - it builds on this module's _Run
+    from p2p.platform import demo_cases_small as small_cases  # noqa: PLC0415 - so does the small decisions' one
     from p2p.platform import demo_cases_year as year_cases  # noqa: PLC0415 - so does the year before the cases
 
     demo.require_local_database()
@@ -1106,6 +1107,7 @@ def populate(slug: str = demo.MAIN) -> Populated:
             _msme(run)
             _buyer_queue(run)
             buyer_cases.populate(run)
+            small_cases.populate(run)
             year.hand_over()
             _import_and_mail(run)
             price_measures.record(run.db, run.today)

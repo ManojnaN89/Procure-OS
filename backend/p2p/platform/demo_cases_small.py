@@ -1,0 +1,112 @@
+"""Small decisions on the Apex review company (run by `demo_cases.populate`): one use of each limit, made the way people
+make them, through the real API under the role logins (owner, 12 Dec).
+
+- an award to another supplier inside the Buyer's limit (the case "RFQ awarded to a supplier other than the recommended
+  one" in demo_cases_buyer.py is one: 3.3% dearer) and one above it, waiting for the Manager;
+- a late quote the Buyer takes with stock cover, and one with no cover that the Manager decides and signs off;
+- a supplier's price rise the Buyer accepts inside the limit, and one above it that waits for the Manager;
+- a budget top-up the system makes by itself (the ₹1,000 tooling top-up, made in `_budgets`), and one above the
+  automatic limit that waits for the Manager.
+"""
+
+from datetime import date
+from decimal import Decimal
+from typing import Any
+
+from p2p.formulas import kpis
+from p2p.formulas.replenishment import USAGE_DAYS
+from p2p.orders import confirmation
+from p2p.platform import demo
+from p2p.platform.demo_cases import BUYER, FINANCE, LOCATION, MANAGER, _Run
+from p2p.platform.demo_cases_buyer import _award, _open_request, _recommended
+from p2p.receiving.stock import stock_levels
+from p2p.requests import replenishment
+
+SUPPLIER_IN_ASK = "SUP-005"  # Pune Copper: not on a rate contract, so its price rise is the Buyer's
+
+
+def _cover(run: _Run, item: str) -> Decimal | None:
+    used = replenishment.recent_usage(run.db, run.today, {LOCATION}).get((item, LOCATION))
+    levels = stock_levels(run.db, location=LOCATION, item=item)
+    return kpis.cover_days(levels[0].free, used, USAGE_DAYS) if levels else None
+
+
+def _award_over_the_limit(run: _Run) -> None:
+    """The Buyer prefers the dearer supplier by 8%: above the 5% limit, so the Manager decides."""
+    no = _open_request(
+        run, [("RM-03", 100)], 16, "Bearing housings for the January lot. The Buyer prefers one supplier."
+    )
+    rfq, invited, gst = run.open_rfq(no, "RM-03")
+    first, second = invited[:2]
+    run.quote(rfq, first, {1: "100.00"}, gst, delivery_days=8)
+    run.quote(rfq, second, {1: "108.00"}, gst, delivery_days=4)
+    if _recommended(run, rfq) != first:
+        raise demo.DemoError(f"{rfq} should recommend {first}")
+    done = _award(run, rfq, {"choices": {"1": second}, "reason_code": "earlier_delivery", "reason": "Needed four days sooner."},
+                  expect=200)  # fmt: skip
+    if not done.get("proposal_id"):
+        raise demo.DemoError(f"{rfq} should wait for the Manager: {done}")
+    run.out.cases["Award to another supplier above the Buyer's limit, waiting for the Manager"] = rfq
+
+
+def _late_quote(run: _Run) -> None:
+    """A quote two days late on an item with stock cover is the Buyer's; one on an item with none is the Manager's, who
+    signs it off with a note."""
+    covered = next(
+        (i for i in ("RM-04", "RM-02", "RM-01", "RM-06", "RM-07") if (_cover(run, i) or Decimal(0)) >= 3), None
+    )
+    for item, story, expect_manager in (
+        (covered, "Cover for a late quote the Buyer decides.", False),
+        ("RM-05", "No cover for a late quote: production would wait.", True),
+    ):
+        if item is None:
+            continue
+        no = _open_request(run, [(item, 40)], 6, story)
+        rfq, invited, gst = run.open_rfq(no, item)
+        late, other = invited[:2]
+        run.quote(rfq, late, {1: "50.00"}, gst, delivery_days=8)  # six working days to the need-by: two or so late
+        run.quote(rfq, other, {1: "56.00"}, gst, delivery_days=40)
+        pick = {"choices": {"1": late}, "reason_code": "commercial_terms", "reason": "The saving pays for the delay."}
+        done = _award(run, rfq, pick)
+        if expect_manager and done.get("proposal_id"):
+            run.call(MANAGER, "POST", f"/api/admin/proposals/{done['proposal_id']}/approve",
+                     {"note": "Production has another lot to run first."})  # fmt: skip
+        run.out.cases[story] = rfq
+
+
+def _price_rises(run: _Run) -> None:
+    """The copper mill asks for 1.5% more on one order (the Buyer accepts, with a reason) and 4% more on another (the
+    Manager decides)."""
+    for rise, note, story in (
+        ("1.5", "Supplier's new price list", "Supplier price rise inside the Buyer's limit, accepted"),
+        ("4", None, "Supplier price rise above the Buyer's limit, waiting for the Manager"),
+    ):
+        po = run.buy(
+            "RM-08", 20, date.fromisoformat(run.day(12)), story, requester=BUYER, quote=(SUPPLIER_IN_ASK, "858.00")
+        )
+        line = int(run.q("select min(line_no) from po_line where po_no = :n", n=po)[0][0])
+        price = Decimal(run.q("select unit_price from po_line where po_no = :n and line_no = :l", n=po, l=line)[0][0])
+        asked = (price * (1 + Decimal(rise) / 100)).quantize(Decimal("0.01"))
+        confirmation.propose(
+            run.db, run.slug, po, [confirmation.Proposed("price", line, str(asked))], source="email",
+            reason="Copper went up this month", actor=confirmation.supplier_actor(SUPPLIER_IN_ASK),
+        )  # fmt: skip
+        change = int(run.q("select max(id) from po_change where po_no = :n", n=po)[0][0])
+        body: dict[str, Any] = {"accept": True, "note": note or "Copper rate rose; supplier's revised rate card"}
+        run.call(BUYER, "POST", f"/api/supplier-changes/{change}/decide", body)
+        run.out.cases[story] = po
+
+
+def _top_up(run: _Run) -> None:
+    """A top-up above the automatic limit: Finance asks, the Manager decides."""
+    body = {"cost_centre_code": "CC-PRD", "gl_code": "1410", "period": run.today.strftime("%Y-%m"), "amount": "40000.00",
+            "reason": "Extra material for the January lots needs more than the allowance.", "kind": "supplement"}  # fmt: skip
+    proposal = run.call(FINANCE, "POST", "/api/budgets/adjustments", body, expect=201)["proposal_id"]
+    run.out.cases["Budget top-up above the automatic limit, waiting for the Manager"] = str(proposal)
+
+
+def populate(run: _Run) -> None:
+    _award_over_the_limit(run)
+    _late_quote(run)
+    _price_rises(run)
+    _top_up(run)

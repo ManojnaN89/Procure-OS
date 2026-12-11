@@ -115,7 +115,7 @@ def _awarded_against_the_recommendation(run: _Run) -> None:
     _asked(run, rfq, FOUNDRY)
     quick, slow = [s for s in invited if s != FOUNDRY][:2]
     run.quote(rfq, FOUNDRY, {1: "90.00"}, gst, delivery_days=14)  # cheapest, with the longest record: recommended
-    run.quote(rfq, quick, {1: "96.00"}, gst, delivery_days=3)
+    run.quote(rfq, quick, {1: "93.00"}, gst, delivery_days=3)  # 3.3% dearer: inside the Buyer's limit (5%)
     run.quote(rfq, slow, {1: "94.00"}, gst, delivery_days=8)
     if _recommended(run, rfq) != FOUNDRY:
         raise demo.DemoError(f"{rfq} should recommend {FOUNDRY}")
