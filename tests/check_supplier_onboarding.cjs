@@ -14,7 +14,9 @@ const UI = run("ui-kit.js", "UI", {
   escapeHtml, rupeeDigits, formatRupees: run("badges.js", "formatRupees", { rupeeDigits }), tidyMoney: run("badges.js", "tidyMoney", { rupeeDigits }),
   Router: { mayReadAutopilotLog: () => true }, businessToday: () => "2026-12-04", document: { readyState: "loading", addEventListener() {} },
 });
-const FinKit = run("views/fin-kit.js", "FinKit", { UI, escapeHtml, Terms: { plain: (x) => x }, plural: (n, noun) => `${n} ${noun}${n === 1 ? "" : "s"}` });
+const realKit = run("views/fin-kit.js", "FinKit", { UI, escapeHtml, Terms: { plain: (x) => x }, plural: (n, noun) => `${n} ${noun}${n === 1 ? "" : "s"}` });
+// FinKit.table builds its markup in a detached element; with no browser here, the kit's own table is drawn instead
+const FinKit = { ...realKit, table: ({ foot, emptyText, emptyLink, ...options }) => UI.dataTable({ ...options, empty: options.empty ?? (emptyText || "No records") }) };
 const view = run("views/finance-suppliers.js", "FinanceSuppliers", { UI, FinKit, escapeHtml, plural: (n, noun) => `${n} ${noun}${n === 1 ? "" : "s"}` });
 
 const CASE = {
@@ -61,7 +63,7 @@ test("the checks card: seven automatic checks with no button, Finance's own with
 
 test("the trail and its sentence follow the stage and who has it", () => {
   const steps = view.steps(CASE);
-  assert.deepEqual(steps.map((step) => [step.name, step.state]),
+  assert.deepEqual(JSON.parse(JSON.stringify(steps.map((step) => [step.name, step.state]))),
     [["Invited", "done"], ["Details sent", "done"], ["Finance checks", "now"], ["Manager approves", "todo"], ["Active", "todo"]]);
   const sentence = view.sentence(CASE);
   assert.match(sentence, /Checks to do/);
@@ -69,7 +71,7 @@ test("the trail and its sentence follow the stage and who has it", () => {
   assert.match(sentence, /1 of 3 checks by Finance done/);
   assert.match(sentence, /With you/);
   const manager = view.steps({ ...CASE, stage: "manager", can: { check: false } }).map((step) => step.state);
-  assert.deepEqual(manager, ["done", "done", "done", "now", "todo"]);
+  assert.deepEqual(JSON.parse(JSON.stringify(manager)), ["done", "done", "done", "now", "todo"]);
   assert.match(view.sentence({ ...CASE, stage: "manager", can: { check: false } }), /Waiting for the Manager/);
   assert.equal(view.steps({ ...CASE, stage: "rejected" })[2].state, "stop");
 });
