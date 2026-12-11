@@ -37,7 +37,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 ## Tenant database (one per company)
 
-256 tables.
+258 tables.
 
 **accounting_export** · id* bigint, period text, format text, vouchers int, debit num, credit num, content text, file_hash text, made_by text, made_at timestamptz
 
@@ -456,6 +456,10 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 **setup_change** · id* bigint, at timestamptz, by_user text, area text, key text, old_value? jsonb, new_value? jsonb, reason text, approved_by? text, prev_hash text, row_hash text
 
 **setup_change_notice** · change_id* bigint, status text, message_id? text, director? text, problem? text, created_at timestamptz, updated_at timestamptz
+
+**sod_review** · month* text, reviewed_by text, reviewed_at timestamptz, note? text, counts jsonb
+
+**sod_rule** · id* bigint, code text, version int, duty_a text, duty_b text, mode text, note? text, effective_from date, effective_to? date, created_by text, created_at timestamptz
 
 **sourcing_decision** · id* bigint, request_no text, line_no int, method text, supplier_code? text, contract_code? text, price? num, uom? text, lead_days? int, price_valid_to? date, rfq_no? text, reason text, decided_at timestamptz, route? text, route_rule? text, checks? jsonb, line_value? num, window_value? num, min_quotes? int, decided_on? date, needs_agreement bool, proposal_id? bigint, price_record_id? bigint, path_case? text, path_confirmed_by? int, path_recommendation_id? int
 
