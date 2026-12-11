@@ -57,6 +57,24 @@ WHAT = {
     "requester+receiver": "Received its own request",
     "request_approver+payer": "Approved a request, then signed its payment",
 }
+# the other pairs in words: what the person did first, then what they did second
+FIRST = {
+    "requester": "Raised the request", "request_approver": "Approved the request", "po_maker": "Made the order",
+    "po_approver": "Approved the order", "receiver": "Received the goods", "service_confirmer": "Confirmed the service",
+    "invoice_approver": "Approved the invoice", "advance_requester": "Asked for the advance",
+    "bank_changer": "Changed the bank account",
+}  # fmt: skip
+SECOND = {"payer": "signed its payment", "receiver": "received it"}
+
+
+def what_of(pair: str) -> str:
+    """A segregation pair (`po_approver+payer`) in words for the review list."""
+    if pair in WHAT:
+        return WHAT[pair]
+    first, _, second = pair.partition("+")
+    if first in FIRST and second in SECOND:
+        return f"{FIRST[first]}, then {SECOND[second]}"
+    return pair.replace("_", " ").replace("+", " and ").capitalize()
 
 
 def _reviewer_ids(db: Session) -> set[str]:
@@ -90,7 +108,7 @@ def _exceptions(db: Session, params: dict[str, Any], reviewers: set[str], scope:
             "rule": r["rule_version"],
             "pair": (r["after"] or {}).get("pair"),
             "items": (r["after"] or {}).get("items"),
-            "what": WHAT.get(str((r["after"] or {}).get("pair")), str((r["after"] or {}).get("pair"))),
+            "what": what_of(str((r["after"] or {}).get("pair"))),
         }  # fmt: skip
         for r in db.execute(
             text(

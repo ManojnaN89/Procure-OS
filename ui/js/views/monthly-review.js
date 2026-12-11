@@ -84,16 +84,16 @@ const MonthlyReviewView = {
     const row = (key, cells) => ({ key, cells });
     return {
       exceptions: table("Exceptions allowed with a reason",
-        [col("rec", "Record", 184), col("what", "What", 200), col("who", "Who", 152), col("reason", "Reason", 300), col("rule", "Rule", 200)],
+        [col("rec", "Record", 184), col("what", "What", 224), col("who", "Who", 136), col("reason", "Reason", 300), col("rule", "Rule", 160)],
         d.exceptions.map((r, i) => row(`${r.record}-${i}`, { rec: this.link(r.record), what: text(r.what), who: text(r.who), reason: text(r.reason), rule: text(r.rule) }))),
       small_decisions: table("Small decisions taken below the limits",
-        [col("rec", "Record", 184), col("kind", "Decision", 152), col("who", "Who", 152), col("amt", "Amount", 120, { numeric: true }),
-          col("extra", "Extra cost", 112, { numeric: true }), col("reason", "Reason", 340)],
+        [col("rec", "Record", 184), col("kind", "Decision", 120), col("who", "Who", 136), col("amt", "Amount", 120, { numeric: true }),
+          col("extra", "Extra cost", 112, { numeric: true }), col("reason", "Reason", 380)],
         d.small_decisions.map((r, i) => row(`${r.record}-${i}`, { rec: this.link(r.record), kind: text(r.decision), who: this.who(r), amt: this.money(r.amount),
           extra: this.money(r.extra), reason: text(r.reason) }))),
       runs_signed_alone: table("Payment runs Finance signed alone",
         [col("rec", "Payment run", 184), col("by", "Signed by", 160), col("amt", "Paid", 128, { numeric: true }), col("status", "Status", 120)],
-        d.runs_signed_alone.map((r) => row(r.run, { rec: this.link(r.run), by: text(r.signer), amt: this.money(r.total), status: text(r.status) }))),
+        d.runs_signed_alone.map((r) => row(r.run, { rec: this.link(r.run), by: text(r.signer), amt: this.money(r.total), status: statusBadge(r.status) }))),
       new_suppliers_paid: table("New suppliers paid within 30 days",
         [col("rec", "Payment", 184), col("sup", "Supplier", 280), col("why", "Why listed", 260), col("amt", "Paid", 128, { numeric: true })],
         d.new_suppliers_paid.map((r) => row(r.payment, { rec: this.link(r.payment), sup: text(r.name, `${r.name} · ${r.supplier}`), why: text(r.why), amt: this.money(r.amount) }))),
@@ -157,8 +157,8 @@ const MonthlyReviewView = {
       ...d.small_decisions.map((r, i) => ({ key: `s${i}`, cells: { rec: this.link(r.record), what: text(r.decision), who: text(r.who), reason: text(r.reason), rule: text(r.rule) } })),
     ];
     return UI.dataTable({ label: "The Manager's own exceptions", empty: "Nothing this month", rows,
-      columns: [{ key: "rec", label: "Record", width: 184 }, { key: "what", label: "What", width: 268 }, { key: "who", label: "Who", width: 152 },
-        { key: "reason", label: "Reason", width: 300 }, { key: "rule", label: "Rule", width: 200 }] });
+      columns: [{ key: "rec", label: "Record", width: 184 }, { key: "what", label: "What", width: 268 }, { key: "who", label: "Who", width: 136 },
+        { key: "reason", label: "Reason", width: 300 }, { key: "rule", label: "Rule", width: 160 }] });
   },
 
   async mark(button) {

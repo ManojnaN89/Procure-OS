@@ -201,6 +201,11 @@ def ensure_dataset(dataset: Path, demo: DemoCompany) -> Path:
             rebuild = series.get("request") != "PR" or series.get("payment_run") != "PYR"
         elif not series_file.is_file():
             rebuild = True
+        if not rebuild:  # a job added to or taken from a person in the profile reaches the dataset
+            with (dataset / "master" / "user_role.csv").open(encoding="utf-8-sig", newline="") as file:
+                held = {(row["user_code"], row["role"]) for row in csv.DictReader(file)}
+            wanted_roles = {(p["code"], str(r)) for p in demo.data.get("people", []) for r in p.get("roles", [])}
+            rebuild = not wanted_roles <= held
         if not rebuild and demo.data.get("demo_stock_checks"):
             with (dataset / "master" / "department.csv").open(encoding="utf-8-sig", newline="") as file:
                 heads = {row["code"]: row["head_user"] for row in csv.DictReader(file)}

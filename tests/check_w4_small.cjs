@@ -7,7 +7,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { world, load } = require("./ops_support.cjs");
 
-const globals = () => world({ can: ["sod.review"], extra: { Router: { register() {}, context: {} }, Nav: {}, plural: (n, noun) => `${n} ${noun}${n === 1 ? "" : "s"}` } });
+const globals = () => world({ can: ["sod.review"], extra: { Router: { register() {}, context: {} }, Nav: {}, statusBadge: (status) => `<span class="badge">${status}</span>`, plural: (n, noun) => `${n} ${noun}${n === 1 ? "" : "s"}` } });
 const view = () => load("views/monthly-review.js", "MonthlyReviewView", globals());
 
 const data = {
