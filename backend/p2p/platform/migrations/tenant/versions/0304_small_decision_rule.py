@@ -9,6 +9,8 @@ Revises: 0302
   force keeps the old behaviour (the Manager decides), so a company opts in by having rows. Two rows of one kind never
   overlap in dates (a trigger refuses it).
 * `sod.review_manager`: the permission to review the Manager's own exceptions, given to the Admin.
+* `sod_review.scope`: the Admin reviews the Manager's own exceptions as a list of its own, marked reviewed apart from
+  the Manager's (`reviewers`: the main list, `manager`: the Manager's own exceptions).
 * `budget.approve_large`: the permission to decide a budget top-up above the automatic limit, given to the Manager.
 """
 
@@ -59,6 +61,9 @@ def upgrade() -> None:
         "create trigger small_decision_rule_no_overlap before insert or update on small_decision_rule "
         "for each row execute function small_decision_rule_no_overlap()"
     )
+    op.execute("alter table sod_review add column scope text not null default 'reviewers'")
+    op.execute("alter table sod_review drop constraint sod_review_pkey")
+    op.execute("alter table sod_review add primary key (month, scope)")
     op.execute(
         "insert into role_permission (role, action) values ('Admin', 'sod.review_manager'), "
         "('Manager', 'budget.approve_large') on conflict do nothing"
@@ -66,6 +71,10 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.execute("delete from sod_review where scope <> 'reviewers'")
+    op.execute("alter table sod_review drop constraint sod_review_pkey")
+    op.execute("alter table sod_review drop column scope")
+    op.execute("alter table sod_review add primary key (month)")
     op.execute("delete from role_permission where action in ('sod.review_manager', 'budget.approve_large')")
     op.execute("drop table small_decision_rule")
     op.execute("drop function small_decision_rule_no_overlap()")

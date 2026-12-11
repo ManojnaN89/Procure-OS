@@ -18,11 +18,13 @@ from sqlalchemy.orm import Session
 from p2p.approvals.workflow import name_of, org_code_of
 from p2p.formulas.calendar import IST, business_today
 from p2p.formulas.words import count
-from p2p.platform import audit, notifications, permissions, reference, routing, settings, worker
+from p2p.platform import audit, notifications, permissions, reference, routing, settings, small_rules, worker
 from p2p.platform.sod import user
 from p2p.platform.sod_rules import EXCEPTION
 
 PERMISSION = "sod.review"
+MANAGER_PERMISSION = "sod.review_manager"  # the Manager's own exceptions, reviewed by the Admin (owner, 12 Dec)
+SCOPES = {"reviewers": PERMISSION, "manager": MANAGER_PERMISSION}
 MONTH = re.compile(r"^(\d{4})-(0[1-9]|1[0-2])$")
 DAYS_SETTING = "sod_review_new_supplier_days"
 JOB = "sod_review_notice"
@@ -51,7 +53,33 @@ def _who(db: Session, actor_type: str, actor_id: str) -> str:
     return f"{actor_type}:{actor_id}"
 
 
-def _exceptions(db: Session, params: dict[str, Any]) -> list[dict[str, Any]]:
+WHAT = {
+    "requester+receiver": "Received its own request",
+    "request_approver+payer": "Approved a request, then signed its payment",
+}
+
+
+def _reviewer_ids(db: Session) -> set[str]:
+    """The logins that review the monthly list: what they allowed themselves is the Admin's to review."""
+    return {
+        str(r[0])
+        for r in db.execute(
+            text(
+                "select distinct ur.user_id from user_role ur join role_permission rp on rp.role = ur.role "
+                "where rp.action = :a"
+            ),
+            {"a": PERMISSION},
+        )
+    }
+
+
+def _own(row_actor: str, reviewers: set[str], scope: str) -> bool:
+    """Whether a row belongs on this list: the main one leaves out what a reviewer did, the Manager's own list has
+    only that."""
+    return (row_actor in reviewers) == (scope == "manager")
+
+
+def _exceptions(db: Session, params: dict[str, Any], reviewers: set[str], scope: str) -> list[dict[str, Any]]:
     return [
         {
             "at": r["at"].isoformat(),
@@ -62,6 +90,7 @@ def _exceptions(db: Session, params: dict[str, Any]) -> list[dict[str, Any]]:
             "rule": r["rule_version"],
             "pair": (r["after"] or {}).get("pair"),
             "items": (r["after"] or {}).get("items"),
+            "what": WHAT.get(str((r["after"] or {}).get("pair")), str((r["after"] or {}).get("pair"))),
         }  # fmt: skip
         for r in db.execute(
             text(
@@ -71,7 +100,47 @@ def _exceptions(db: Session, params: dict[str, Any]) -> list[dict[str, Any]]:
             ),
             {**params, "a": EXCEPTION},
         ).mappings()
+        if _own(str(r["actor_id"]), reviewers, scope)
     ]
+
+
+def _small_decisions(db: Session, params: dict[str, Any], reviewers: set[str], scope: str) -> list[dict[str, Any]]:
+    """Every use of a small-decision limit in the month, and (on the Manager's own list) the always-the-Manager's
+    decisions the Manager took."""
+    out = []
+    for r in db.execute(
+        text(
+            "select at, action, actor_type, actor_id, entity_id, reason, rule_version, after from audit_event "
+            "where action = any(:a) and (at at time zone 'Asia/Kolkata') >= :start "
+            "and (at at time zone 'Asia/Kolkata') < :end order by id"
+        ),
+        {**params, "a": [small_rules.USED, small_rules.MANAGER_USED]},
+    ).mappings():
+        after = r["after"] or {}
+        manager_row = r["action"] == small_rules.MANAGER_USED
+        if manager_row and scope != "manager":
+            continue
+        if not manager_row and not _own(str(r["actor_id"]), reviewers, scope):
+            continue
+        auto = bool(after.get("automatic"))
+        out.append(
+            {
+                "at": r["at"].isoformat(),
+                "who": "Autopilot" if auto else _who(db, r["actor_type"], r["actor_id"]),
+                "automatic": auto,
+                "record": r["entity_id"],
+                "decision": after.get("what")
+                if manager_row
+                else small_rules.LABELS.get(str(after.get("kind")), "Small decision"),
+                "kind": "manager_decision" if manager_row else after.get("kind"),
+                "amount": after.get("amount"),
+                "extra": after.get("extra"),
+                "reason": r["reason"],
+                "rule": r["rule_version"],
+                "words": after.get("words"),
+            }
+        )
+    return out
 
 
 def _signed_alone(db: Session, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -159,9 +228,10 @@ def _unmatched_bank_lines(db: Session, first: date, nxt: date) -> list[dict[str,
     ]
 
 
-def _reviewed(db: Session, month: str) -> dict[str, Any] | None:
+def _reviewed(db: Session, month: str, scope: str) -> dict[str, Any] | None:
     row = db.execute(
-        text("select reviewed_by, reviewed_at, note from sod_review where month = :m"), {"m": month}
+        text("select reviewed_by, reviewed_at, note from sod_review where month = :m and scope = :s"),
+        {"m": month, "s": scope},
     ).mappings().first()  # fmt: skip
     if row is None:
         return None
@@ -169,50 +239,59 @@ def _reviewed(db: Session, month: str) -> dict[str, Any] | None:
             "note": row["note"]}  # fmt: skip
 
 
-def review(db: Session, month: str) -> dict[str, Any]:
-    """The month's list (read only)."""
+SECTIONS = ("exceptions", "small_decisions", "runs_signed_alone", "new_suppliers_paid", "unmatched_bank_lines")
+
+
+def review(db: Session, month: str, scope: str = "reviewers") -> dict[str, Any]:
+    """The month's list (read only). The `manager` scope is the Manager's own exceptions, for the Admin."""
     first, nxt = bounds(month)
     days = int(settings.value(db, DAYS_SETTING, "30"))
     params: dict[str, Any] = {"start": first, "end": nxt, "days": days}
+    reviewers = _reviewer_ids(db)
+    main = scope == "reviewers"
     out: dict[str, Any] = {
         "month": month,
+        "scope": scope,
         "from": first.isoformat(),
         "to": (nxt - timedelta(days=1)).isoformat(),
         "new_supplier_days": days,
-        "exceptions": _exceptions(db, params),
-        "runs_signed_alone": _signed_alone(db, params),
-        "new_suppliers_paid": _new_suppliers_paid(db, params),
-        "unmatched_bank_lines": _unmatched_bank_lines(db, first, nxt),
-        "reviewed": _reviewed(db, month),
+        "exceptions": _exceptions(db, params, reviewers, scope),
+        "small_decisions": _small_decisions(db, params, reviewers, scope),
+        "runs_signed_alone": _signed_alone(db, params) if main else [],
+        "new_suppliers_paid": _new_suppliers_paid(db, params) if main else [],
+        "unmatched_bank_lines": _unmatched_bank_lines(db, first, nxt) if main else [],
+        "reviewed": _reviewed(db, month, scope),
     }
-    out["counts"] = {key: len(out[key]) for key in ("exceptions", "runs_signed_alone", "new_suppliers_paid",
-                                                     "unmatched_bank_lines")}  # fmt: skip
+    out["counts"] = {key: len(out[key]) for key in SECTIONS}
     out["can_mark"] = out["reviewed"] is None and nxt <= business_today()
     return out
 
 
-def mark_reviewed(db: Session, month: str, user_id: int, note: str | None = None) -> dict[str, Any]:
+def mark_reviewed(
+    db: Session, month: str, user_id: int, note: str | None = None, scope: str = "reviewers"
+) -> dict[str, Any]:
     """The reviewer marks a finished month reviewed: one row and one audit row with what the list held."""
     first, nxt = bounds(month)
     if nxt > business_today():
         raise ReviewError(f"{first:%b %Y} can be marked reviewed once the month is over")
-    listed = review(db, month)
+    listed = review(db, month, scope)
     if listed["reviewed"] is not None:
         raise ReviewError(f"{first:%b %Y} was already marked reviewed", 409)
     who = org_code_of(db, user_id) or user(user_id).identity
     clean = (note or "").strip()[:1000] or None
     made = db.execute(
         text(
-            "insert into sod_review (month, reviewed_by, note, counts) values (:m, :b, :n, cast(:c as jsonb)) "
+            "insert into sod_review (month, scope, reviewed_by, note, counts) values (:m, :s, :b, :n, cast(:c as jsonb)) "
             "on conflict do nothing returning month"
         ),
-        {"m": month, "b": who, "n": clean, "c": json.dumps(listed["counts"])},
+        {"m": month, "s": scope, "b": who, "n": clean, "c": json.dumps(listed["counts"])},
     ).first()
     if made is None:  # marked by someone else a moment ago
         raise ReviewError(f"{first:%b %Y} was already marked reviewed", 409)
-    audit.record(db, user(user_id), "sod_review.reviewed", "sod_review", month, after=listed["counts"], reason=clean)
+    audit.record(db, user(user_id), "sod_review.reviewed", "sod_review", month, after={**listed["counts"], "scope": scope},
+                 reason=clean)  # fmt: skip
     db.commit()
-    return review(db, month)
+    return review(db, month, scope)
 
 
 # ---- the notice on the first working day ------------------------------------------------------------------------
@@ -245,6 +324,7 @@ def notify_due(db: Session, tenant: str, today: date) -> list[int]:
         f"{count(n, label)}"
         for n, label in (
             (listed["counts"]["exceptions"], "exception"),
+            (listed["counts"]["small_decisions"], "small decision"),
             (listed["counts"]["runs_signed_alone"], "run signed alone"),
             (listed["counts"]["new_suppliers_paid"], "payment to a new or changed supplier"),
             (listed["counts"]["unmatched_bank_lines"], "unmatched bank line"),
