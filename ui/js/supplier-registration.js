@@ -84,7 +84,7 @@
         ${docRow("pan_card", "PAN card", yes)}${docRow("gst_certificate", "GST certificate", yes)}${docRow("udyam_certificate", "Udyam certificate", "Optional")}${docRow("cancelled_cheque", "Cancelled cheque", yes)}
       </div></section>
       <section class="card"><label class="decl"><input type="checkbox" name="declaration" value="yes" id="f-declaration"${v.declaration ? " checked" : ""}><span>I confirm that these details are correct and the documents are genuine.</span></label>
-        <div class="field-msg-slot" data-field="declaration" style="padding: 0 16px"></div>
+        <div data-field="declaration" class="decl-msg"><span class="field-msg-slot"></span></div>
         <div class="form-foot"><button type="submit" class="btn btn-primary" id="regSubmit">Submit</button></div><p class="field-msg is-err" id="regError" role="alert" hidden style="padding: 0 16px 16px"></p></section>
       </form>`);
     const form = document.getElementById("regForm");
@@ -115,7 +115,6 @@
     const holder = document.createElement("div");
     holder.innerHTML = docRow(kind, label[0], label[1]);
     row.replaceWith(holder.firstElementChild);
-    document.querySelector(`[data-upload="${kind}"]`).addEventListener("change", (event) => { pick(kind, event.target.files[0]); later(); });
   }
 
   function values() {

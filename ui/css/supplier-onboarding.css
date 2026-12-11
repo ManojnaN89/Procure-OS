@@ -69,3 +69,5 @@
   .doc-row { grid-template-columns: 1fr; }
   .doc-row .btn { justify-self: start; }
 }
+.decl-msg { padding: 0 var(--space-4); }
+.form-foot + .field-msg { padding: 0 var(--space-4) var(--space-4); }
