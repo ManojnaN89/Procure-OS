@@ -36,7 +36,7 @@ from p2p.approvals.workflow import org_code_of
 from p2p.config import REPO_ROOT
 from p2p.formulas.calendar import IST, business_today, pin_today, today_is_pinned
 from p2p.formulas.closure import ShortLine, short_close_facts
-from p2p.invoices import runs, settlement
+from p2p.invoices import notes, runs, settlement
 from p2p.invoices.service import InvoiceError
 from p2p.main import app
 from p2p.masters import suppliers
@@ -573,6 +573,65 @@ def test_the_file_takes_out_an_item_whose_signers_are_no_longer_independent(ledg
     with pytest.raises(InvoiceError, match="nothing was left to pay"):
         runs.generate_file(ledger, run_no, finance)
     ledger.rollback()
+
+
+def _supplier_debit_note(db_: Session, finance: int, ap: int) -> str:
+    """S1's own debit note of Rs 40,000, entered by AP and approved by Finance: it adds to what S1 is paid."""
+    db_.execute(
+        text(
+            "insert into invoice (no, type, issuer, supplier_code, supplier_invoice_no, dedupe_key, invoice_date, fy, "
+            "received_on, taxable, total, status, payment_block, entered_by, kind) values ('SDN-1', 'debit_note', "
+            "'supplier', 'S1', 'SDN-1', 'SDN-1', '2026-11-02', '2026-27', '2026-11-02', :t, :t, 'received', 'none', "
+            ":e, 'non_po')"
+        ),
+        {"t": D("40000.00"), "e": str(ap)},
+    )
+    db_.commit()
+    notes.approve(db_, "SDN-1", finance)
+    return "SDN-1"
+
+
+def test_a_supplier_debit_note_finance_approved_brings_the_manager_in_below_the_limit(
+    ledger: Session, outbox: Outbox
+) -> None:
+    # Given an S1 bill due, S1's debit note of Rs 40,000 that Finance approved, and Apex's co-sign row
+    finance, manager, ap = _world(ledger)
+    _cosign_rule(ledger)
+    bill = _bill(ledger, "PI-DN", D("1000.00"))
+    note = _supplier_debit_note(ledger, finance, ap)
+    assert ledger.execute(text("select approved_by from invoice where no = :n"), {"n": note}).scalar_one() == (
+        _finance_code(ledger)
+    )
+
+    # When Finance plans a run below the limit
+    run_no = _propose(ledger, finance, invoice_nos=[bill])
+
+    # Then the note is paid in the run, and the Manager signs too
+    assert _total(ledger, run_no) == D("41000.00")
+    assert _steps(ledger, run_no) == [(1, "fin_head"), (2, "md")]
+    _approve(ledger, outbox, run_no, finance)
+    assert _approve(ledger, outbox, run_no, manager)["status"] == "approved"
+    assert any(e[0] == "invoice_approver+payer" for e in _exceptions(ledger, run_no))
+
+
+def test_without_a_co_signer_the_debit_note_finance_approved_is_left_out_and_stays_out(
+    ledger: Session, outbox: Outbox
+) -> None:
+    # Given the same bill and note, and no co-sign row
+    finance, _, ap = _world(ledger)
+    bill = _bill(ledger, "PI-DN", D("1000.00"))
+    note = _supplier_debit_note(ledger, finance, ap)
+
+    # When Finance plans the run alone
+    result = runs.propose_run(ledger, date(2026, 11, 6), finance, invoice_nos=[bill])
+
+    # Then only the bill is paid, the note is left out with the reason, and approving it does not bring the note back
+    assert [r["item"] for r in result["left_out"]] == [note]
+    assert "approved the invoice and approves this run" in result["left_out"][0]["reason"]
+    assert _total(ledger, result["run"]) == D("1000.00")
+    assert _approve(ledger, outbox, result["run"], finance)["status"] == "approved"
+    assert _total(ledger, result["run"]) == D("1000.00")
+    assert runs.generate_file(ledger, result["run"], finance).count("\n") == 2
 
 
 # ---- 2b. every duty holder ----------------------------------------------------------------------------------------

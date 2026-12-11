@@ -95,10 +95,16 @@ def approve(db: Session, invoice_no: str, user_id: int) -> dict[str, Any]:
         raise InvoiceError(f"{invoice_no} is {inv['status']}, not waiting for approval")
     if str(inv["entered_by"]) == str(user_id):
         raise InvoiceError("segregation of duties: the person who entered the note cannot approve it")
-    db.execute(text("update invoice set status = 'approved' where no = :n"), {"n": invoice_no})
+    from p2p.approvals.workflow import org_code_of  # noqa: PLC0415 - one lookup
+
+    # who approved it: a supplier's debit note is paid like an invoice, so its approver holds a payer duty (owner, 12 Dec)
+    approver = org_code_of(db, user_id) or str(user_id)
+    db.execute(
+        text("update invoice set status = 'approved', approved_by = :a where no = :n"), {"a": approver, "n": invoice_no}
+    )
     audit.record(
         db, user(user_id), "invoice.note_approve", "invoice", invoice_no,
-        before={"status": "received"}, after={"status": "approved"},
+        before={"status": "received"}, after={"status": "approved", "approved_by": approver},
     )  # fmt: skip
     db.commit()
     if inv["type"] == "credit_note":  # the credit now counts: an invoice held for its price may be within tolerance

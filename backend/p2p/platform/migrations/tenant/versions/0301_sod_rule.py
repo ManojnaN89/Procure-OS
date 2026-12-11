@@ -95,7 +95,7 @@ def upgrade() -> None:
     ).scalar()
     insert = sa.text(
         "insert into sod_rule (code, version, duty_a, duty_b, mode, note, effective_from, effective_to) values "
-        "(:code, :v, :a, :b, :mode, :note, coalesce(cast(:f as date), current_date), cast(:t as date))"
+        "(:code, :v, :a, :b, :mode, :note, coalesce(cast(:f as date), (now() at time zone 'Asia/Kolkata')::date), cast(:t as date))"
     )
     if history:  # what was decided before today stays on the rule it was decided by: every pair blocked
         bind.execute(
@@ -103,7 +103,7 @@ def upgrade() -> None:
             [{"code": code, "v": 1, "a": a, "b": b, "mode": "block", "note": "The rule before 12 Dec",
               "f": "2000-01-01", "t": None} for code, a, b, _ in DEFAULTS],
         )  # fmt: skip
-        bind.execute(sa.text("update sod_rule set effective_to = current_date - 1"))
+        bind.execute(sa.text("update sod_rule set effective_to = (now() at time zone 'Asia/Kolkata')::date - 1"))
     bind.execute(
         insert,
         [{"code": code, "v": 2 if history else 1, "a": a, "b": b, "mode": mode,

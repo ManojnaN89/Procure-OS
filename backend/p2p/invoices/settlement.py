@@ -83,7 +83,7 @@ def invoice_approver_ok(db: Session, payment_no: str, user_id: int, org_code: st
     approved = db.execute(
         text(
             "select 1 from payment_allocation a join invoice i on i.no = a.invoice_no "
-            "where a.payment_no = :p and a.amount > 0 and i.type = 'invoice' "
+            "where a.payment_no = :p and a.amount > 0 and i.type in ('invoice', 'debit_note') "
             "and i.approved_by = any(:people) limit 1"
         ),
         {"p": payment_no, "people": people},

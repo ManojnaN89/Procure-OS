@@ -513,11 +513,27 @@ def _run_steps(db: Session, run_no: str, *, signed_only: bool = False) -> list[s
     return out
 
 
+def _left_out_of(db: Session, run_no: str) -> set[str]:
+    """What this run already took out (audit rows `payment_run.item_removed`): a debit note left out stays out when a
+    payment is worked out again, though the supplier still has it to pay."""
+    return {
+        str(r[0])
+        for r in db.execute(
+            text(
+                "select after->>'item' from audit_event where action = 'payment_run.item_removed' "
+                "and entity = 'payment_run' and entity_id = :r"
+            ),
+            {"r": run_no},
+        )
+    }
+
+
 def _items(
     db: Session, run_no: str, pay_no: str | None = None
 ) -> list[tuple[str, str | None, str, dict[str, set[str]]]]:
-    """What the duty test judges, one by one: each invoice a payment covers, and each advance (payment, invoice or None,
-    the item's name, its people). The same unit everywhere: planning, each approval step, the file and the recorder."""
+    """What the duty test judges, one by one: each invoice a payment covers, each debit note of the supplier's it pays,
+    and each advance (payment, invoice or None, the item's name, its people). The same unit everywhere: planning, each
+    approval step, the file and the recorder."""
     out: list[tuple[str, str | None, str, dict[str, set[str]]]] = []
     for p in db.execute(
         text(
@@ -535,7 +551,8 @@ def _items(
         for invoice_no in db.execute(
             text(
                 "select a.invoice_no from payment_allocation a join invoice i on i.no = a.invoice_no "
-                "where a.payment_no = :p and i.type = 'invoice' order by a.invoice_no"
+                "where a.payment_no = :p and (i.type = 'invoice' or (i.type = 'debit_note' and a.amount > 0 "
+                "and i.issuer is distinct from 'company')) order by a.invoice_no"
             ),
             {"p": p["no"]},
         ).scalars():
@@ -1405,7 +1422,8 @@ def _rebuild_payment(db: Session, run_no: str, pay_no: str, actor: Actor, *, pre
             text("insert into payment_allocation (payment_no, invoice_no, amount) values (:p, :i, :a)"),
             {"p": pay_no, "i": note_no, "a": -amount},
         )
-    debits = payment.supplier_debits(db, str(pay["supplier_code"]), set(invoices))
+    out = _left_out_of(db, run_no)
+    debits = [d for d in payment.supplier_debits(db, str(pay["supplier_code"]), set(invoices)) if d[0] not in out]
     _allocate_debits(db, pay_no, debits)
     amount = left + interest + sum((left_ for _, left_ in debits), D(0))
     if amount < 0:
