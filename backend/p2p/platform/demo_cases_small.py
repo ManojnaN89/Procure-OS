@@ -22,8 +22,6 @@ from p2p.platform.demo_cases_buyer import _award, _open_request, _recommended
 from p2p.receiving.stock import stock_levels
 from p2p.requests import replenishment
 
-SUPPLIER_IN_ASK = "SUP-005"  # Pune Copper: not on a rate contract, so its price rise is the Buyer's
-
 
 def _cover(run: _Run, item: str) -> Decimal | None:
     used = replenishment.recent_usage(run.db, run.today, {LOCATION}).get((item, LOCATION))
@@ -75,24 +73,25 @@ def _late_quote(run: _Run) -> None:
 
 
 def _price_rises(run: _Run) -> None:
-    """The copper mill asks for 1.5% more on one order (the Buyer accepts, with a reason) and 4% more on another (the
-    Manager decides)."""
-    for rise, note, story in (
-        ("1.5", "Supplier's new price list", "Supplier price rise inside the Buyer's limit, accepted"),
-        ("4", None, "Supplier price rise above the Buyer's limit, waiting for the Manager"),
+    """A supplier asks for 1.5% more on one order (the Buyer accepts, with a reason) and 4% more on another (the Manager
+    decides). Capacitors and terminal boxes are bought by quotation, not on a contract."""
+    anyone = tuple(f"SUP-00{n}" for n in range(1, 7))
+    for item, rise, note, story in (
+        ("RM-09", "1.5", "Supplier's new price list", "Supplier price rise inside the Buyer's limit, accepted"),
+        ("RM-10", "4", None, "Supplier price rise above the Buyer's limit, waiting for the Manager"),
     ):
-        po = run.buy(
-            "RM-08", 20, date.fromisoformat(run.day(12)), story, requester=BUYER, quote=(SUPPLIER_IN_ASK, "858.00")
-        )
+        base = "85.00" if item == "RM-09" else "58.00"
+        po = run.buy(item, 40, date.fromisoformat(run.day(12)), story, requester=BUYER, quote=(anyone, base))
+        supplier = str(run.q("select supplier_code from po where no = :n", n=po)[0][0])
         line = int(run.q("select min(line_no) from po_line where po_no = :n", n=po)[0][0])
         price = Decimal(run.q("select unit_price from po_line where po_no = :n and line_no = :l", n=po, l=line)[0][0])
         asked = (price * (1 + Decimal(rise) / 100)).quantize(Decimal("0.01"))
         confirmation.propose(
             run.db, run.slug, po, [confirmation.Proposed("price", line, str(asked))], source="email",
-            reason="Copper went up this month", actor=confirmation.supplier_actor(SUPPLIER_IN_ASK),
+            reason="Raw material cost rose this month", actor=confirmation.supplier_actor(supplier),
         )  # fmt: skip
         change = int(run.q("select max(id) from po_change where po_no = :n", n=po)[0][0])
-        body: dict[str, Any] = {"accept": True, "note": note or "Copper rate rose; supplier's revised rate card"}
+        body: dict[str, Any] = {"accept": True, "note": note or "Raw material cost rose; supplier's revised rate card"}
         run.call(BUYER, "POST", f"/api/supplier-changes/{change}/decide", body)
         run.out.cases[story] = po
 
