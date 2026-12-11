@@ -76,16 +76,16 @@ people:
   - {code: U05, name: Lakshmi Hegde, designation: Stores Executive (RM and PM), department: STR, manager: U02, limit: "0.00", login: store, roles: [requester, store]}
   - {code: U06, name: Dr. Shalini Bhat, designation: Quality Assurance Manager, department: QA, manager: U02, limit: "0.00", login: qa, roles: [requester, quality]}
   - {code: U07, name: Raghav Menon, designation: Finance Controller, department: FIN, manager: U09, limit: "0.00", login: finance, roles: [requester, finance]}
-  - {code: U08, name: Prakash Naik, designation: Purchase Head, department: PUR, manager: U02, limit: "1000000.00", login: purchasehead, roles: [requester, approver]}
+  - {code: U08, name: Prakash Naik, designation: Purchase Head, department: PUR, manager: U02, limit: "1000000.00", login: purchasehead, roles: [requester, approver, top_approver]}
   - {code: U09, name: Meenakshi Iyer, designation: Chief Financial Officer, department: MGT, manager: "", limit: "99999999.00", login: cfo, roles: [requester, approver]}
   - {code: U10, name: Divya Prasad, designation: AP Executive, department: FIN, manager: U07, limit: "0.00", login: ap, roles: [requester, ap]}
   - {code: U11, name: Kiran Bhat, designation: ERP Administrator, department: FIN, manager: U07, limit: "0.00", login: admin, roles: [requester, admin]}
   - {code: U12, name: Anitha Kulkarni, designation: Systems Administrator, department: MGT, manager: U07, limit: "0.00", login: admin2, roles: [requester, admin]}
   - {code: U01, name: Vinay Kumar, designation: Quality Analyst, department: QA, manager: U06, limit: "0.00", login: quality, roles: [requester, quality]}
 
-# No Manager here: the monthly review of exceptions goes to the approver role (the Purchase Head and the Chief Financial Officer hold it at the top; owner, 12 Dec)
+# No Manager here: the monthly review goes to the top approver alone, the Purchase Head (owner, 12 Dec)
 role_permissions:
-  Approver: [sod.review]
+  Top approver: [sod.review]
 
 approver_roles:
   - [plant_head, location_head, null]

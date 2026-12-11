@@ -261,16 +261,33 @@ class PriceCall:
     line_pct: Decimal
     order_pct: Decimal
     contract: bool
+    always: list[str] = field(default_factory=list)  # the reasons that make it the Manager's whatever the size
 
     @property
     def decider(self) -> str:
         return self.verdict.decider
 
 
-def judge_price(db: Session, change: dict[str, Any], on: date) -> PriceCall | None:
+def _own_order_request(db: Session, po_no: str, person: str | None) -> bool:
+    """The deciding person asked for something this order buys."""
+    if not person:
+        return False
+    return bool(
+        db.execute(
+            text(
+                "select 1 from request r join po_line_source s on s.request_no = r.no where s.po_no = :n "
+                "and s.status <> 'cancelled' and r.requester = :p limit 1"
+            ),
+            {"n": po_no, "p": person},
+        ).first()
+    )
+
+
+def judge_price(db: Session, change: dict[str, Any], on: date, user_id: int | None = None) -> PriceCall | None:
     """A supplier's price rise on one line against the company's limits, or None when there is no rule (the buyer
     decides any size, as before) or the change is not a rise. The rise counts from the first approved price, and the
-    order's other risen lines count toward its total."""
+    order's other risen lines count toward its total. A related supplier, or an order for the decider's own request,
+    is the Manager's whatever the size."""
     from p2p.orders import approved_versions  # noqa: PLC0415
 
     rule = small_rules.in_force(db, "price_rise", on)
@@ -301,9 +318,17 @@ def judge_price(db: Session, change: dict[str, Any], on: date) -> PriceCall | No
     line_rise = round_money((new - base) * qty)
     line_pct = sd.pct_of(new - base, base)
     order_pct = sd.pct_of(rise_total, base_total)
-    verdict = sd.price_rise(line_pct, line_rise, order_pct, mine["source"] == "contract", rule.limits)
+    verdict = sd.price_rise(new - base, base, line_rise, rise_total, base_total, mine["source"] == "contract",
+                            rule.limits)  # fmt: skip
+    supplier = db.execute(text("select supplier_code from po where no = :n"), {"n": po_no}).scalar()
+    always = ["a related supplier"] if _related(db, [str(supplier)]) else []
+    if _own_order_request(db, po_no, org_code_of(db, user_id) if user_id is not None else None):
+        always.append("an order for the decider's own request")
+    if always:
+        why = "; ".join([*always, verdict.why] if not verdict.within else always)
+        verdict = sd.Verdict(sd.MANAGER, False, why, verdict.pct, verdict.extra)
     return PriceCall(rule, verdict, base, old, new, qty, round_money(old * qty), round_money(new * qty), line_rise,
-                     line_pct, order_pct, mine["source"] == "contract")  # fmt: skip
+                     line_pct, order_pct, mine["source"] == "contract", always)  # fmt: skip
 
 
 def price_preview(call: PriceCall) -> dict[str, Any]:
@@ -335,23 +360,24 @@ def price_preview(call: PriceCall) -> dict[str, Any]:
 # ---- the split check ---------------------------------------------------------------------------------------------
 
 
-def split_judged(db: Session, po: dict[str, Any], value: Decimal, on: date) -> tuple[Decimal, list[str]]:
+def split_judged(db: Session, po: dict[str, Any], value: Decimal, on: date) -> tuple[Decimal, list[str], str | None]:
     """The value an order's approval tier is judged on: its own, plus what earlier orders to the same supplier in the
-    window took of the same items (a purchase split into small orders must not slip under the tier). The second part
-    names the orders added up. With no rule in force the order's own value stands."""
+    window took of the same items, whatever their line order or category (a purchase split into small orders must not
+    slip under the tier). Also the orders added up and the rule's version. With no rule in force the order's own value
+    stands."""
     rule = small_rules.in_force(db, "po_split", on)
     if rule is None:
-        return value, []
+        return value, [], None
     days = int(rule.limits["window_days"])
     rows = db.execute(
         text(
             "select p.no, sum(l.taxable) as taxable from po p join po_line l on l.po_no = p.no "
             "where p.supplier_code = :s and p.no <> :n and p.status not in ('cancelled', 'rejected') "
-            "and l.status <> 'cancelled' and p.created_at::date between :a and :b "
-            "and l.item_code in (select item_code from po_line where po_no = :n and item_code is not null) "
-            "group by p.no order by p.no"
+            "and l.status <> 'cancelled' and (p.created_at at time zone 'Asia/Kolkata')::date between :a and :b "
+            "and l.item_code in (select item_code from po_line where po_no = :n and item_code is not null "
+            "and status <> 'cancelled') group by p.no order by p.no"
         ),
         {"s": po["supplier_code"], "n": po["no"], "a": on - timedelta(days=days), "b": on},
     ).all()
     judged = sd.split_value(value, [Decimal(r[1]) for r in rows])
-    return judged, [str(r[0]) for r in rows]
+    return judged, [str(r[0]) for r in rows], rule.label

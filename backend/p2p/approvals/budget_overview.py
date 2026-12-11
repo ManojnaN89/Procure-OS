@@ -324,14 +324,20 @@ def number_of(db: Session, proposal_id: int) -> str | None:
     return found[0]["n"] if found else None
 
 
-def plant_used_pct(db: Session, location: str | None, today: date) -> Decimal:
-    """How much of a plant's budget is used (its own budget row, else its cost centres together)."""
+def plant_used_after(db: Session, location: str | None, amount: Decimal, today: date) -> Decimal | None:
+    """How much of a plant's budget would be used once a top-up of `amount` is taken from it (its own budget row, else
+    its cost centres together), in percent, not rounded (the limit compares it exactly); None when the plant or its
+    budget is not known."""
     if not location:
-        return Decimal(0)
+        return None
     page = overview(db, today)
     row = next((r for r in page["rows"] if not r["centre"] and r["holder"] == location), None)
-    used = row["used_pct"] if row else (page["plant_totals"].get(location) or {}).get("used_pct")
-    return Decimal(str(used)) if used is not None else Decimal(0)
+    figures_ = row or page["plant_totals"].get(location)
+    if not figures_:
+        return None
+    budget_ = Decimal(str(figures_["budget"]))
+    used = sum((Decimal(str(figures_[k])) for k in PARTS), Decimal(0))
+    return (used + amount) * 100 / budget_ if budget_ > 0 else None
 
 
 def _changes(db: Session, holder: str, centre: bool, span: budget.Window) -> list[dict[str, Any]]:

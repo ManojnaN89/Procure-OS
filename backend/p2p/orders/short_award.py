@@ -21,6 +21,9 @@ from p2p.platform.sod import Actor
 ACTION = "rfq.award_short"
 PERIOD_ACTION = "rfq.award_approve"  # sourcing/award_approval.py names it; sourcing builds on orders
 PERMISSION = "sourcing.route_approve"
+LATE_PERMISSION = (
+    "award.decide_late"  # a late quote with stock cover beyond the buyer's limit: Operations (owner, 12 Dec)
+)
 WAITING_FOR = "the Manager"
 
 

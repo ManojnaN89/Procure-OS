@@ -109,11 +109,30 @@ def record_use(
     extra: Decimal | None = None, entity: str = "small_decision", **facts: Any,
 ) -> None:  # fmt: skip
     """One use of a limit, for the Manager's monthly review. Does not commit."""
+    _write_use(db, actor, rule.kind, rule.label, record, require_reason(reason), amount, extra, entity, facts)
+
+
+def record_decided(
+    db: Session, actor: Actor, proposal_id: int, kind: str, rule_label: str, record: str, *,
+    amount: Decimal | None = None, entity: str = "small_decision", fallback_reason: str | None = None, **facts: Any,
+) -> None:  # fmt: skip
+    """A use decided on a proposal below the Manager (Operations on a late quote, Finance on a budget top-up): the
+    decider's note is the reason (else the one the proposal was raised with). Does not commit."""
+    note = db.execute(text("select decision_note from proposal where id = :i"), {"i": proposal_id}).scalar()
+    why = (note or "").strip() or (fallback_reason or "").strip()
+    _write_use(db, actor, kind, rule_label, record, require_reason(why), amount, None, entity,
+               {**facts, "proposal": proposal_id})  # fmt: skip
+
+
+def _write_use(
+    db: Session, actor: Actor, kind: str, label: str, record: str, reason: str, amount: Decimal | None,
+    extra: Decimal | None, entity: str, facts: dict[str, Any],
+) -> None:  # fmt: skip
     audit.record(
         db, actor, USED, entity, record,
-        after={"kind": rule.kind, "amount": None if amount is None else str(amount),
+        after={"kind": kind, "amount": None if amount is None else str(amount),
                "extra": None if extra is None else str(extra), **facts},
-        reason=require_reason(reason), rule_version=rule.label,
+        reason=reason, rule_version=label,
     )  # fmt: skip
 
 

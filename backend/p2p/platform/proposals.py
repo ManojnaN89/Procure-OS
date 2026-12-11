@@ -236,6 +236,11 @@ def approve(
     return _run(db, p, run, approver, proposer, note)
 
 
+# The only actions a company's own rule may approve without a person, and only when the proposal itself records that
+# the rule found it inside the automatic limit (`payload.small.decider == "auto"`). Nothing a person calls reaches this.
+BY_RULE = frozenset({"budget.adjust"})
+
+
 def approve_by_rule(db: Session, proposal_id: int, rule_label: str, *, now: datetime | None = None) -> ProposalRef:
     """A proposal a company's own rule lets through without a person (a budget top-up inside the automatic limit): it is
     approved by the system under that rule, and the action runs exactly as proposed. The rule, not a person, is named in
@@ -245,6 +250,9 @@ def approve_by_rule(db: Session, proposal_id: int, rule_label: str, *, now: date
     if p.status != "pending":
         db.rollback()
         raise ProposalError(f"proposal {proposal_id} is already {p.status}")
+    if p.action not in BY_RULE or ((p.payload or {}).get("small") or {}).get("decider") != "auto":
+        db.rollback()
+        raise ProposalError(f"proposal {proposal_id} needs a person to decide it")
     run = EXECUTORS.get(p.action)
     if run is None:
         db.rollback()

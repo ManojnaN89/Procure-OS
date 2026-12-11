@@ -5,8 +5,9 @@ make them, through the real API under the role logins (owner, 12 Dec).
   one" in demo_cases_buyer.py is one: 3.3% dearer) and one above it, waiting for the Manager;
 - a late quote the Buyer takes with stock cover, and one with no cover that the Manager decides and signs off;
 - a supplier's price rise the Buyer accepts inside the limit, and one above it that waits for the Manager;
-- a budget top-up the system makes by itself (the ₹1,000 tooling top-up, made in `_budgets`), and one above the
-  automatic limit that waits for the Manager.
+- a budget top-up the system makes by itself (the ₹1,000 maintenance top-up, made in `_budgets`), and one above
+  Finance's limit that waits for the Manager;
+- a late quote beyond the Buyer's seven days with stock cover, waiting for Operations.
 """
 
 from decimal import Decimal
@@ -46,9 +47,9 @@ def _award_over_the_limit(run: _Run) -> None:
     run.out.cases["Award to another supplier above the Buyer's limit, waiting for the Manager"] = rfq
 
 
-def _late_case(run: _Run, items: list[str], story: str, *, manager_signs: bool) -> None:
-    """A quote two days late on the first of these items that has a quotation request: the Buyer awards it with a reason
-    (the limits say who decides), and the Manager signs off a case that is theirs."""
+def _late_case(run: _Run, items: list[str], story: str, *, manager_signs: bool, delivery_days: int = 8) -> None:
+    """A late quote (two or so days at 8 days' delivery) on the first of these items that has a quotation request: the
+    Buyer awards it with a reason (the limits say who decides), and the Manager signs off a case that is theirs."""
     for item in items:
         try:
             no = _open_request(run, [(item, 40)], 6, story)
@@ -58,7 +59,7 @@ def _late_case(run: _Run, items: list[str], story: str, *, manager_signs: bool) 
         if len(invited) < 2:
             continue  # a late quote needs another quote to compare with
         late, other = invited[:2]
-        run.quote(rfq, late, {1: "50.00"}, gst, delivery_days=8)  # six working days to the need-by: two or so late
+        run.quote(rfq, late, {1: "50.00"}, gst, delivery_days=delivery_days)  # six working days to the need-by
         run.quote(rfq, other, {1: "56.00"}, gst, delivery_days=40)
         pick: dict[str, object] = {
             "choices": {"1": late},
@@ -79,6 +80,11 @@ def _late_quote(run: _Run) -> None:
     bare = [i for i in ("SP-02", "SP-03", "PK-01", "RM-09", "RM-10") if (_cover(run, i) or Decimal(0)) < 2]
     _late_case(run, covered, "Cover for a late quote the Buyer decides.", manager_signs=False)
     _late_case(run, bare, "No cover for a late quote: production would wait.", manager_signs=True)
+    long_cover = [
+        i for i in ("RM-06", "RM-07", "RM-08", "SP-01", "RM-09", "RM-10") if (_cover(run, i) or Decimal(0)) >= 30
+    ]
+    _late_case(run, long_cover, "Late quote beyond the Buyer's seven days, with cover: waiting for Operations.",
+               manager_signs=False, delivery_days=20)  # fmt: skip
 
 
 def _price_rises(run: _Run) -> None:
@@ -137,11 +143,11 @@ def _contract_rise(run: _Run) -> None:
 
 
 def _top_up(run: _Run) -> None:
-    """A top-up above the automatic limit: Finance asks, the Manager decides."""
-    body = {"cost_centre_code": "CC-PRD", "gl_code": "1410", "period": run.today.strftime("%Y-%m"), "amount": "40000.00",
+    """A top-up above Finance's limit (₹1,00,000): Finance asks, the Manager decides."""
+    body = {"cost_centre_code": "CC-PRD", "gl_code": "1410", "period": run.today.strftime("%Y-%m"), "amount": "120000.00",
             "reason": "Extra material for the January lots needs more than the allowance.", "kind": "supplement"}  # fmt: skip
     proposal = run.call(FINANCE, "POST", "/api/budgets/adjustments", body, expect=201)["proposal_id"]
-    run.out.cases["Budget top-up above the automatic limit, waiting for the Manager"] = str(proposal)
+    run.out.cases["Budget top-up above Finance's limit, waiting for the Manager"] = str(proposal)
 
 
 def populate(run: _Run) -> None:

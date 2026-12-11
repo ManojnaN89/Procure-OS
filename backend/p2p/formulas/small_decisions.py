@@ -17,7 +17,7 @@ BUYER, OPERATIONS, FINANCE, MANAGER, AUTO = "buyer", "operations", "finance", "m
 STARTING: dict[str, dict[str, str]] = {
     "award_other": {"max_pct": "5", "max_extra": "2500", "max_award": "50000"},
     "late_quote": {"buyer_max_days": "7", "buyer_max_value": "25000"},
-    "budget_topup": {"auto_max": "25000", "plant_pct": "90"},
+    "budget_topup": {"auto_max": "25000", "finance_max": "100000", "plant_pct": "90"},
     "price_rise": {"max_pct": "2", "max_line": "2000", "max_order_pct": "5"},
     "po_split": {"window_days": "7"},
 }
@@ -28,6 +28,14 @@ def pct_of(part: Decimal, whole: Decimal) -> Decimal:
     if whole <= 0:
         return D(0)
     return (part * HUNDRED / whole).quantize(D("0.01"), rounding=ROUND_HALF_UP)
+
+
+def above_pct(part: Decimal, whole: Decimal, limit_pct: Decimal) -> bool:
+    """Whether `part` is more than `limit_pct` percent of `whole`, compared exactly (a shown percent is rounded, the test
+    never is: 5.004% is over 5%)."""
+    if whole <= 0:
+        return part > 0
+    return part * HUNDRED > limit_pct * whole
 
 
 def limits(kind: str, raw: dict[str, str]) -> dict[str, Decimal]:
@@ -59,7 +67,7 @@ def award_other(extra: Decimal, recommended_total: Decimal, award_value: Decimal
     extra = round_money(max(extra, D(0)))
     pct = pct_of(extra, recommended_total)
     over = []
-    if pct > lim["max_pct"]:
+    if above_pct(extra, recommended_total, lim["max_pct"]):
         over.append(f"the extra cost is {pct}% (limit {lim['max_pct']}%)")
     if extra > lim["max_extra"]:
         over.append("the extra cost is above its amount limit")
@@ -80,31 +88,43 @@ def late_quote(days_late: int, award_value: Decimal, cover_days: Decimal | None,
     return Verdict(OPERATIONS, False, "stock covers the delay; above the buyer's days or value limit")
 
 
-def budget_topup(amount: Decimal, plant_used_pct: Decimal, lim: dict[str, Decimal]) -> Verdict:
-    """A budget top-up: automatic up to the cap while the plant is under its percent; the Manager above the cap or with
-    the plant over it; Finance in between (the plant exactly at the percent)."""
-    if amount > lim["auto_max"]:
-        return Verdict(MANAGER, False, "the top-up is above the automatic limit")
-    if plant_used_pct > lim["plant_pct"]:
-        return Verdict(MANAGER, False, f"the plant budget is {plant_used_pct}% used (limit {lim['plant_pct']}%)")
-    if plant_used_pct == lim["plant_pct"]:
-        return Verdict(FINANCE, False, f"the plant budget is at {plant_used_pct}% used")
-    return Verdict(AUTO, True, "inside the automatic limit and the plant has room")
+def budget_topup(amount: Decimal, plant_used_pct_after: Decimal | None, lim: dict[str, Decimal]) -> Verdict:
+    """A budget top-up, judged on the plant's budget used after it (the top-up counted in): automatic up to `auto_max`
+    while the plant stays under `plant_pct`; Finance above that up to `finance_max`; the Manager above `finance_max`, or
+    with the plant at or over `plant_pct`, or when the plant's use is not known."""
+    if plant_used_pct_after is None:
+        return Verdict(MANAGER, False, "the plant budget's use is not known")
+    if plant_used_pct_after >= lim["plant_pct"]:
+        shown = plant_used_pct_after.quantize(D("0.01"), rounding=ROUND_HALF_UP)
+        return Verdict(MANAGER, False, f"the plant budget would be {shown}% used (limit {lim['plant_pct']}%)")
+    if amount <= lim["auto_max"]:
+        return Verdict(AUTO, True, "inside the automatic limit and the plant has room")
+    if amount <= lim["finance_max"]:
+        return Verdict(FINANCE, False, "above the automatic limit, inside Finance's")
+    return Verdict(MANAGER, False, "the top-up is above Finance's limit")
 
 
 def price_rise(
-    line_pct: Decimal, line_amount: Decimal, order_pct: Decimal, contract_item: bool, lim: dict[str, Decimal]
+    rise: Decimal,
+    base: Decimal,
+    line_amount: Decimal,
+    order_rise: Decimal,
+    order_base: Decimal,
+    contract_item: bool,
+    lim: dict[str, Decimal],
 ) -> Verdict:
     """A supplier's price rise: the buyer up to the percent and the rupees on a line and the percent on the whole order;
-    the Manager above that, or on a contract item."""
+    the Manager above that, or on a contract item. `rise` and `base` are the unit price's rise and its first approved
+    price; `order_rise` and `order_base` the same for the whole order (percents compared exactly)."""
+    line_pct, order_pct = pct_of(rise, base), pct_of(order_rise, order_base)
     over = []
     if contract_item:
         over.append("the item is on a contract")
-    if line_pct > lim["max_pct"]:
+    if above_pct(rise, base, lim["max_pct"]):
         over.append(f"the line rises {line_pct}% (limit {lim['max_pct']}%)")
     if line_amount > lim["max_line"]:
         over.append("the line rises by more than its amount limit")
-    if order_pct > lim["max_order_pct"]:
+    if above_pct(order_rise, order_base, lim["max_order_pct"]):
         over.append(f"the order has risen {order_pct}% in all (limit {lim['max_order_pct']}%)")
     if over:
         return Verdict(MANAGER, False, "; ".join(over), line_pct, line_amount)

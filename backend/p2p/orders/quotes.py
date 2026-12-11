@@ -1792,9 +1792,10 @@ def award(
                 "splits": {str(k): [[s, str(q)] for s, q in v] for k, v in (splits or {}).items()},
                 "reason": note, "reason_code": reason_code, "tenant": tenant, "regret_notes": regret_notes,
                 "tell_others": tell_others,
-                "small": {"kind": call.kind, "decider": call.decider, "always": call.always, "words": call.words},
+                "small": {"kind": call.kind, "decider": call.decider, "always": call.always, "words": call.words,
+                          "rule": call.rule.label if call.rule else None, "amount": str(call.award_value)},
             },
-            required_permission="material.manage" if call.decider == small_formulas.OPERATIONS
+            required_permission=short_award.LATE_PERMISSION if call.decider == small_formulas.OPERATIONS
             else "sourcing.route_approve",
         )  # fmt: skip
         return AwardResult(rfq_no, {}, overridden, False, proposal_id=pid)
@@ -1814,6 +1815,8 @@ def award(
                 "splits": {str(k): [[s, str(q)] for s, q in v] for k, v in (splits or {}).items()},
                 "reason": note, "reason_code": reason_code, "tenant": tenant, "regret_notes": regret_notes,
                 "tell_others": tell_others,
+                # a must-have waived is the Manager's whatever the value: on the Admin's list once signed off
+                **({"manager_always": [f"a must-have waived ({above})"]} if failing else {}),
             },
             required_permission="sourcing.route_approve",
         )  # fmt: skip
@@ -2061,9 +2064,18 @@ def _award_agreed(db: Session, payload: dict[str, Any], actor: Actor) -> dict[st
     running = proposals.RUNNING.get()
     buyer = running[1] if running else actor
     small = payload.get("small") or {}
-    if small.get("always") and running:  # the Manager's own exception, for the Admin's list
-        small_rules.record_manager_use(db, actor, running[0], str(payload["rfq"]), f"{small['kind']}: {small['words']}",
-                                       "; ".join(small["always"]))  # fmt: skip
+    always = [*(small.get("always") or []), *(payload.get("manager_always") or [])]
+    if always and running:  # the Manager's own exception, for the Admin's list
+        what = "; ".join([*always, str(small["words"])] if small.get("words") else always)
+        small_rules.record_manager_use(db, actor, running[0], str(payload["rfq"]), f"Award: {what}",
+                                       str(small.get("rule") or "always the Manager's"))  # fmt: skip
+    elif small.get("decider") == small_formulas.OPERATIONS and running and small.get("rule"):
+        # Operations decided a late quote below the Manager: a use of the limit, on the monthly review
+        small_rules.record_decided(
+            db, actor, running[0], "late_quote", str(small["rule"]), str(payload["rfq"]),
+            amount=Decimal(str(small["amount"])) if small.get("amount") else None, entity="rfq",
+            decision="late_quote", words=small.get("words"), fallback_reason=payload.get("reason"),
+        )  # fmt: skip
     result = award(
         db, str(payload["rfq"]), {int(k): str(v) for k, v in dict(payload["choices"]).items()}, buyer,
         reason=payload.get("reason"), reason_code=payload.get("reason_code"), as_of=business_today(),

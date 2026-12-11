@@ -250,6 +250,11 @@ ROLE_ORDER = (
 )
 
 
+# A job that only adds a role next to the person's own (it never becomes their login role): the top approver, who alone
+# reviews the monthly list in a company with no Manager (owner, 12 Dec).
+ADD_ON_ROLES = {"top_approver": "Top approver"}
+
+
 def login_role(held: set[str]) -> str:
     return next((login for org, login in ROLE_ORDER if org in held), "Requester")
 
@@ -626,7 +631,7 @@ def reset_company(
         extras = extra_roles(jobs, combined=bool(demo.data.get("combined_jobs")))
         if role in ("Planner", users.PAYMENT_PREPARER) and "requester" in jobs and not extras:
             users.grant_role(slug, user_id, "Requester")
-        for extra in extras:
+        for extra in extras + [ADD_ON_ROLES[job] for job in sorted(jobs) if job in ADD_ON_ROLES]:
             users.grant_role(slug, user_id, extra)
         written.append((email, password, role, designation))
         result.logins.append((email, role, designation))

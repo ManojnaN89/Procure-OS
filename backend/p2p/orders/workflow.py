@@ -243,12 +243,13 @@ def submit(
     # an order to a supplier that is not active may wait for a person (never touchless: its test needs an active
     # supplier), but it is never issued: approving and sending it are refused (D-03 R5)
     own = approval_value(po)
-    judged, earlier = small_decisions.split_judged(db, po, own, today)  # earlier orders for the same item and supplier
+    judged, earlier, split_rule = small_decisions.split_judged(db, po, own, today)  # same item and supplier, 7 days
     first = rules.find_rule(db, "po", judged, today)
     if judged != own:
         audit.record(
             db, actor, "po.split_check", "po", po_no, after={"own": str(own), "judged": str(judged), "orders": earlier},
             reason="the order is added up with earlier orders to the same supplier for the same items",
+            rule_version=split_rule,
         )  # fmt: skip
     # the budget again, on the order's final prices (the request was checked on estimates)
     checks = budget.check_order(db, po_no, today)

@@ -79,14 +79,14 @@ people:
   - {code: U06, name: Naveen Kumar, designation: System Administrator, department: ITO, manager: U08, limit: "0.00", login: admin, roles: [requester, admin]}
   - {code: U07, name: Kavya Rao, designation: Head of Engineering, department: ENG, manager: U09, limit: "100000.00", login: depthead, roles: [requester, approver]}
   - {code: U08, name: Vivek Menon, designation: IT Head, department: ITO, manager: U09, limit: "100000.00", login: ithead, roles: [requester, approver]}
-  - {code: U09, name: Farah Khan, designation: Chief Financial Officer, department: MGT, manager: "", limit: "99999999.00", login: cfo, roles: [requester, approver]}
+  - {code: U09, name: Farah Khan, designation: Chief Financial Officer, department: MGT, manager: "", limit: "99999999.00", login: cfo, roles: [requester, approver, top_approver]}
   - {code: U10, name: Sneha Pillai, designation: IT Systems Administrator, department: ITO, manager: U08, limit: "0.00", login: admin2, roles: [requester, admin]}  # the second administrator who approves control changes (D-22)
   - {code: U11, name: Ravi Shetty, designation: IT Support Engineer, department: ITO, manager: U08, limit: "0.00", login: itsupport, roles: [requester, quality]}
 
 # how a role named in an approval chain becomes a person (the approver_role table)
-# No Manager here: the monthly review of exceptions goes to the approver role (the Chief Financial Officer hold it at the top; owner, 12 Dec)
+# No Manager here: the monthly review goes to the top approver alone, the Chief Financial Officer (owner, 12 Dec)
 role_permissions:
-  Approver: [sod.review]
+  Top approver: [sod.review]
 
 approver_roles:
   - [dept_head, department_head, null]

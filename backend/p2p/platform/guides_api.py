@@ -34,6 +34,7 @@ ROLE_GUIDE = {
     "Payment Preparer": "finance",
     "Manager": "approver",
     "Operations": "store",
+    "Top approver": "approver",
 }
 FIRST = ("overview", "roles")  # shown to everyone, before the role guides
 

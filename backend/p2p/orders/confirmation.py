@@ -1224,7 +1224,7 @@ def decide(
             db.rollback()
             raise ConfirmationError("a reason is needed to reject a change")
         return _reject(db, tenant, ch, user_id, why)
-    small = small_decisions.judge_price(db, ch, business_today()) if ch["kind"] == "price" else None
+    small = small_decisions.judge_price(db, ch, business_today(), user_id) if ch["kind"] == "price" else None
     if small is not None and not small.verdict.within:
         # above the buyer's limit, or a contract item: the Manager decides (owner, 12 Dec)
         return _ask_for_price_approval(db, tenant, ch, user_id, note, require_person=True)
@@ -1589,11 +1589,14 @@ def _price_accepted(db: Session, payload: dict[str, Any], actor: Actor) -> dict[
     if ch["status"] != "waiting_approval":
         raise ConfirmationError(f"this change is already {ch['status']}")
     running = proposals.RUNNING.get()
-    small = small_decisions.judge_price(db, ch, business_today())
-    if small is not None and small.contract and running:  # a contract item is the Manager's whatever the size
+    asker = running[1] if running else None
+    asked_by = int(asker.id) if asker is not None and asker.kind == "user" and str(asker.id).isdigit() else None
+    small = small_decisions.judge_price(db, ch, business_today(), asked_by)
+    why = [] if small is None else (["a contract item"] if small.contract else []) + small.always
+    if small is not None and why and running:  # the Manager's whatever the size: on the Admin's list
         small_rules.record_manager_use(
-            db, actor, running[0], ch["po_no"], f"price rise accepted, contract item: line {ch['po_line_no']}",
-            "contract item: Manager",
+            db, actor, running[0], ch["po_no"], f"Price rise on line {ch['po_line_no']}: {'; '.join(why)}",
+            small.rule.label,
         )  # fmt: skip
     return _apply(
         db, str(payload["tenant"]), ch, user_id, "Accepted by the approver.",
@@ -1675,7 +1678,7 @@ def list_changes(db: Session, po_no: str, user_id: int) -> list[dict[str, Any]]:
                 "source": r["source"],
                 "status": r["status"],
                 "within_tolerance": r["within_tolerance"],
-                "assessment": _assessment(db, dict(r)) if r["status"] == "proposed" else None,
+                "assessment": _assessment(db, dict(r), user_id) if r["status"] == "proposed" else None,
                 "base_value": r["base_value"],
                 "rise_pct": _rise(r["base_value"], r["new_value"]) if r["kind"] == "price" else None,
                 "waiting_for": name_of(db, named[0]) if r["status"] == "waiting_approval" else None,
@@ -1689,9 +1692,9 @@ def list_changes(db: Session, po_no: str, user_id: int) -> list[dict[str, Any]]:
     return out
 
 
-def _assessment(db: Session, change: dict[str, Any]) -> dict[str, Any] | None:
+def _assessment(db: Session, change: dict[str, Any], user_id: int) -> dict[str, Any] | None:
     """A price rise against the company's small-decision limit, for the panel that accepts it."""
-    call = small_decisions.judge_price(db, change, business_today())
+    call = small_decisions.judge_price(db, change, business_today(), user_id)
     return small_decisions.price_preview(call) if call is not None else None
 
 

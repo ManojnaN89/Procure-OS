@@ -11,7 +11,10 @@ Revises: 0302
 * `sod.review_manager`: the permission to review the Manager's own exceptions, given to the Admin.
 * `sod_review.scope`: the Admin reviews the Manager's own exceptions as a list of its own, marked reviewed apart from
   the Manager's (`reviewers`: the main list, `manager`: the Manager's own exceptions).
-* `budget.approve_large`: the permission to decide a budget top-up above the automatic limit, given to the Manager.
+* `budget.approve_large`: the permission to decide a budget top-up above Finance's limit, given to the Manager.
+* `budget.approve_small`: the permission to decide a top-up above the automatic limit up to Finance's, given to Finance.
+* `award.decide_late` (no default holder; a company gives it to its Operations role): deciding a late quote with stock
+  cover beyond the buyer's days or value.
 """
 
 from alembic import op
@@ -66,7 +69,7 @@ def upgrade() -> None:
     op.execute("alter table sod_review add primary key (month, scope)")
     op.execute(
         "insert into role_permission (role, action) values ('Admin', 'sod.review_manager'), "
-        "('Manager', 'budget.approve_large') on conflict do nothing"
+        "('Manager', 'budget.approve_large'), ('Finance', 'budget.approve_small') on conflict do nothing"
     )
 
 
@@ -75,6 +78,9 @@ def downgrade() -> None:
     op.execute("alter table sod_review drop constraint sod_review_pkey")
     op.execute("alter table sod_review drop column scope")
     op.execute("alter table sod_review add primary key (month)")
-    op.execute("delete from role_permission where action in ('sod.review_manager', 'budget.approve_large')")
+    op.execute(
+        "delete from role_permission where action in ('sod.review_manager', 'budget.approve_large', "
+        "'budget.approve_small', 'award.decide_late')"
+    )
     op.execute("drop table small_decision_rule")
     op.execute("drop function small_decision_rule_no_overlap()")
