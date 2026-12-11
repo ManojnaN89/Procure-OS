@@ -24,4 +24,6 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.execute("delete from org_setting where key in ('negotiation_tolerance_pct', 'negotiation_rfq_value', 'negotiation_line_value')")
+    op.execute(
+        "delete from org_setting where key in ('negotiation_tolerance_pct', 'negotiation_rfq_value', 'negotiation_line_value')"
+    )

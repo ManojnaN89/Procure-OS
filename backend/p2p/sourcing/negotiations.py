@@ -36,6 +36,8 @@ class CounterOffer(BaseModel):
     note: str = Field(default="", max_length=2000)
     final_round: bool = False
     expected_round: int | None = Field(default=None, ge=1)
+    join_open_round: bool = False  # the Negotiation tab: a supplier not yet asked this round joins it
+    message: str | None = Field(default=None, max_length=2000)  # the buyer's own words, in place of the standard lines
 
 
 class Answer(BaseModel):
@@ -98,6 +100,23 @@ def pending(db: Session, no: str, today: date) -> bool:
                 "select exists(select 1 from rfq_counter_offer where rfq_no = :n and response is null and reply_by >= :d)"
             ),
             {"n": no, "d": today},
+        ).scalar_one()
+        is True
+    )
+
+
+def open_round(db: Session, no: str, latest: int, final: bool, suppliers: list[str]) -> bool:
+    """The latest round still takes another supplier: no one has answered it, it is not the final round and none of
+    these suppliers has been asked in it (one counter-offer a supplier a round)."""
+    if latest < 1 or final:
+        return False
+    return (
+        db.execute(
+            text(
+                "select not exists(select 1 from rfq_counter_offer where rfq_no = :n and round = :r "
+                "and (response is not null or supplier_code = any(:s)))"
+            ),
+            {"n": no, "r": latest, "s": list(suppliers)},
         ).scalar_one()
         is True
     )
@@ -198,11 +217,14 @@ def send(db: Session, tenant: str, no: str, draft: CounterOffer, actor: Actor, n
         {"n": no},
     ).one()
     number = int(previous[0]) + 1
+    joining = draft.join_open_round and open_round(db, no, int(previous[0]), bool(previous[1]), draft.suppliers)
+    if joining:
+        number = int(previous[0])
     if draft.expected_round is not None and draft.expected_round != number:
         raise NegotiationError("This round was already sent. Reload the RFQ to see its replies.")
-    if previous[0] >= round_limit(db) or previous[1]:
+    if not joining and (previous[0] >= round_limit(db) or previous[1]):
         raise NegotiationError("The RFQ has reached its final negotiation round.")
-    if pending(db, no, today):
+    if not joining and pending(db, no, today):
         raise NegotiationError("Wait for this round's replies or for its deadline before starting another round.")
     if draft.reply_by < today:
         raise NegotiationError("Choose today or a later reply-by date.", 422)
@@ -252,7 +274,7 @@ def send(db: Session, tenant: str, no: str, draft: CounterOffer, actor: Actor, n
             "at": now,
             "due": draft.reply_by,
             "final": draft.final_round,
-            "note": draft.note.strip(),
+            "note": (draft.message or draft.note).strip(),
         }
         offer_id = db.execute(
             text(
@@ -292,9 +314,13 @@ def _mail(
     )
     heading = "Best and final offer requested" if draft.final_round else "Counter-offer"
     example = ", ".join(f"{line}={price}" for line, price in targets.items())
+    opening = (
+        f"{draft.message.strip()}\n\n"
+        if draft.message and draft.message.strip()
+        else f"{heading} for {no}. Please respond by {draft.reply_by:%d %b %Y}.\n\n{prices}\n\n{draft.note.strip()}\n\n"
+    )
     body = (
-        f"{heading} for {no}. Please respond by {draft.reply_by:%d %b %Y}.\n\n{prices}\n\n"
-        f"{draft.note.strip()}\n\nOpen your counter-offer or reply from your registered email address. Keep the subject "
+        f"{opening}Open your counter-offer or reply from your registered email address. Keep the subject "
         f"line and start your reply with Accept, Decline or Revise followed by your prices, for example: Revise {example}.\n\n"
         f"{url}"
     )
