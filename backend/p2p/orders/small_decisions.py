@@ -9,7 +9,7 @@ must-have goes to the Manager; a not recommended award is the buyer's with a rea
 """
 
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
@@ -325,3 +325,28 @@ def price_preview(call: PriceCall) -> dict[str, Any]:
         "order_limit_pct": str(lim["max_order_pct"]),
         "share": str(min(share, Decimal(100)).quantize(Decimal("1"))),
     }
+
+
+# ---- the split check ---------------------------------------------------------------------------------------------
+
+
+def split_judged(db: Session, po: dict[str, Any], value: Decimal, on: date) -> tuple[Decimal, list[str]]:
+    """The value an order's approval tier is judged on: its own, plus what earlier orders to the same supplier in the
+    window took of the same items (a purchase split into small orders must not slip under the tier). The second part
+    names the orders added up. With no rule in force the order's own value stands."""
+    rule = small_rules.in_force(db, "po_split", on)
+    if rule is None:
+        return value, []
+    days = int(rule.limits["window_days"])
+    rows = db.execute(
+        text(
+            "select p.no, sum(l.taxable) as taxable from po p join po_line l on l.po_no = p.no "
+            "where p.supplier_code = :s and p.no <> :n and p.status not in ('cancelled', 'rejected') "
+            "and l.status <> 'cancelled' and p.created_at::date between :a and :b "
+            "and l.item_code in (select item_code from po_line where po_no = :n and item_code is not null) "
+            "group by p.no order by p.no"
+        ),
+        {"s": po["supplier_code"], "n": po["no"], "a": on - timedelta(days=days), "b": on},
+    ).all()
+    judged = sd.split_value(value, [Decimal(r[1]) for r in rows])
+    return judged, [str(r[0]) for r in rows]
