@@ -147,7 +147,8 @@ def test_given_an_accepted_contract_order_when_delivery_is_late_then_the_po_deta
     assert po["record"]["approved"]["at"]
     assert po["record"]["request"]["name"]
     assert po["record"]["rfq"] is None and po["record"]["award"] is None
-    assert (po["delivery_due"], po["delivery_days_late"]) == ("2026-11-19", 3)
+    # late in working days of the delivery place (w4): Thursday 19 Nov read on Sunday 22 Nov is Friday 20 only
+    assert (po["delivery_due"], po["delivery_days_late"]) == ("2026-11-19", 1)
     assert po["delivery_progress"]["covered"] == 0
     assert po["can_remind_delivery"] is True
     # the store reads the delivery view (no prices, no reminder): it never offers the reminder
