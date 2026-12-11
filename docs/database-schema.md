@@ -37,7 +37,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 ## Tenant database (one per company)
 
-258 tables.
+259 tables.
 
 **accounting_export** · id* bigint, period text, format text, vouchers int, debit num, credit num, content text, file_hash text, made_by text, made_at timestamptz
 
@@ -457,7 +457,9 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **setup_change_notice** · change_id* bigint, status text, message_id? text, director? text, problem? text, created_at timestamptz, updated_at timestamptz
 
-**sod_review** · month* text, reviewed_by text, reviewed_at timestamptz, note? text, counts jsonb
+**small_decision_rule** · id* bigint, kind text, code text, version int, limits jsonb, note? text, effective_from date, effective_to? date, created_by text, created_at timestamptz
+
+**sod_review** · month* text, reviewed_by text, reviewed_at timestamptz, note? text, counts jsonb, scope* text
 
 **sod_rule** · id* bigint, code text, version int, duty_a text, duty_b text, mode text, note? text, effective_from date, effective_to? date, created_by text, created_at timestamptz
 
