@@ -3,8 +3,11 @@ end of the current quarter; the Budgets page, the Manager card and the alerts co
 add up (Waiting approval + On order + Spent + Left = Budget, in paise) and each row opens on its months and the documents
 that used it."""
 
+import csv
+import dataclasses
 from datetime import date
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -20,7 +23,7 @@ from p2p.approvals import budget, budget_overview
 from p2p.formulas.calendar import pin_today
 from p2p.formulas.fy import budget_period_label, budget_window
 from p2p.main import app
-from p2p.platform import alerts, reference, routing, users
+from p2p.platform import alerts, demo, reference, routing, users
 from p2p.platform.boards import manager
 from p2p.platform.boards.common import Env
 
@@ -439,3 +442,33 @@ def test_the_budgets_api_takes_a_period_and_refuses_one_it_does_not_know(
     assert client.get("/api/manager/budgets?period=week", headers=headers).status_code == 422
     one = client.get("/api/manager/budgets/CC-1?centre=true&period=year", headers=headers)
     assert one.status_code == 200 and len(one.json()["months"]) == 12
+
+
+# ---- the demo dataset ---------------------------------------------------------------------------------------------------
+
+
+def test_a_setting_the_profile_adds_rebuilds_a_demo_dataset_built_before_it(tmp_path: Path) -> None:
+    # given Apex's dataset as the generator writes it (its profile says budget_period quarter)
+    company = demo.company("apex")
+    folder = tmp_path / "apex-v1"
+    assert company.build(folder) == []
+    built: list[Path] = []
+
+    def record(f: Path) -> list[str]:
+        built.append(f)
+        return []
+
+    mine = dataclasses.replace(company, dataset=folder, build=record)
+    # then a dataset with every setting of the profile is kept
+    demo.ensure_dataset(folder, mine)
+    assert built == []
+    # and one built before the setting existed is made again, so `demo reset` loads the quarterly budget period
+    setting = folder / "master" / "setting.csv"
+    with setting.open(encoding="utf-8-sig", newline="") as fh:
+        rows = [r for r in csv.DictReader(fh) if r["key"] != "budget_period"]
+    with setting.open("w", encoding="utf-8", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+    demo.ensure_dataset(folder, mine)
+    assert built == [folder]
