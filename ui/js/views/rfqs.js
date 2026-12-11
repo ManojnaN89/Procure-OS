@@ -557,6 +557,7 @@ const RfqsView = {
       { key: "quotes", label: "Quotes", count: drafts || c.quotes_received || "", hot: !!drafts,
         html: `<div class="rfq-tab">${this.noResponseCard(r)}${this.draftsPanel(r)}${this.quoteForm(r)}${this.comparisonLines(r)}${this.awardBar(r)}
           <section id="rfqQuoteSource" class="card quote-source-panel" hidden></section></div>` },
+      { key: "negotiation", label: "Negotiation", html: this.negotiationHost?.(r) || "" },
       { key: "documents", label: "Documents", html: `<div class="rfq-tab">${this.documentsTab(r)}</div>` },
       history,
     ];
@@ -1934,4 +1935,5 @@ const rfqComparisonReady = import("./rfq-compare.js").then(({ install }) => inst
   .then(() => import("./rfq-matrix.js")).then(({ install }) => install(RfqsView))
   .then(() => import("./rfq-record.js")).then(({ install }) => install(RfqsView))
   .then(() => import("./rfq-quotes.js")).then(({ install }) => install(RfqsView))
-  .then(() => import("./rfq-suppliers.js")).then(({ install }) => install(RfqsView));
+  .then(() => import("./rfq-suppliers.js")).then(({ install }) => install(RfqsView))
+  .then(() => import("./rfq-negotiation.js")).then(({ install }) => install(RfqsView));

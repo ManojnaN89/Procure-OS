@@ -42,6 +42,7 @@ class AskRequest(BaseModel):
     freight: Literal["included", "extra"] = "included"
     reply_by: date | None = None
     final: bool = False
+    price: Decimal | None = None
 
 
 class AskSend(AskRequest):
@@ -161,6 +162,10 @@ def panel(
     item, lane = _find(db, no, req.line, req.supplier, today)
     plan = item["plan"]
     price = Decimal(plan["ask"])
+    if req.price is not None:
+        if req.price <= 0 or req.price > price:
+            raise AskError(f"Ask for {format_inr(price)} or less: the last price paid is the most to ask.", 422)
+        price = round_money(req.price)
     reply_by = req.reply_by or _default_reply_by(db, today, _location(db, no))
     facts = _facts(db, no, item, lane, req, price, reply_by, _buyer_name(db, user_id))
     message, source = words.draft(db, no, facts, gateway)
