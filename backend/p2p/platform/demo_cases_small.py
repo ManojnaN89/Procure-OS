@@ -104,6 +104,34 @@ def _price_rises(run: _Run) -> None:
         run.out.cases[story] = str(po)
 
 
+def _contract_rise(run: _Run) -> None:
+    """A rise on a rate-contract order is the Manager's whatever its size: the Buyer accepts it, the Manager decides and
+    signs off with a note (it goes on the Admin's list of the Manager's own exceptions)."""
+    found = run.q(
+        "select p.no, min(l.line_no), p.supplier_code from po p join po_line l on l.po_no = p.no "
+        "where p.status = any(:s) and l.source = 'contract' and l.status in ('open', 'part_received') "
+        "and not exists (select 1 from po_change c where c.po_no = p.no) "
+        "group by p.no, p.supplier_code order by p.no desc limit 1",
+        s=list(confirmation.ANSWERABLE),
+    )
+    if not found:
+        return
+    po, line, supplier = found[0]
+    price = Decimal(run.q("select unit_price from po_line where po_no = :n and line_no = :l", n=po, l=line)[0][0])
+    asked = (price * Decimal("1.006")).quantize(Decimal("0.01"))
+    confirmation.propose(
+        run.db, run.slug, str(po), [confirmation.Proposed("price", int(line), str(asked))], source="email",
+        reason="Metal price index rose", actor=confirmation.supplier_actor(str(supplier)),
+    )  # fmt: skip
+    change = int(run.q("select max(id) from po_change where po_no = :n", n=po)[0][0])
+    run.call(BUYER, "POST", f"/api/supplier-changes/{change}/decide", {"accept": True, "note": "Metal index clause"})
+    proposal = run.q("select proposal_id from po_change where id = :i", i=change)[0][0]
+    if proposal:
+        run.call(MANAGER, "POST", f"/api/admin/proposals/{proposal}/approve",
+                 {"note": "The contract's index clause allows it; reviewed at renewal."})  # fmt: skip
+    run.out.cases["Price rise on a contract order, decided by the Manager"] = str(po)
+
+
 def _top_up(run: _Run) -> None:
     """A top-up above the automatic limit: Finance asks, the Manager decides."""
     body = {"cost_centre_code": "CC-PRD", "gl_code": "1410", "period": run.today.strftime("%Y-%m"), "amount": "40000.00",
@@ -116,4 +144,5 @@ def populate(run: _Run) -> None:
     _award_over_the_limit(run)
     _late_quote(run)
     _price_rises(run)
+    _contract_rise(run)
     _top_up(run)
