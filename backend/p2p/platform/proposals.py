@@ -236,6 +236,25 @@ def approve(
     return _run(db, p, run, approver, proposer, note)
 
 
+def approve_by_rule(db: Session, proposal_id: int, rule_label: str, *, now: datetime | None = None) -> ProposalRef:
+    """A proposal a company's own rule lets through without a person (a budget top-up inside the automatic limit): it is
+    approved by the system under that rule, and the action runs exactly as proposed. The rule, not a person, is named in
+    the decision."""
+    now = now or datetime.now(UTC)
+    p = _load(db, proposal_id)
+    if p.status != "pending":
+        db.rollback()
+        raise ProposalError(f"proposal {proposal_id} is already {p.status}")
+    run = EXECUTORS.get(p.action)
+    if run is None:
+        db.rollback()
+        raise ProposalError(f"no executor registered for '{p.action}'")
+    _set(db, proposal_id, "approved", None, now, f"Approved automatically under {rule_label}", commit=False)
+    db.commit()
+    proposer = Actor(p.proposed_by_type, p.proposed_by_id, p.proposed_for)
+    return _run(db, p, run, audit.SYSTEM, proposer, f"Approved automatically under {rule_label}")
+
+
 def retry(db: Session, proposal_id: int, user_id: int, *, note: str | None = None) -> ProposalRef:
     """An approved proposal whose action failed is run again, on purpose, by a person allowed to approve it: the same
     permission, limit, segregation-of-duties and action checks as approving. The retry is claimed and committed first,

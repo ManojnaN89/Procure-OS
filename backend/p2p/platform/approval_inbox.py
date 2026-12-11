@@ -158,6 +158,19 @@ def _budget_changes(db: Session, ids: list[str]) -> dict[str, str]:
     }
 
 
+def _budget_numbers(db: Session, ids: list[str]) -> dict[str, str]:
+    """A budget change's BC number (one made before the series existed has none)."""
+    if not ids:
+        return {}
+    return {
+        str(r["id"]): str(r["n"])
+        for r in _rows(
+            db, "select id, payload->>'number' as n from proposal where id = any(:i)", i=[int(i) for i in ids]
+        )
+        if r["n"]
+    }
+
+
 def _first(names: list[str], limit: int = 1) -> str:
     shown = [n for n in names if n][:limit]
     rest = len([n for n in names if n]) - len(shown)
@@ -179,8 +192,11 @@ def entries(db: Session, ctx: routing.TenantContext) -> list[dict[str, Any]]:
     rfqs = _rfqs(db, [r for i, t, _, r in typed if t == AWARD])
     checks = _checks(db, [r for i, t, _, r in typed if t == STOCK_CHECK])
     budgets = _budget_changes(db, [r for i, t, _, r in typed if t == BUDGET_CHANGE])
+    numbers = _budget_numbers(db, [r for i, t, _, r in typed if t == BUDGET_CHANGE])
     out = []
     for item, type_key, type_label, ref in typed:
+        if type_key == BUDGET_CHANGE:
+            item = {**item, "budget_no": numbers.get(ref)}
         row = _row(item, type_key, type_label, ref, requests, orders, rfqs, checks, budgets)
         found = {REQUISITION: ("request", requests), PURCHASE_ORDER: ("po", orders), AWARD: ("po", rfqs)}.get(type_key)
         doc = (found[1].get(ref) or {}) if found else {}
@@ -269,6 +285,8 @@ def _row(
 
 def _doc_no(item: dict[str, Any], type_key: str, ref: str) -> str:
     if type_key in {BUDGET_CHANGE, PRICE_CHANGE} or (not ref or ref.isdigit()):
+        if type_key == BUDGET_CHANGE and item.get("budget_no"):
+            return str(item["budget_no"])
         return (
             f"Proposal {item['proposal_id']}" if item.get("proposal_id") is not None else str(item.get("record") or "")
         )

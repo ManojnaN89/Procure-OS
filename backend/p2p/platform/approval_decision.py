@@ -370,7 +370,8 @@ def budget_change(db: Session, ctx: routing.TenantContext, ref: str) -> dict[str
         for label, budget in (("Now", current), ("After the change", current + signed))
     ]
     can = {"approve": True, "return": False, "reject": True}
-    return header("budget_change", ref, f"Proposal {ref}", f"Proposal {ref} · {name} · {format_inr(signed)}",  # no "+" (owner, 11 Dec)
+    doc = payload.get("number") or f"Proposal {ref}"
+    return header("budget_change", ref, doc, f"{doc} · {name} · {format_inr(signed)}",  # no "+" (owner, 11 Dec)
                   f"Raised by {p['asked_by']} · {day(p['created_at'])}", "Raising a budget needs your approval" if signed > 0 else "Changing a budget needs your approval",
                   facts, flags, can, proposal_id=int(ref), reason=payload.get("reason"), holder=frm, usage=usage,
                   held_orders=[{"no": h["no"], "amount": str(h["total"]), "since": str(h["created_at"])[:10]} for h in held],

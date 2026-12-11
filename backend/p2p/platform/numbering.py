@@ -45,6 +45,7 @@ DEFAULT_SERIES: dict[str, dict[str, str]] = {
         "format": "{prefix}-{loc}-{fy4}-{seq:05d}",
         "reset": "fy",
     },
+    "budget_change": {"prefix": "BC", "scope": "company", "format": "{prefix}-{fy4}-{seq:04d}", "reset": "fy"},
     "material_request": {
         "prefix": "MR",
         "scope": "location",

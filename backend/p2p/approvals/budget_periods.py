@@ -24,9 +24,11 @@ from sqlalchemy.orm import Session
 
 from p2p.approvals.workflow import org_code_of
 from p2p.formulas import budget as rules
+from p2p.formulas import small_decisions as small_formulas
+from p2p.formulas.calendar import business_today
 from p2p.formulas.fy import financial_year
 from p2p.formulas.money import format_inr, round_money
-from p2p.platform import audit, permissions, proposals, settings
+from p2p.platform import audit, numbering, permissions, proposals, settings, small_rules
 from p2p.platform.sod import Actor, user
 
 ADJUST = "budget.adjust"
@@ -292,15 +294,45 @@ def propose_adjustment(db: Session, user_id: int, body: dict[str, Any]) -> int:
         "reason": why,
         "from": frm.__dict__,
         "to": to.__dict__ if to else None,
+        "number": numbering.next_number(db, "budget_change", business_today()),
     }
+    call = _topup_call(db, kind, amount, frm)
+    if call is not None:
+        payload["small"] = {"decider": call[1].decider, "why": call[1].why}
+    permission = "budget.approve_large" if call and call[1].decider == small_formulas.MANAGER else "budget.manage"
     pid = proposals.propose(
         db, user(user_id), action=ADJUST, summary=adjustment_words(db, words, payload), payload=payload,
-        required_permission="budget.manage",
-        risk="medium",
+        required_permission=permission, risk="medium", commit=False,
     )  # fmt: skip
     audit.record(db, user(user_id), "budget.adjust_proposed", "proposal", pid, after=payload, reason=why)
+    if call is not None and call[1].decider == small_formulas.AUTO:  # inside the limit: the rule approves it
+        proposals.approve_by_rule(db, pid, call[0].label)
+        small_rules.record_use(
+            db, user(user_id), call[0], str(payload["number"]), why, amount=amount, entity="budget_change",
+            decision="budget_topup", words=f"{words}; {call[1].why}", automatic=True,
+        )  # fmt: skip
     db.commit()
     return pid
+
+
+def _topup_call(
+    db: Session, kind: str, amount: Decimal, frm: "Holder"
+) -> tuple[small_rules.Rule, small_formulas.Verdict] | None:
+    """Who decides a top-up of a budget: the company's limits (none: the old way, a holder of budget.manage)."""
+    from p2p.approvals import budget_overview  # noqa: PLC0415 - the overview builds on this module
+
+    today = business_today()
+    rule = small_rules.in_force(db, "budget_topup", today)
+    if rule is None or kind != "supplement":
+        return None
+    place = (
+        frm.location_code
+        or db.execute(
+            text("select location_code from cost_centre where code = :c"), {"c": frm.cost_centre_code}
+        ).scalar()
+    )
+    used = budget_overview.plant_used_pct(db, str(place) if place else None, today)
+    return rule, small_formulas.budget_topup(amount, used, rule.limits)
 
 
 @proposals.executor(ADJUST)
