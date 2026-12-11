@@ -1932,7 +1932,7 @@ def test_the_mrp_screen_shows_the_netting_with_the_rule_behind_it_and_the_plan_l
     # the order opens its own page (no side panel): its trail, from the ERP components to the quality check, names the MRP run
     order.get_by_role("link", name="MO-UI-1").click()
     expect(page).to_have_url(re.compile(r"#/plan-tracker\?plan=MO-UI-1$"))
-    trail = page.locator(".pt-order .rec-std-trail ol")
+    trail = page.locator(".pt-order").get_by_role("list", name="Production order progress")  # the trail card
     expect(trail.locator("li").get_by_text("MRP run", exact=True)).to_be_visible()
     expect(page.locator(".suite-side-modal")).to_have_count(0)
     assert page.problems == []  # type: ignore[attr-defined]
