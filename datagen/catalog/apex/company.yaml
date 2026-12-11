@@ -109,8 +109,9 @@ cost_centres:
 # the Manager approves after Finance (PAY-02, owner 11 Dec). It starts after the history's November runs: the Manager
 # approved every request of that history, so segregation of duties would leave every item out of a run the Manager
 # signs. The history generator takes the first row that fits a value, not the date, so the old versions stay above the
-# new ones. A price above the order is the buyer's to accept or
-# reject, any size, from 9 Dec 2026 (VAR-01 v2, owner decision 9 Dec, re-confirmed 11 Dec).
+# new ones. A price above the order is the buyer's to accept or reject, any size, from 1 Dec 2026 (VAR-01 v2, owner
+# decision 9 Dec, re-confirmed 11 Dec; it starts with the run limit, so the demo day 4 Dec shows the buyer and the eval
+# date 6 Nov stays on the Manager's v1).
 approval_rules: |
   rule_code,document,min_value,max_value,category_code,department_code,location_code,spend_type,approver_chain,version,effective_from,effective_to
   REQ-01,request,0.00,10000.00,ANY,ANY,ANY,ANY,auto,1,2025-04-01,2026-10-31
@@ -126,8 +127,8 @@ approval_rules: |
   PO-01,po,0.00,100000.00,ANY,ANY,ANY,ANY,buyer,2,2026-11-01,
   PO-02,po,100000.01,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-04-01,
   POA-01,po_amendment,0.00,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-04-01,
-  VAR-01,price_variance,0.00,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-04-01,2026-12-08
-  VAR-01,price_variance,0.00,999999999.00,ANY,ANY,ANY,ANY,buyer,2,2026-12-09,
+  VAR-01,price_variance,0.00,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-04-01,2026-11-30
+  VAR-01,price_variance,0.00,999999999.00,ANY,ANY,ANY,ANY,buyer,2,2026-12-01,
   SC-01,short_close,0.00,25000.00,ANY,ANY,ANY,ANY,auto,1,2025-04-01,
   SC-02,short_close,25000.01,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-04-01,
   PAY-01,payment_run,0.00,999999999.00,ANY,ANY,ANY,ANY,finance,1,2025-04-01,2026-11-30
