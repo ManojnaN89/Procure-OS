@@ -60,7 +60,11 @@ def _late_case(run: _Run, items: list[str], story: str, *, manager_signs: bool) 
         late, other = invited[:2]
         run.quote(rfq, late, {1: "50.00"}, gst, delivery_days=8)  # six working days to the need-by: two or so late
         run.quote(rfq, other, {1: "56.00"}, gst, delivery_days=40)
-        pick = {"choices": {"1": late}, "reason_code": "commercial_terms", "reason": "The saving pays for the delay."}
+        pick: dict[str, object] = {
+            "choices": {"1": late},
+            "reason_code": "commercial_terms",
+            "reason": "The saving pays for the delay.",
+        }
         done = _award(run, rfq, pick)
         if manager_signs and done.get("proposal_id"):
             run.call(MANAGER, "POST", f"/api/admin/proposals/{done['proposal_id']}/approve",
