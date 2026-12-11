@@ -163,18 +163,19 @@ def ways_to_clear(
 ) -> list[dict[str, str]]:
     """The three ways a price hold is cleared, one is enough, each with who decides (owner 11 Dec). The buyer has the
     hold: the buyer asks the supplier, accepts the price (or, when the rule says the price cannot be accepted on the
-    invoice, amends the order) or decides to recover the difference. Finance only enters or raises the note."""
+    invoice, amends the order) or decides to recover the difference. Finance only enters or raises the note. The rule
+    that names who accepts is apart (`rule`), for the hover: the words never carry a rule code."""
     who = buyer or "The buyer"
     over = f" {format_inr(variance)} plus GST" if variance is not None else " the difference plus GST"
     if accept_on_invoice:
         named = accept_by or "the person the price rule names"
-        rule = f" (rule {accept_rule})" if accept_rule else ""
         accept = {"way": "accept_price", "words": "Accept the invoiced price and pay as invoiced",
-                  "decides": f"{named} ({accept_role or 'approver'}) approves{rule}", "action": "accept_price"}  # fmt: skip
+                  "decides": f"{named} ({accept_role or 'approver'}) approves", "action": "accept_price"}  # fmt: skip
     else:
         accept = {"way": "accept_price", "words": "Accept the invoiced price by amending the order",
-                  "decides": f"{who} amends the order; the amendment rule decides{f' ({accept_rule})' if accept_rule else ''}",
-                  "action": "amend_po"}  # fmt: skip
+                  "decides": f"{who} amends the order; the amendment rule decides", "action": "amend_po"}  # fmt: skip
+    if accept_rule:
+        accept["rule"] = accept_rule
     return [
         {"way": "credit_note", "words": f"{supplier} sends a credit note or a corrected invoice; paid at the order price",
          "decides": f"{who} asks {supplier}; Finance enters the note", "action": "ask_supplier"},

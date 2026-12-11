@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session
 
 from p2p.approvals import system_requests
 from p2p.formulas.budget import BLOCK_PCT, WARN_PCT, BudgetCheck, budget_applies, check_budget, recheck_needed
-from p2p.formulas.fy import financial_year, fy_bounds
+from p2p.formulas.fy import budget_period_label, fy_bounds
 from p2p.formulas.money import format_inr, round_money
 from p2p.platform import settings
 
@@ -144,9 +144,8 @@ def _policy_setting(db: Session) -> str:
 
 
 def period_words(today: date) -> str:
-    """'Apr 2026 to Nov 2026 (FY 2026-27)': the months a check made today counts."""
-    start, _ = fy_bounds(today)
-    return f"{start:%b %Y} to {today:%b %Y} (FY {financial_year(today)})"
+    """'FY 2026-27 Q3' (or 'FY 2026-27 to Nov 2026'): the months a check made today counts, 1 April to this month."""
+    return budget_period_label(today)
 
 
 def _lines(db: Session, requests: Sequence[str], final_prices: bool) -> list[dict[str, Any]]:

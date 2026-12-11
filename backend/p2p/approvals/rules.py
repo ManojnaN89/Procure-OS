@@ -24,7 +24,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.formulas.money import PAISE, format_inr
+from p2p.formulas.money import PAISE, format_inr, format_short_inr
 from p2p.platform import settings
 
 # dimension -> column of approval_rule
@@ -120,6 +120,76 @@ def band_words(minimum: Decimal, maximum: Decimal) -> str:
         return upper.capitalize() if upper else "Any amount"
     lower = format_inr(minimum - PAISE, symbol=False).removesuffix(".00")
     return f"Above ₹{lower}" + (f" {upper}" if upper else "")
+
+
+# ---- the rule in plain words (owner, 11 Dec): "Above ₹1 L needs the Manager", the code shown apart, on hover -------
+
+TOP = Decimal("999999999.00")
+# a designation that names a team reads without "the": "Finance, then the Manager"
+TEAMS = frozenset(
+    {"finance", "operations", "admin", "administration", "procurement", "purchasing", "accounts", "store"}
+)
+
+
+def short_band(minimum: Decimal, maximum: Decimal) -> str:
+    """'Above ₹1 L', 'Up to ₹50,000', 'Above ₹50,000 up to ₹1 L' or 'Any amount', in the short amounts."""
+    upper = "" if maximum >= TOP else f"up to {format_short_inr(maximum)}"
+    if not minimum:
+        return upper[:1].upper() + upper[1:] if upper else "Any amount"
+    return f"Above {format_short_inr(minimum - PAISE)}" + (f" {upper}" if upper else "")
+
+
+def role_words(db: Session, role: str) -> str:
+    """Who a chain role is, in words: 'the Manager', 'Finance', 'the department head'."""
+    row = db.execute(text("select source, value from approver_role where role = :r"), {"r": role}).first()
+    source, value = (str(row[0]), str(row[1] or "")) if row else ("", "")
+    if source == "designation" and value:
+        return value if value.lower() in TEAMS else f"the {value}"
+    if source == "department_head_of" and value:
+        name = _one(db, "select name from department where code = :c", c=value)
+        return f"the head of {name or value}"
+    return {
+        "department_head": "the department head",
+        "location_head": "the plant head",
+        "requester_manager": "the requester's manager",
+    }.get(source, "the " + role.replace("_", " "))
+
+
+def rule_sentence(db: Session, document: str, minimum: Decimal, maximum: Decimal, chain: str) -> str:
+    """The band and who decides it: 'Above ₹1 L needs the Manager', 'Up to ₹50,000 approves itself'."""
+    band, raw = short_band(minimum, maximum), chain.strip()
+    if raw == "auto":
+        return f"{band} approves itself"
+    if raw == AMEND:
+        return f"{band} is settled by amending the order"
+    if raw == "buyer" and document == "po":
+        return f"{band} is approved by the buyer's own issue"
+    adds, roles = chain_roles(raw)
+    people = ", then ".join(role_words(db, r) for r in (roles or (raw,)))
+    return f"{band} {'also needs' if adds else 'needs'} {people}"
+
+
+def rule_words(db: Session, document: str, code: str | None, version: int | None) -> dict[str, str | None]:
+    """A stored rule version in words, with its code apart for the hover: {'rule_words': 'Above ₹1 L needs the
+    Manager', 'rule_band': 'Above ₹1 L', 'rule_label': 'PO-02 v1'}; all None when there is no such rule."""
+    row = (
+        db.execute(
+            text(
+                "select min_value, max_value, approver_chain from approval_rule "
+                "where document = :doc and rule_code = :code and version = :version"
+            ),
+            {"doc": document, "code": code, "version": version},
+        ).first()
+        if code and version is not None
+        else None
+    )
+    if row is None:
+        return {"rule_words": None, "rule_band": None, "rule_label": None}
+    return {
+        "rule_words": rule_sentence(db, document, row[0], row[1], str(row[2])),
+        "rule_band": short_band(row[0], row[1]),  # 'Above ₹1 L': the inbox's "Why with you"
+        "rule_label": f"{code} v{version}",
+    }
 
 
 def _why(r: dict[str, Any], value: Decimal, adds: bool) -> str:

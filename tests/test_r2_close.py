@@ -234,7 +234,7 @@ def test_a_price_hold_is_waiting_for_the_buyer_and_has_three_ways_each_with_who_
     ways = ways_to_clear(supplier="Pune Copper", buyer="A Buyer", variance=D("300.00"), accept_by="A Buyer",
                          accept_role="Buyer", accept_rule="VAR-01 v2", accept_on_invoice=True)  # fmt: skip
     assert [w["way"] for w in ways] == ["credit_note", "accept_price", "debit_note"]
-    assert ways[1]["decides"] == "A Buyer (Buyer) approves (rule VAR-01 v2)"
+    assert ways[1]["decides"] == "A Buyer (Buyer) approves" and ways[1]["rule"] == "VAR-01 v2"  # code on hover
     assert ways[0]["decides"] == "A Buyer asks Pune Copper; Finance enters the note"
     assert "₹ 300.00 plus GST" in ways[2]["words"]
     amend = ways_to_clear(supplier="S", buyer=None, variance=None, accept_by=None, accept_role=None,
@@ -262,7 +262,8 @@ def test_given_a_price_hold_when_finance_reads_it_then_it_is_with_the_buyer_and_
     assert seen["block_why"]["with"] == {"code": "U6", "name": "A Buyer", "role": "Buyer"}
     assert seen["can_act"] is False and seen["can_decide_price"] is False  # Finance has nothing to do on it
     assert [w["way"] for w in seen["ways_to_clear"]] == ["credit_note", "accept_price", "debit_note"]
-    assert seen["ways_to_clear"][1]["decides"] == "A Buyer (Buyer) approves (rule VAR-01 v1)"
+    assert seen["ways_to_clear"][1]["decides"] == "A Buyer (Buyer) approves"
+    assert seen["ways_to_clear"][1]["rule"] == "VAR-01 v1"
     listed = client.get("/api/invoices?status=blocked", headers=_headers(slug, ap, "AP")).json()
     assert [r["block_why"]["with"]["name"] for r in listed if r["id"] == held.no] == ["A Buyer"]
 

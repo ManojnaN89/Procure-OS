@@ -67,6 +67,8 @@ def test_a_request_is_safe_in_bulk_only_with_every_budget_fine_and_every_line_pr
 
 
 def test_the_reason_a_decision_is_with_you_reads_the_rule_band_without_a_rule_code() -> None:
-    assert rules.band_sentence("The estimate", "Above ₹1,00,000") == "The estimate is above ₹1,00,000"
-    assert rules.band_sentence("The estimate", "Up to ₹25,000") == "The estimate is up to ₹25,000"
-    assert rules.band_sentence("The estimate", None) == ""
+    # the plain words of 11 Dec: short amounts, the rule code apart (approvals.rules.short_band)
+    from p2p.approvals.rules import short_band  # noqa: PLC0415
+
+    assert short_band(Decimal("100000.01"), Decimal("999999999.00")) == "Above ₹1 L"
+    assert short_band(Decimal(0), Decimal("25000.00")) == "Up to ₹25,000"

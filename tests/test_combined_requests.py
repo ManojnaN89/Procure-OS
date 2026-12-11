@@ -370,5 +370,5 @@ def test_combining_is_audited_and_the_request_screen_shows_each_source(apex: Ape
     assert set(levels["cost_centre"]["cost_centres"]) <= centres
     assert (levels["location"]["location"], levels["location"]["period"]) == (
         "PLT-CKN",
-        "Apr 2026 to Nov 2026 (FY 2026-27)",
+        "FY 2026-27 to Nov 2026",
     )

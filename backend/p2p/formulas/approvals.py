@@ -11,13 +11,6 @@ from p2p.formulas.savings import is_reference
 TYPE_ORDER = ("requisition", "purchase_order", "award", "budget_change", "stock_check", "supplier", "price_change")
 
 
-def band_sentence(subject: str, band: str | None) -> str:
-    """'The estimate is above ₹1,00,000' from the rule's band ('Above ₹1,00,000'); no band, no sentence."""
-    if not band:
-        return ""
-    return f"{subject} is {band[0].lower()}{band[1:]}"
-
-
 def moved_up_sentence(buyer_limit: Decimal | None, total: Decimal) -> str:
     """Why an order whose total is below the band it is approved in is with this person: its own band's approvers made
     it, or (within the buyer's limit) only a touchless order is approved without a person and a buyer never approves

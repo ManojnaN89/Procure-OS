@@ -14,6 +14,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from p2p.approvals import rules as approval_rules
 from p2p.formulas import approvals as rules
 from p2p.formulas.words import count
 from p2p.platform import routing
@@ -70,7 +71,7 @@ def _requests(db: Session, numbers: list[str]) -> dict[str, dict[str, Any]]:
         r["no"]: {**r, "lines": []}
         for r in _rows(
             db,
-            "select r.no, r.need_by, r.budget_check from request r where r.no = any(:n)",
+            "select r.no, r.need_by, r.budget_check, r.rule_code, r.rule_version from request r where r.no = any(:n)",
             n=numbers,
         )
     }
@@ -92,7 +93,8 @@ def _orders(db: Session, numbers: list[str]) -> dict[str, dict[str, Any]]:
         r["no"]: r
         for r in _rows(
             db,
-            "select p.no, coalesce(nullif(s.trade_name, ''), s.legal_name) as supplier, b.name as buyer, "
+            "select p.no, p.rule_code, p.rule_version, coalesce(nullif(s.trade_name, ''), s.legal_name) as supplier, "
+            "b.name as buyer, "
             "(select min(coalesce(l.promised_date, l.need_by)) from po_line l where l.po_no = p.no "
             "and l.status <> 'cancelled') as due "
             "from po p join supplier s on s.code = p.supplier_code left join org_user b on b.code = p.buyer "
@@ -110,11 +112,13 @@ def _rfqs(db: Session, numbers: list[str]) -> dict[str, dict[str, Any]]:
         for r in _rows(
             db,
             "select f.no, (select min(l.need_by) from rfq_line l where l.rfq_no = f.no) as due, "
-            "(select coalesce(o.name, u.display_name) from award_decision d left join org_user o on o.code = d.proposed_by "
-            " left join user_profile u on u.user_id = case when d.proposed_by ~ '^[0-9]{1,9}$' "
-            " then cast(d.proposed_by as integer) end "
-            " where d.rfq_no = f.no and d.status = 'waiting' order by d.id desc limit 1) as proposer "
-            "from rfq f where f.no = any(:n)",
+            "coalesce(o.name, u.display_name) as proposer, w.rule_code, w.rule_version "
+            "from rfq f left join lateral (select d.proposed_by, d.rule_code, d.rule_version from award_decision d "
+            " where d.rfq_no = f.no and d.status = 'waiting' order by d.id desc limit 1) w on true "
+            "left join org_user o on o.code = w.proposed_by "
+            "left join user_profile u on u.user_id = case when w.proposed_by ~ '^[0-9]{1,9}$' "
+            " then cast(w.proposed_by as integer) end "
+            "where f.no = any(:n)",
             n=numbers,
         )
     }
@@ -178,8 +182,26 @@ def entries(db: Session, ctx: routing.TenantContext) -> list[dict[str, Any]]:
     out = []
     for item, type_key, type_label, ref in typed:
         row = _row(item, type_key, type_label, ref, requests, orders, rfqs, checks, budgets)
-        out.append(row)
+        found = {REQUISITION: ("request", requests), PURCHASE_ORDER: ("po", orders), AWARD: ("po", rfqs)}.get(type_key)
+        doc = (found[1].get(ref) or {}) if found else {}
+        rule = approval_rules.rule_words(db, found[0], doc.get("rule_code"), doc.get("rule_version")) if found else {}
+        out.append(row | {"why": rule.get("rule_band") or why_words(item, type_key), "rule": rule.get("rule_label")})
     return out
+
+
+WHY = {
+    BUDGET_CHANGE: "Budget change",
+    STOCK_CHECK: "Shortfall to buy",
+    SUPPLIER: "Checks passed",
+    PRICE_CHANGE: "Price above the order",
+}
+
+
+def why_words(item: dict[str, Any], type_key: str) -> str:
+    """The words in "Why with you" for a decision no value band put here: what it is, in two or three words."""
+    if type_key == AWARD:
+        return "Fails a must-have" if "must-have" in str(item.get("what") or "") else "Too few quotes"
+    return WHY.get(type_key) or str(item.get("kind_label") or "")
 
 
 def _row(

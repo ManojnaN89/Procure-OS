@@ -1448,6 +1448,7 @@ def get_requisition(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
             "rule_code": request_rule,
             "rule_version": request_version,
             "band": approval_rules.band_label(db, "request", request_rule, request_version),
+            **approval_rules.rule_words(db, "request", request_rule, request_version),
             "decision": decision,
             "routing": approvals.current_route(db, approval_steps, request_rule, request_version),
             "budget": budget_check,
@@ -1471,6 +1472,7 @@ def get_requisition(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
                     "rule_code": s["rule_code"],
                     "rule_version": s["rule_version"],
                     "band": approval_rules.band_label(db, "request", s["rule_code"], s["rule_version"]),
+                    **approval_rules.rule_words(db, "request", s["rule_code"], s["rule_version"]),
                     "reminded_at": _iso(s["reminded_at"]),
                 }
                 for s in approval_steps
@@ -3365,6 +3367,7 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
             "rule_code": r["rule_code"],
             "rule_version": r["rule_version"],
             "band": approval_rules.band_label(db, "po", r["rule_code"], r["rule_version"]),
+            **approval_rules.rule_words(db, "po", r["rule_code"], r["rule_version"]),
             "decision": r["decision_reason"],
             "steps": [
                 {

@@ -51,7 +51,9 @@ def test_the_decision_header_says_why_in_words_without_a_rule_code_and_shows_at_
 
     assert page.status_code == 200, page.text
     head = page.json()
-    assert head["why"].startswith("The estimate is ") and "REQ-" not in head["why"] and " v1" not in head["why"]
+    # the rule in plain words (owner, 11 Dec), its code apart for the hover
+    assert head["why"].startswith("Above ₹") and "REQ-" not in head["why"] and " v1" not in head["why"]
+    assert head["rule"].startswith("REQ-")
     assert 1 <= len(head["facts"]) <= 4
     assert head["can"] == {"approve": True, "return": True, "reject": True}
     assert 1 <= head["position"] <= head["of"]

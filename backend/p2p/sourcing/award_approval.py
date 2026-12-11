@@ -639,4 +639,5 @@ def as_json(db: Session, rfq_no: str, user_id: int, *, supplier_why_allowed: boo
         "decision_note": d["decision_note"], "regret_notes": d["regret_notes"], "letters": letters, "contracts": made,
         "supplier_recommendations": list(selections.values()),
         "band": approval_rules.band_label(db, "po", d["rule_code"], d["rule_version"]),
+        **approval_rules.rule_words(db, "po", d["rule_code"], d["rule_version"]),
     }  # fmt: skip

@@ -71,3 +71,12 @@ def format_compact_inr(value: Any) -> str:
         shown = (a / units[index][0]).quantize(PAISE, rounding=ROUND_HALF_UP)
     number = f"{shown:f}".rstrip("0").rstrip(".")
     return f"{sign}₹{number} {units[index][1]}"
+
+
+def format_short_inr(value: Any) -> str:
+    """An amount in a rule's words (owner, 11 Dec): in full below a lakh without paise ('₹50,000'), in lakh or crore
+    from there ('₹1 L', '₹2.5 L', '₹1 Cr'). Paise stay when there are any below a lakh ('₹499.50')."""
+    v = round_money(value)
+    if abs(v) >= 100_000:
+        return format_compact_inr(v)
+    return "₹" + format_inr(v, symbol=False).removesuffix(".00")

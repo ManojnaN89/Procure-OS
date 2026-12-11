@@ -446,7 +446,7 @@ def test_a_line_within_its_cost_centre_can_still_be_over_the_location_budget(db:
         "WH-BLR", D("960000"), D("200000"), D("10000.00"),
     )  # fmt: skip
     said = budget.summary(checks)
-    assert "GL G1 by ₹ 10,000.00 (location WH-BLR, Apr 2026 to Nov 2026 (FY 2026-27))" in said
+    assert "GL G1 by ₹ 10,000.00 (location WH-BLR, FY 2026-27 to Nov 2026)" in said
 
     # and the location's policy blocks the submit
     with pytest.raises(workflow.ApprovalError, match="location WH-BLR"):
@@ -490,7 +490,7 @@ def test_a_request_near_its_budget_is_sent_with_the_warning(db: Session) -> None
 
     assert result.status == "submitted"
     reason = _row(db, no)["decision_reason"]
-    assert "nearly used up: GL G1 93.75% used (cost centre CC1, Apr 2026 to Nov 2026 (FY 2026-27))" in reason
+    assert "nearly used up: GL G1 93.75% used (cost centre CC1, FY 2026-27 to Nov 2026)" in reason
     (saved,) = _row(db, no)["budget_check"]
     assert (saved["status"], saved["used_pct"], saved["warn_pct"], saved["block_pct"]) == ("warn", "93.75", "90", "100")
 
