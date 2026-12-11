@@ -193,6 +193,8 @@ def detail(db: Session, po: dict[str, Any], user_id: int, status: str) -> dict[s
         and any(line["status"] in ("open", "part_received") and not line["service"] for line in lines)
         and can(db, user_id, "grn.create", location=po["ship_to_location"])
         and goods.conflict_of(db, po, user_id, receiving=True) is None,
+        # the person who asked for the goods may receive them only with a reason (`sod_reason` on the receipt)
+        "receive_needs_reason": goods.requester_shares(db, po, user_id) is not None,
         "awaiting_delivery": receivable and bool(open_goods),
         "lines": lines,
         "receipts": _receipts(db, no),

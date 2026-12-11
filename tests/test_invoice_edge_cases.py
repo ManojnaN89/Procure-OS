@@ -12,7 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 from test_invoices import BUYER_GSTIN, S1_GSTIN, TODAY, _goods, _invoice, _row, ledger  # noqa: F401 - fixtures
 from test_orders import shop  # noqa: F401 - fixtures
-from test_payments import _due_on, _people, _propose, _two_suppliers
+from test_payments import _approve, _due_on, _people, _propose, _two_suppliers
 from test_receiving import _receive, _sent, store  # noqa: F401 - fixtures
 from test_service_entry import _service_po, svc  # noqa: F401 - fixtures
 from test_sourcing import Outbox, db, outbox  # noqa: F401 - fixtures
@@ -222,9 +222,11 @@ def test_the_goods_receiver_cannot_approve_the_run_that_pays_it(ledger: Session,
     assert ledger.execute(text("select in_run from invoice where no = :n"), {"n": inv_no}).scalar_one() is None
 
 
-def test_the_request_approver_cannot_approve_the_run_that_pays_it(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
-    # given an approved invoice whose request the run's approver (U5) approved
-    finance, _, _ = _people(ledger)
+def test_the_request_approver_may_approve_the_run_that_pays_it_and_it_is_logged(  # noqa: F811
+    ledger: Session, outbox: Outbox
+) -> None:
+    # given an approved invoice whose request the run's approver (U5) approved (owner, 12 Dec: no payment conflict)
+    finance, approver, _ = _people(ledger)
     _, inv_no = _two_suppliers(ledger)
     request_no = ledger.execute(
         text(
@@ -244,10 +246,17 @@ def test_the_request_approver_cannot_approve_the_run_that_pays_it(ledger: Sessio
     )
     _due_on(ledger, inv_no, date(2026, 11, 12))
 
-    # when a run is planned, then the item is left out and nothing is left to pay
-    with pytest.raises(InvoiceError, match="every item waits"):
-        _propose(ledger, finance)
-    assert ledger.execute(text("select in_run from invoice where no = :n"), {"n": inv_no}).scalar_one() is None
+    # when a run is planned and U5 signs it
+    run_no = _propose(ledger, finance)
+    assert ledger.execute(text("select in_run from invoice where no = :n"), {"n": inv_no}).scalar_one() == run_no
+    assert _approve(ledger, outbox, run_no, approver)["status"] == "approved"
+
+    # then the item is paid, and U5's request approval is one line of the monthly segregation review
+    logged = ledger.execute(
+        text("select after->>'pair', after->>'who' from audit_event where action = 'sod.exception' and entity_id = :r"),
+        {"r": run_no},
+    ).all()
+    assert ("request_approver+payer", "U5") in logged
 
 
 # ---- 8. an invoice before the goods -----------------------------------------------------------

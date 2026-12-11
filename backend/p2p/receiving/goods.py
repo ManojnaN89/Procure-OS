@@ -33,7 +33,7 @@ from p2p.formulas.money import format_qty
 from p2p.formulas.quantities import Policy, ReceiptLimit
 from p2p.invoices import tolerances
 from p2p.orders import sources as po_sources
-from p2p.platform import audit, input_policy, notifications, numbering, reference, settings, tasks
+from p2p.platform import audit, input_policy, notifications, numbering, reference, settings, sod_rules, tasks
 from p2p.platform.sod import Actor, user
 from p2p.receiving import batches, quality
 from p2p.receiving.kinds import service_lines
@@ -73,6 +73,7 @@ class Header:
     vehicle: str | None = None
     remarks: str | None = None
     lr_no: str | None = None
+    sod_reason: str | None = None  # why the person who asked for the goods receives them (an allowed_logged pair)
 
 
 @dataclass
@@ -105,13 +106,37 @@ def over_pct(db: Session, category: str | None, on: date | None = None) -> Decim
 BUYER_MAY_RECEIVE = "buyer_may_receive"
 
 
+def _requester_of(db: Session, po: dict[str, Any]) -> str | None:
+    return db.execute(
+        text("select coalesce(requester, owner_code) from request where no = :r"), {"r": po["request_no"]}
+    ).scalar()
+
+
+def requester_shares(db: Session, po: dict[str, Any], user_id: int, on: date | None = None) -> sod_rules.Rule | None:
+    """The rule that lets this person receive goods they asked for (`sod_rule` requester+receiver `allowed_logged`), when
+    they are the order's requester; the receipt then needs a reason and is an audit row `sod.exception`."""
+    me = org_code_of(db, user_id)
+    if me is None or me != _requester_of(db, po):
+        return None
+    rule = sod_rules.mode_of(db, "requester", "receiver", on or business_today())
+    return rule if rule.mode == sod_rules.ALLOWED_LOGGED else None
+
+
 def conflict_of(
-    db: Session, po: dict[str, Any], user_id: int, *, requester_may: bool = False, receiving: bool = False
+    db: Session,
+    po: dict[str, Any],
+    user_id: int,
+    *,
+    requester_may: bool = False,
+    receiving: bool = False,
+    on: date | None = None,
 ) -> str | None:
     """Why this person may not receive this order, or None. The receiver differs from the buyer, the approvers and the
     requester (`requester_may`: a service is confirmed by the person who asked for it, so that is their duty).
     `receiving`: the question is about booking (or reversing) a receipt. A small team may let the order's buyer do that
-    (setting `buyer_may_receive`), since the buyer holds none of the five duties of segregation; never an inspection."""
+    (setting `buyer_may_receive`), since the buyer holds none of the five duties of segregation; never an inspection.
+    The requester may book it when the company's `sod_rule` for requester+receiver on the date is `allowed_logged`
+    (`requester_shares`: with a reason); never inspect it."""
     me = org_code_of(db, user_id)
     if me is None:
         return None  # a login with no place in the organisation holds none of those duties
@@ -121,16 +146,27 @@ def conflict_of(
             text("select acted_by from po_approval_step where po_no = :p and acted_by is not null"), {"p": po["no"]}
         )
     }
-    requester = db.execute(
-        text("select coalesce(requester, owner_code) from request where no = :r"), {"r": po["request_no"]}
-    ).scalar()
     if me == po["buyer"] and not (receiving and settings.value(db, BUYER_MAY_RECEIVE, "false") == "true"):
         return "the buyer who ordered cannot also receive the goods"
     if me in approvers:
         return "an approver of the order cannot also receive the goods"
-    if me == requester and not requester_may:
+    if me == _requester_of(db, po) and not requester_may:
+        if receiving and requester_shares(db, po, user_id, on) is not None:
+            return None
         return "the person who asked for the goods cannot also receive them"
     return None
+
+
+def shared_reason(header_reason: str | None, rule: sod_rules.Rule | None) -> str | None:
+    """The reason a requester who receives their own goods must give (None when no reason is needed)."""
+    if rule is None:
+        return None
+    why = (header_reason or "").strip()
+    if not why:
+        raise ReceiptError(
+            "segregation of duties: you asked for these goods; say why you receive them yourself (sod_reason)", 422
+        )
+    return why
 
 
 def _item(db: Session, item_code: str | None) -> dict[str, Any]:
@@ -478,10 +514,13 @@ def post_receipt(
         raise ReceiptError("a receipt needs at least one line")
     if len({ln.po_line_no for ln in lines}) != len(lines):
         raise ReceiptError("a line appears twice in the receipt")
+    shared: sod_rules.Rule | None = None
     if not skip_conflict:
-        conflict = conflict_of(db, po, user_id, receiving=True)
+        conflict = conflict_of(db, po, user_id, receiving=True, on=as_of)
         if conflict:
             raise ReceiptError(f"segregation of duties: {conflict}")
+        shared = requester_shares(db, po, user_id, as_of)
+    shared_why = shared_reason(header.sod_reason, shared)
     order_lines = {
         r["line_no"]: dict(r)
         for r in db.execute(
@@ -652,6 +691,10 @@ def post_receipt(
             "goods_receipt",
             gr_no,
             after={"return": return_no},
+        )
+    if shared is not None and shared_why:
+        sod_rules.record_exception(
+            db, user(user_id), "goods_receipt", gr_no, shared, shared_why, po_no=po_no, request_no=po["request_no"]
         )
     audit.record(
         db,

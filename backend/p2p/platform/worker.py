@@ -77,6 +77,7 @@ def load_handlers() -> None:
         notifications,
         outbox,
         setting_changes,
+        sod_review,  # the monthly segregation review notice
         task_lifecycle,
         tasks,
     )
@@ -246,7 +247,7 @@ def run_once(now: datetime | None = None, limit: int = 10, tenant: str | None = 
 def run_forever(poll_seconds: float = 5.0) -> None:  # pragma: no cover - the loop itself
     from p2p.invoices import rematch_jobs  # noqa: PLC0415 - the nightly check of held invoices registers here
     from p2p.invoices.payment_jobs import schedule_proposals  # noqa: PLC0415 - the payment jobs register here
-    from p2p.platform import task_lifecycle  # noqa: PLC0415 - daily task reconciliation
+    from p2p.platform import sod_review, task_lifecycle  # noqa: PLC0415 - the review notice, task reconciliation
     from p2p.requests.jobs import schedule  # noqa: PLC0415 - the request jobs register with this module
 
     with tenants.control_engine().connect() as db:
@@ -256,6 +257,7 @@ def run_forever(poll_seconds: float = 5.0) -> None:  # pragma: no cover - the lo
         schedule_proposals(str(slug))
         rematch_jobs.schedule(str(slug))
         task_lifecycle.schedule(str(slug))
+        sod_review.schedule(str(slug))
     while True:
         if run_once() == 0:
             time.sleep(poll_seconds)

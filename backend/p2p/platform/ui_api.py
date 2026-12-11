@@ -3821,6 +3821,7 @@ def receive_goods(
         payload.get("vehicle"),
         payload.get("remarks"),
         str(payload["lr_no"]).strip()[:60] if payload.get("lr_no") else None,
+        str(payload["sod_reason"]).strip()[:500] if payload.get("sod_reason") else None,
     )
 
     def post() -> dict[str, Any]:

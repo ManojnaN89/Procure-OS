@@ -226,7 +226,7 @@ def _approver(
 
 def _limit_words(rule: approval_rules.ApprovalRule, risk: str) -> str:
     limit = rule.max_value if rule.is_automatic else rule.min_value - Decimal("0.01")
-    return f"value above {format_inr(limit)}" if risk == "high" else "value within the automatic limit"
+    return f"value before GST above {format_inr(limit)}" if risk == "high" else "value within the automatic limit"
 
 
 def _written(
@@ -262,12 +262,12 @@ def preview(db: Session, po_no: str, lines: list[int] | None = None) -> dict[str
     if not facts.lines:
         raise changes.ChangeError("nothing is still to come on the lines chosen")
     today = business_today()
-    band = _band(db, facts.value, today)
+    band = _band(db, facts.taxable, today)
     risk = closure_rules.risk("auto" if band.is_automatic else "person", facts.flags)
     rule, approver = band, None
     if risk == "high":
         if band.is_automatic:
-            rule = _band_above(db, band, today) or _po_person_band(db, facts.value, today)
+            rule = _band_above(db, band, today) or _po_person_band(db, facts.taxable, today)
         asker = None  # a preview only shows who would decide
         approver = _approver(db, po, asker, rule, today)
     return {
@@ -318,7 +318,7 @@ def ask(
         db.rollback()
         raise changes.ChangeError("nothing is still to come on the lines chosen")
     try:
-        band = _band(db, facts.value, today)
+        band = _band(db, facts.taxable, today)
     except approval_rules.ApprovalRuleError as exc:
         db.rollback()
         raise changes.ChangeError(str(exc)) from None
@@ -327,7 +327,7 @@ def ask(
     step = None
     if risk == "high":
         if band.is_automatic:
-            rule = _band_above(db, band, today) or _po_person_band(db, facts.value, today)
+            rule = _band_above(db, band, today) or _po_person_band(db, facts.taxable, today)
         try:
             step = _approver(db, po, asker, rule, today)
         except approval_rules.ApprovalRuleError as exc:

@@ -103,6 +103,21 @@ approval_rules: |
   NS-FORWARD_BUY-1,forward_buy,0.00,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-12-01,
   NS-NON_PO_INVOICE-1,non_po_invoice,0.00,50000.00,ANY,ANY,ANY,ANY,auto,1,2025-12-01,
   NS-NON_PO_INVOICE-2,non_po_invoice,50000.01,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-12-01,
+# Segregation of duties (owner, 12 Dec; `sod_rule`, loaded by `demo reset`): every item of a payment run needs a
+# signer with no duty on it (needs_independent); approving the request is no payment conflict (allowed_logged: on
+# the Manager's monthly review). The requester never receives their own goods here (block).
+sod_rules: |
+  code,version,duty_a,duty_b,mode,effective_from,effective_to
+  SOD-01,1,requester,payer,needs_independent,2025-12-01,
+  SOD-02,1,request_approver,payer,allowed_logged,2025-12-01,
+  SOD-03,1,po_maker,payer,needs_independent,2025-12-01,
+  SOD-04,1,po_approver,payer,needs_independent,2025-12-01,
+  SOD-05,1,receiver,payer,needs_independent,2025-12-01,
+  SOD-06,1,service_confirmer,payer,needs_independent,2025-12-01,
+  SOD-07,1,invoice_approver,payer,needs_independent,2025-12-01,
+  SOD-08,1,advance_requester,payer,needs_independent,2025-12-01,
+  SOD-09,1,bank_changer,payer,needs_independent,2025-12-01,
+  SOD-10,1,requester,receiver,block,2025-12-01,
 # the autonomy gate (set by the reset). rfq.send and stock_check.confirm are not here: the platform lets only a live
 # Autopilot policy decide those without a person (agents/autonomy.py AUTOPILOT_ONLY)
 autonomy:

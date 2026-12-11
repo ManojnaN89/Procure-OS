@@ -14,7 +14,7 @@ from test_orders import _logins, shop  # noqa: F401 - fixtures
 from test_receiving import store  # noqa: F401 - fixtures
 from test_sourcing import PASSWORD, Outbox, db, outbox  # noqa: F401 - fixtures
 
-from p2p.invoices import payment, runs
+from p2p.invoices import payment, runs, settlement
 from p2p.main import app
 from p2p.platform import demo, users
 
@@ -40,6 +40,15 @@ def _payment_rules(ledger_: Session) -> None:
             "('PAY-01', 'payment_run', 0, 999999999, 'ANY', 'ANY', 'ANY', 'procurement_head', 1, '2024-11-01'), "
             "('ADV-01', 'advance', 0, 999999999, 'ANY', 'ANY', 'ANY', 'procurement_head', 1, '2024-11-01') "
             "on conflict do nothing"
+        )
+    )
+    # the tests' company: its procurement head approves every order and signs every run, which it allows and logs
+    # (owner, 12 Dec: order approval is a payer duty unless the company's `sod_rule` says otherwise)
+    ledger_.execute(
+        text(
+            "insert into sod_rule (code, version, duty_a, duty_b, mode, effective_from) "
+            "select 'SOD-04', 2, 'po_approver', 'payer', 'allowed_logged', '2024-11-01' "
+            "where not exists (select 1 from sod_rule where code = 'SOD-04' and version = 2)"
         )
     )
     ledger_.execute(
@@ -223,8 +232,10 @@ def test_only_a_payment_permission_reads_what_is_due_and_the_named_person_approv
     assert client.get(f"/api/payment-runs/{run_no}", headers=h_fin).json()["has_file"] is True
 
 
-def test_finance2_records_a_payment_and_finance_cannot_pay_its_own_invoice(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
-    # Given finance approved the invoice and the director's equivalent approved its run.
+def test_finance2_records_a_payment_and_finance_may_pay_its_own_invoice_once_someone_independent_signed(  # noqa: F811
+    ledger: Session, outbox: Outbox
+) -> None:
+    # Given finance approved the invoice and the director's equivalent, who holds no duty on it, approved its run.
     finance, approver, _ = _people(ledger)
     _, inv_no = _two_suppliers(ledger)
     _due_on(ledger, inv_no, TODAY)
@@ -243,16 +254,16 @@ def test_finance2_records_a_payment_and_finance_cannot_pay_its_own_invoice(ledge
     activity = client.get(f"/api/activity/invoice/{inv_no}", headers=h_fin).json()["events"]
     assert any(event["action"] == "Prepared the payment" and event["who"] == "Finance Executive" for event in activity)
 
-    # When both logins try to file the run and record the payment.
+    # When finance2 files the run and records the payment.
     file_path = f"/api/payment-runs/{run_no}/file"
-    assert client.post(file_path, headers=h_fin).status_code == 403
     assert client.post(file_path, headers=h_fin2).status_code == 200
     ledger.rollback()
     pay_no = ledger.execute(text("select no from payment where run_no = :r"), {"r": run_no}).scalar_one()
     record_path = f"/api/payments/{pay_no}/record"
     data = {"utr": "SYNTHETIC123", "value_date": TODAY.isoformat()}
-    refused = client.post(record_path, headers=h_fin, data=data)
-    assert refused.status_code == 403 and "approved an invoice" in refused.json()["detail"]
+    # (owner, 12 Dec: Finance, who approved the invoice, may also file and record it, since an independent person
+    # signed the run; nobody independent signing is refused, tests/test_w2_sod.py)
+    settlement.invoice_approver_ok(ledger, pay_no, finance, None)
     assert client.post(record_path, headers=h_fin2, data=data).json()["status"] == "recorded"
     payment = client.get(invoice_path, headers=h_fin).json()["payment"]
     (recorded,) = payment["recorded"]

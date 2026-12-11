@@ -73,6 +73,7 @@ WHAT: dict[str, str] = {
     "budget.view": "see budgets",
     "budget.manage": "manage budgets",
     "team.reassign": "move purchase work between buyers",
+    "sod.review": "review the monthly segregation-of-duties list",
     "gst.reconcile": "reconcile GST",
     "price.view": "see price reviews",
     "supplier.view": "see suppliers",

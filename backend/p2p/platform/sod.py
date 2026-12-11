@@ -1,14 +1,25 @@
-"""Segregation of duties (FR32).
+"""Segregation of duties (FR32, owner 12 Dec).
 
-For one case (one purchase) the requester, approver, receiver, invoice approver and payer must be
-different. An agent counts as the actor it is configured to act as, so an agent working for a user
-does not get around the rule.
+The same person never completes a case alone. Which pairs of duties one person may hold on a case is versioned data
+(`sod_rule`, read by `platform/sod_rules.py`); at a payment run every item needs at least one signer who holds none of
+its duties. The hard blocks below are code: no rule or setting relaxes them. An agent counts as the actor it is
+configured to act as, so an agent working for a user does not get around the rule.
 """
 
 from collections.abc import Mapping
 from dataclasses import dataclass
 
 DUTIES = ("requester", "approver", "receiver", "invoice_approver", "payer")
+# Never relaxed by a rule row or a setting (each is checked where it happens).
+HARD_BLOCKS = (
+    "approving your own request (approvals/rules.py resolve_chain)",
+    "the buyer approving their own order (orders/workflow.py)",
+    "entering or asking for a supplier's bank change and verifying it (masters/suppliers.py)",
+    "paying to a bank account that is not verified or has a change waiting (invoices/runs.py _bank_ok)",
+    "entering an invoice and releasing its hold (invoices/release.py)",
+    "receiving goods and inspecting them (receiving/goods.py inspect)",
+    "one person taking two steps of one payment run, or making it and signing a later step (invoices/runs.py)",
+)
 
 
 class SegregationError(Exception):

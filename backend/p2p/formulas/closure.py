@@ -49,6 +49,15 @@ class ShortLine:
             self.balance, self.unit_price, self.gst_rate, self.supplier_state, self.place_state, self.registration
         ).total
 
+    @property
+    def taxable(self) -> Decimal:
+        """The balance at the line's price before GST: what the approval band compares, like every approval limit."""
+        if self.balance <= 0:
+            return ZERO
+        return line_amounts(
+            self.balance, self.unit_price, self.gst_rate, self.supplier_state, self.place_state, self.registration
+        ).taxable
+
 
 @dataclass(frozen=True)
 class Flag:
@@ -61,8 +70,9 @@ class Flag:
 @dataclass(frozen=True)
 class ShortCloseFacts:
     lines: tuple[dict[str, object], ...]
-    value: Decimal
+    value: Decimal  # with GST: what the order would have charged
     flags: tuple[Flag, ...]
+    taxable: Decimal = ZERO  # before GST: what the approval band compares (owner, 12 Dec)
 
     @property
     def line_count(self) -> int:
@@ -86,7 +96,8 @@ def short_close_facts(lines: Sequence[ShortLine], flags: Sequence[Flag] = ()) ->
         for ln in kept
     )
     total = sum((ln.value for ln in kept), ZERO).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-    return ShortCloseFacts(rows, total, tuple(flags))
+    taxable = sum((ln.taxable for ln in kept), ZERO).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return ShortCloseFacts(rows, total, tuple(flags), taxable)
 
 
 def risk(band: str, flags: Sequence[Flag]) -> str:

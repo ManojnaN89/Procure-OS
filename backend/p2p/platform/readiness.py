@@ -49,6 +49,7 @@ APPROVE = {
     "po_amendment": "po.approve",
     "price_variance": "po.approve",
     "payment_run": "payment.approve",
+    "payment_run_cosign": "payment.approve",  # who also signs a run when no signer is free of an item (owner, 12 Dec)
     "advance": "advance.approve",
     "supplier_activation": "supplier.activate",
     "forward_buy": "sourcing.route_approve",  # block 3: requests/forward_buy.py checks this permission

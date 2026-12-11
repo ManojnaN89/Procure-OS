@@ -48,7 +48,17 @@ from p2p.masters.supplier_status import ACTIVATION_ROLE
 from p2p.orders import dispatch, quotes
 from p2p.orders import service as ordering
 from p2p.orders import workflow as order_workflow
-from p2p.platform import audit, company_state, permissions, readiness, routing, settings, tenants, users
+from p2p.platform import (
+    audit,
+    company_state,
+    permissions,
+    readiness,
+    routing,
+    settings,
+    sod_rules,
+    tenants,
+    users,
+)
 from p2p.platform.sod import user
 from p2p.receiving import quality, stock
 from p2p.requests import demand_sources, drafts, material, stock_check
@@ -194,6 +204,11 @@ def ensure_dataset(dataset: Path, demo: DemoCompany) -> Path:
             with (dataset / "master" / "department.csv").open(encoding="utf-8-sig", newline="") as file:
                 heads = {row["code"]: row["head_user"] for row in csv.DictReader(file)}
             rebuild = heads != {code: str(head or "") for code, _, head in demo.data["departments"]}
+        if not rebuild and demo.data.get("approval_rules"):  # a new rule row in the profile reaches the dataset
+            with (dataset / "master" / "approval_rule.csv").open(encoding="utf-8-sig", newline="") as file:
+                built = {(r["rule_code"], r["document"], r["version"]) for r in csv.DictReader(file)}
+            wanted = csv.DictReader(str(demo.data["approval_rules"]).strip().splitlines())
+            rebuild = built != {(r["rule_code"], r["document"], r["version"]) for r in wanted}
         if not rebuild and demo.data.get("autopilot_policy"):
             with (dataset / "master" / "setting.csv").open(encoding="utf-8-sig", newline="") as file:
                 rebuild = not any(
@@ -328,6 +343,10 @@ def configure(db: Session, demo: DemoCompany, slug: str) -> None:
             value_limit=Decimal(str(rule["value_limit"])), price_pct=Decimal(str(rule.get("price_pct", "2"))),
             note=rule.get("note"),
         )  # fmt: skip
+    if rows := demo.data.get("sod_rules"):  # the company's own segregation pairs replace the platform's (owner, 12 Dec)
+        sod_rules.replace_all(
+            db, audit.SYSTEM, csv.DictReader(str(rows).strip().splitlines()), note=f"{demo.name}: company.yaml"
+        )
     if selection := demo.data.get("supplier_selection"):
         from p2p.formulas.selection import Weights
         from p2p.orders import selection_rule

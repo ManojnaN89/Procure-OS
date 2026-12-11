@@ -66,6 +66,7 @@ from p2p.platform.record_history_api import router as record_history_router
 from p2p.platform.returns_api import router as returns_router
 from p2p.platform.service_entry_api import router as service_entry_router
 from p2p.platform.setup_api import router as setup_router
+from p2p.platform.sod_review_api import router as sod_review_router
 from p2p.platform.stock_api import router as stock_router
 from p2p.platform.supplier_agent_api import router as supplier_agent_router
 from p2p.platform.supplier_checks_api import router as supplier_checks_router
@@ -153,6 +154,7 @@ app.include_router(budget_router)
 app.include_router(manager_router)
 app.include_router(forward_buy_router)
 app.include_router(close_router)
+app.include_router(sod_review_router)
 app.include_router(ui_router)
 app.include_router(workspace_router)
 app.include_router(board_router)

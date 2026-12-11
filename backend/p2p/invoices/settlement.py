@@ -75,7 +75,8 @@ def _recorder_ok(db: Session, payment_no: str, user_id: int) -> None:
 
 
 def invoice_approver_ok(db: Session, payment_no: str, user_id: int, org_code: str | None) -> None:
-    """Refuse the person who approved any invoice this payment covers."""
+    """Refuse the person who approved any invoice this payment covers, unless someone who signed its run holds none of
+    its duties (owner, 12 Dec: the same independent-signer test as the run; single signer does not relax it)."""
     people = [str(user_id), f"user:{user_id}"]
     if org_code:
         people.append(org_code)
@@ -88,7 +89,13 @@ def invoice_approver_ok(db: Session, payment_no: str, user_id: int, org_code: st
         {"p": payment_no, "people": people},
     ).first()
     if approved:
-        raise InvoiceError("segregation of duties: this person approved an invoice in the payment")
+        from p2p.invoices import runs  # noqa: PLC0415 - runs builds on this module
+
+        if runs.independent_signed(db, payment_no):
+            return
+        raise InvoiceError(
+            "segregation of duties: this person approved an invoice in the payment and nobody independent signed its run"
+        )
 
 
 def _pay(db: Session, payment_no: str) -> dict[str, Any]:
