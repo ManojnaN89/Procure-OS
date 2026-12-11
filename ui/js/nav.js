@@ -124,6 +124,9 @@ const Nav = {
       ["advances", "Advance payments", "payments", { section: "advances" }],
       ["bank-verification", "Bank account checks", "vendors", { needs: "supplier.verify_bank", section: "bank-changes" }],
     ] },
+    { key: "finance-suppliers", label: "Suppliers", icon: "users", roles: ["finance"], tabs: [
+      ["finance-suppliers", "Suppliers", "finance-suppliers"],
+    ] },
     { key: "reconciliation", label: "Reconciliation", icon: "scale", roles: ["ap", "finance", "payment_preparer"], disclosure: true, tabs: [
       ["grni", "Received, not invoiced", "reconciliation", { needs: "invoice.view payment.view", section: "grni" }],
       ["bank", "Bank lines", "reconciliation", { roles: ["finance", "payment_preparer"], needs: "payment.view payment.propose", section: "bank" }],

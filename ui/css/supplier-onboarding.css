@@ -1,0 +1,71 @@
+/* Supplier onboarding: Finance's Suppliers pages and the supplier's registration form (owner, 12 Dec). */
+
+/* Finance review page */
+.fin-status-actions { display: flex; align-items: center; gap: var(--space-2); flex: none; }
+.fin-status-actions .btn { min-height: 32px; }
+.fin-status-actions .btn.btn-primary { min-height: 36px; }
+.fin-status-line .is-with { color: var(--color-text-muted); }
+.is-red { color: var(--color-danger-text); font-weight: var(--weight-medium); }
+.fin-checks-card { padding: 0; margin-block-end: var(--space-4); overflow: hidden; }
+.fin-checks-card .card-head .card-sub { font-size: 12px; color: var(--color-text-muted); }
+.fin-checks-card .sub-head { border-top: 1px solid var(--color-border); }
+.cell-file { display: inline-flex; align-items: center; gap: 6px; color: var(--color-text); }
+.cell-file .ti { color: var(--color-text-muted); }
+.mark-done { display: inline-flex; align-items: center; gap: 4px; color: var(--color-success-text); font-weight: var(--weight-medium); }
+.det-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-4); padding: var(--space-4); margin: 0; }
+.det-grid > div { min-width: 0; }
+.det-grid dt { font-size: 12px; line-height: 16px; font-weight: 500; color: var(--color-text-muted); }
+.det-grid dd { margin: 4px 0 0; font-size: 14px; line-height: 20px; font-weight: 500; overflow-wrap: anywhere; }
+.det-grid dd.is-red { color: var(--color-danger-text); }
+.tab-sub-head { display: flex; align-items: center; justify-content: space-between; padding: var(--space-3) var(--space-4) 0; border-top: 1px solid var(--color-border); }
+.tab-sub-head:first-child { border-top: 0; }
+.tab-sub-head h3 { margin: 0; font-size: 16px; line-height: 24px; font-weight: 600; }
+.sp-choices { border: 0; margin: 0; padding: 0; display: grid; gap: var(--space-2); }
+.sp-choices label { display: flex; gap: var(--space-2); align-items: flex-start; font-size: 14px; }
+.sp-choices input { margin-top: 3px; flex: none; }
+
+/* The supplier's registration page: no app shell, one column of cards */
+.pub { background: var(--color-bg); min-height: 100vh; }
+.pub-top { display: flex; align-items: center; justify-content: space-between; height: 64px; padding: 0 var(--space-6, 24px); background: var(--color-surface); border-bottom: 1px solid var(--color-border); }
+.pub-top .for { font-size: 14px; font-weight: 500; color: var(--color-text-secondary); display: flex; align-items: center; gap: var(--space-2); }
+.pub-main { max-width: 880px; margin: 0 auto; padding: 24px 24px 48px; display: grid; gap: var(--space-4); }
+.pub-title h1 { margin: 0; font-size: 20px; line-height: 28px; font-weight: 600; }
+.pub-title p { margin: 4px 0 0; font-size: 12px; color: var(--color-text-muted); }
+.pub .card { padding: 0; }
+.pub .card > .card-head { padding-inline: var(--space-4); min-height: 48px; border-bottom: 1px solid var(--color-border); }
+.pub .card-head h2 { margin: 0; font-size: 16px; font-weight: 600; }
+.form-grid4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-4); padding: var(--space-4); align-items: start; }
+.form-grid4 .field { margin: 0; min-width: 0; }
+.form-grid4 .field > label .opt { font-weight: 400; color: var(--color-text-muted); }
+.form-grid4 .field.has-err :is(input, select) { border-color: var(--color-danger); }
+.form-grid4 .field input[readonly] { background: var(--color-surface-muted); }
+.field-msg { display: flex; align-items: flex-start; gap: 4px; font-size: 12px; line-height: 16px; font-weight: 500; }
+.field-msg .ti { flex: none; margin-top: 1px; }
+.field-msg.is-ok { color: var(--color-success-text); }
+.field-msg.is-err { color: var(--color-danger-text); }
+.doc-list { display: grid; }
+.doc-row { display: grid; grid-template-columns: 220px minmax(0, 1fr) 128px; align-items: center; gap: var(--space-4); min-height: 52px; padding: 8px var(--space-4); border-top: 1px solid var(--color-border); }
+.doc-row:first-child { border-top: 0; }
+.doc-row .nm { font-size: 14px; font-weight: 500; }
+.doc-row .nm small { display: block; font-size: 12px; font-weight: 400; color: var(--color-text-muted); }
+.doc-row .file { font-size: 14px; display: flex; align-items: center; gap: var(--space-2); min-width: 0; overflow: hidden; }
+.doc-row .file .ti { color: var(--color-success-text); flex: none; }
+.doc-row .file .sz { color: var(--color-text-muted); font-size: 12px; }
+.doc-row .file.is-empty { color: var(--color-text-muted); }
+.doc-row .btn { justify-self: end; min-height: 32px; }
+.doc-row input[type=file] { position: absolute; inline-size: 1px; block-size: 1px; opacity: 0; }
+.decl { display: flex; gap: var(--space-2); align-items: flex-start; padding: var(--space-4); font-size: 14px; }
+.decl input { margin: 3px 0 0; }
+.form-foot { display: flex; justify-content: flex-end; padding: var(--space-3) var(--space-4); border-top: 1px solid var(--color-border); }
+.pub .sent { display: grid; justify-items: center; gap: var(--space-2); padding: 48px 24px; text-align: center; }
+.pub .sent .ok { display: grid; place-items: center; width: 48px; height: 48px; border-radius: 50%; background: var(--color-success-soft); color: var(--color-success); font-size: 24px; }
+.pub .sent h1 { margin: 8px 0 0; font-size: 20px; font-weight: 600; }
+.pub .sent p { margin: 0; font-size: 14px; }
+.pub .sent .meta { font-size: 12px; color: var(--color-text-muted); }
+.pub .more-note { padding: var(--space-3) var(--space-4); font-size: 14px; border-left: 3px solid var(--color-warning-text, #B26B00); }
+@media (max-width: 720px) {
+  .form-grid4 { grid-template-columns: 1fr 1fr; }
+  .form-grid4 .field[style] { grid-column: 1 / -1 !important; }
+  .doc-row { grid-template-columns: 1fr; }
+  .doc-row .btn { justify-self: start; }
+}
