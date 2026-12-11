@@ -21,6 +21,7 @@ const MaterialRequestsView = {
   },
 
   async render(container, params = {}) {
+    OpsKit.loadStyles();
     this.record = params.id ? decodeURIComponent(params.id) : null;
     this.startAction = this.record && ["issue", "part", "cancel"].includes(params.act) ? params.act : "";
     this.filter = "";
@@ -94,20 +95,20 @@ const MaterialRequestsView = {
     }
     const open = this.requests.filter((row) => row.status === "open");
     const views = [
+      { key: "all", label: "All", count: this.requests.length, test: () => true },
       { key: "ready", label: "To issue", count: open.filter((row) => this.setAside(row)).length,
         test: (row) => row.status === "open" && this.setAside(row) },
       { key: "short", label: "Waiting for stock", count: open.filter((row) => !this.setAside(row) || this.shortLines(row)).length,
         test: (row) => row.status === "open" && (!this.setAside(row) || this.shortLines(row) > 0) },
       { key: "closed", label: "Issued", count: this.requests.filter((row) => row.status === "issued").length,
         test: (row) => row.status === "issued" },
-      { key: "all", label: "All", count: this.requests.length, test: () => true },
     ];
     // the first look is at what the store can act on; with nothing to issue, at what waits for stock
     if (!views.some((view) => view.key === this.filter)) {
-      this.filter = views[0].count ? "ready" : views[1].count ? "short" : "all";
+      this.filter = views[1].count ? "ready" : views[2].count ? "short" : "all";
     }
     list.innerHTML = '<div class="filter-bar c3-worklist-filters"><label class="table-search"><span class="sr-only">Search material requests</span>' +
-      '<input id="mrSearch" type="search" placeholder="Search requests or orders" autocomplete="off"></label>' + UI.filterChips({ label: "Request status",
+      '<input id="mrSearch" type="search" placeholder="Search requests or orders" autocomplete="off"></label>' + UI.filterChips({ label: "Request status", allFirst: true,
       items: views.map((view) => ({ ...view, active: view.key === this.filter })),
     }) + '</div><div data-mr-results></div>';
     let search = "";
@@ -202,11 +203,11 @@ const MaterialRequestsView = {
     const rows = matching.slice((this.page - 1) * perPage, this.page * perPage);
     const box = list.querySelector("[data-mr-results]");
     const bulk = UI.bulkBar({ actions: '<button type="button" class="btn" data-mr-bulk hidden>Issue selected</button>' });
-    box.innerHTML = '<div data-mr-table>' + bulk + UI.dataTable({
+    box.innerHTML = '<div data-mr-table class="card">' + bulk + UI.dataTable({
       label: "Material requests", open: true, select: true, worklist: true, empty: "No material requests",
       columns: [
         { key: "no", label: "Number", type: "doc" }, { key: "item", label: "Item" },
-        { key: "short", label: "Short", type: "qty" }, { key: "department", label: "Department", type: "person" },
+        { key: "short", label: "Parts short", type: "count", width: 104 }, { key: "department", label: "Department", type: "person" },
         { key: "date", label: "Needed by", type: "date" }, { key: "status", label: "Status", type: "status" },
         UI.nextStepColumn(),
       ],
@@ -220,7 +221,7 @@ const MaterialRequestsView = {
             item: OpsKit.itemText((row.lines || []).map((line) => line.item_name), this.groupLabel(row),
               [this.groupLabel(row), ...(row.lines || []).map((line) => line.item_name)].join("\n")),
             // the figure counts what is set aside, and nothing is until the stock check is confirmed
-            short: row.store_check_status === "proposed" || !short ? "—" : this.esc(plural(short, "line")),
+            short: row.store_check_status === "proposed" ? "—" : this.esc(`${short} of ${row.lines.length}`),
             department: UI.tableText(row.department_name || "—"),
             date: row.need_by || "—",
             status: this.workStatus(row),
@@ -321,12 +322,17 @@ const MaterialRequestsView = {
     return API.postJSON("/api/material-requests/" + encodeURIComponent(row.no) + "/issue", lines ? { lines } : {});
   },
 
-  /** The page's one primary action (Issue, named in full for screen readers) and the rest under More. */
+  /**
+   * The page's one primary action and the rest under More. The primary sits on the trail card's status line: Issue once stock
+   * is set aside, Confirm stock check while the check waits for the store.
+   */
   recordActions(r, i, canManage) {
     const anySetAside = r.lines.some((l) => Number(l.reserved_qty) !== 0);
     if (!canManage || r.status !== "open") return ["", []];
-    const primary = anySetAside
-      ? UI.nextStep("Issue", { data: { mr: "issue", i } }).replace("<button ", '<button aria-label="Issue for production" ') : "";
+    const toConfirm = r.store_check_status === "proposed" && r.store_check_no;
+    const primary = toConfirm
+      ? `<a class="btn btn-primary" href="${StoreCheckView.href(r.store_check_no)}">Confirm stock check</a>`
+      : anySetAside ? `<button type="button" class="btn btn-primary" data-mr="issue" data-i="${i}" aria-label="Issue for production">Issue</button>` : "";
     return [primary, [anySetAside ? UI.moreItem("Issue part", { icon: "package-export", data: { mr: "part" } }) : "",
       UI.moreItem("Cancel request", { icon: "x", danger: true, data: { mr: "cancel", i } })].filter(Boolean)];
   },
@@ -355,35 +361,57 @@ const MaterialRequestsView = {
     const state = this.stateOf(r);
     OpsKit.loadStyles();
     return `<div class="ops-record">${UI.recordHeader({
-      number: r.no, title: this.orderLabel(r) === "—" ? "" : this.orderLabel(r),
+      number: r.no, title: (this.orderLabel(r) === "—" ? "" : this.orderLabel(r)) +
+        (r.product_qty != null && this.orderLabel(r) !== "—" ? ` · ${UI.quantity(r.product_qty, r.product_uom)}` : ""),
       status: OpsKit.headerStatus(state.text, state.tone, state.reason || ""),
-      facts: [["Needed by", r.need_by ? UI.listDate(r.need_by) : ""], [Labels.term("department"), this.esc(r.department_name || r.department || "")],
-        ["Order", this.orderRef(r) ? UI.documentNumber(this.orderRef(r)) : ""], ["Lines", this.esc(this.statusLine(r))],
-        ["Requested by", this.esc(r.requester_name || "")]],
-      trail: this.trail(r), primary, more,
-    })}<div data-mr-form></div>${UI.tabs("mrTabs", [
+      facts: [["Production order", this.orderRef(r) ? UI.documentNumber(this.orderRef(r)) : ""],
+        ["Needed by", r.need_by ? UI.listDate(r.need_by) : ""], [Labels.term("department"), this.esc(r.department_name || r.department || "")],
+        ["Place", this.esc(r.location_name || "")], ["Parts", this.esc(this.statusLine(r))]],
+      more,
+    })}${this.trail(r, primary)}<div data-mr-form></div>${UI.tabs("mrTabs", [
       { key: "items", label: "Items", html: items }, { key: "planning", label: "Planning", html: planning },
       { key: "tracker", label: "Tracker", html: UI.card({ body: this.tracker(r) }) }, OpsKit.historyTab(),
     ], "items")}</div>`;
   },
 
-  /** The request's trail: stock check, stock set aside, what had to be bought, the issue to production. */
-  trail(r) {
+  /** How many parts are set aside, and how many have a request or order still to come (from the lines' own supply). */
+  partCounts(r) {
+    const lines = r.lines || [];
+    const kinds = (line) => new Set((line.supply || []).map((part) => part.doc_type));
+    return { setAside: lines.filter((line) => Number(line.reserved_qty) > 0 && Number(line.short) === 0).length,
+      noPo: lines.filter((line) => kinds(line).has("request") && !kinds(line).has("po")).length,
+      ordered: lines.filter((line) => kinds(line).has("po")).length };
+  },
+
+  /**
+   * The request's trail card: requested, stock check, stock set aside, what had to be bought, the issue to production. The
+   * status line carries the page's one action ("Stock check SC-000001 to confirm · 4 parts still being bought"); without an
+   * action for this person there is no line.
+   */
+  trail(r, action = "") {
     const lines = r.lines || [];
     const lacking = lines.filter((line) => Number(line.lacking_qty) > 0);
     const confirmed = Boolean(r.store_check_status) && r.store_check_status !== "proposed";
+    const toConfirm = r.status === "open" && r.store_check_status === "proposed";
     const buys = [...new Set(lines.flatMap((line) => line.requests || []))];
     const issued = lines.some((line) => Number(line.issued_qty) > 0);
-    return OpsKit.trail([
-      { name: "Requested", done: true, lines: [r.created_at ? UI.listDate(OpsKit.day(r.created_at)) : ""].filter(Boolean) },
-      { name: "Stock check", done: confirmed || this.setAside(r), now: r.status === "open" && r.store_check_status === "proposed",
-        lines: r.store_check_status === "proposed" ? ["to confirm"] : [], bad: ["sent_back", "rejected"].includes(r.store_check_status),
-        href: r.store_check_no && typeof StoreCheckView !== "undefined" ? StoreCheckView.href(r.store_check_no) : "" },
-      { name: "Stock set aside", done: !lacking.length && this.setAside(r), part: this.setAside(r) && lacking.length > 0 },
-      (buys.length || lacking.length > 0) && { name: "Purchase request", doneName: "Purchase requested",
-        done: lacking.length > 0 && lacking.every((line) => (line.requests || []).length), part: buys.length > 0, lines: buys.map((no) => this.esc(no)) },
+    const { setAside, noPo, ordered } = this.partCounts(r);
+    const mine = toConfirm && this.canManage;
+    const bought = noPo + ordered;
+    const status = action && mine
+      ? OpsKit.statusLine([{ b: `Stock check ${r.store_check_no} to confirm` }, bought && `${plural(bought, "part")} still being bought`])
+      : action ? OpsKit.statusLine([{ b: "Ready to issue" }, `${plural(setAside, "part")} set aside`]) : "";
+    return OpsKit.trailCard([
+      { name: "Request", done: true, lines: [r.created_at ? UI.listDate(OpsKit.day(r.created_at)) : "", r.requester_name && OpsKit.person(r.requester_name)].filter(Boolean) },
+      { name: "Stock check", done: confirmed || this.setAside(r), now: toConfirm, bad: ["sent_back", "rejected"].includes(r.store_check_status),
+        href: r.store_check_no && typeof StoreCheckView !== "undefined" ? StoreCheckView.href(r.store_check_no) : "",
+        lines: toConfirm ? ["To confirm", mine && OpsKit.withWho(Auth.me?.display_name)].filter(Boolean) : [] },
+      { name: "Set aside", done: !lacking.length && this.setAside(r), part: this.setAside(r) && lacking.length > 0,
+        lines: this.setAside(r) ? [`${setAside} of ${plural(lines.length, "part")} set aside`] : [] },
+      (buys.length || lacking.length > 0) && { name: "Purchase", done: lacking.length > 0 && ordered >= lacking.length,
+        part: bought > 0, lines: [bought ? `${plural(bought, "part")} ${ordered && !noPo ? "on order" : "approved"}` : "", noPo ? "No PO yet" : "", ...buys.map((no) => this.esc(no))].filter(Boolean) },
       { name: "Issue", doneName: "Issued", done: r.status === "issued", part: issued },
-    ], { label: "Material request progress", stopped: r.status === "cancelled" });
+    ], { label: "Material request progress", stopped: r.status === "cancelled", status, action });
   },
 
   /** The documents of this request as the Tracker: the production order, the stock check, purchases and orders. */
@@ -412,7 +440,7 @@ const MaterialRequestsView = {
     if (!r.lines.length) return UI.recordEmpty("No items recorded.");
     return `<div class="table-wrap" data-mr-items>
           <table class="data-table" aria-label="Items">
-            <thead><tr><th scope="col">Item</th><th scope="col" class="num">Needed</th><th scope="col" class="num">Set aside</th><th scope="col" class="num">Issued</th><th scope="col" class="num">Short</th><th scope="col" class="num">Arriving late</th><th scope="col">Asked for</th>${this.canIssue(r) ? '<th scope="col">Batch</th>' : ""}</tr></thead>
+            <thead><tr><th scope="col">Item</th><th scope="col" class="num">Needed</th><th scope="col" class="num">Set aside</th><th scope="col" class="num">Issued</th><th scope="col" class="num">Short</th><th scope="col" class="num">Arriving late</th><th scope="col">Asked for</th><th scope="col">Where it stands</th>${this.canIssue(r) ? '<th scope="col">Batch</th>' : ""}</tr></thead>
             <tbody>
               ${r.lines.map((l) => `
                 <tr data-mr-item="${this.esc(l.line_no)}">
@@ -424,11 +452,28 @@ const MaterialRequestsView = {
                   <td class="num">${Number(l.short) === 0 ? `<span class="cell-muted">—</span>` : `<strong>${this.esc(formatQty(l.short))}</strong>`}</td>
                   <td class="num">${Number(l.at_risk_qty) === 0 ? `<span class="cell-muted">—</span>` : this.esc(formatQty(l.at_risk_qty))}</td>
                   <td class="cell-muted">${this.askedFor(l)}${canManage && r.status === "open" && (l.causes || []).includes("safety_stock") ? `<div><button type="button" class="btn btn-sm" data-safety="${i}:${l.line_no}">Use safety stock</button></div>` : ""}${l.last_rejected ? `<div>${UI.documentNumber(l.last_rejected)} was rejected. Run the stock check to review it.</div>` : ""}</td>
+                  <td data-label="Where it stands">${this.standsText(l, r)}</td>
                   ${this.canIssue(r) ? `<td data-mr-batches="${this.esc(l.item_code)}" title="No open batch at this location"><span class="cell-muted">—</span></td>` : ""}
                 </tr>`).join("")}
             </tbody>
           </table>
         </div>`;
+  },
+
+  /**
+   * Where a part stands, in plain words (never a chip): what is set aside or issued, and for the rest what the lines' own supply
+   * says: a request being sourced is "Approved, no PO yet", a quotation request "Quotes asked", an order "On order".
+   */
+  standsText(line, request = {}) {
+    // until the stock check is confirmed nothing is set aside, so "Short" would be a guess
+    if (request.store_check_status === "proposed") return "To confirm";
+    const need = Number(line.need_qty);
+    const kinds = new Set((line.supply || []).map((part) => part.doc_type));
+    // one phrase: what is still to come beats "Set aside" (the Set aside column already says how much)
+    const coming = kinds.has("po") ? "On order" : kinds.has("rfq") ? "Quotes asked" : kinds.has("request") ? "Approved, no PO yet" : "";
+    const words = [Number(line.issued_qty) >= need && need > 0 ? "Issued" : coming || (Number(line.reserved_qty) > 0 ? "Set aside" : ""),
+      Number(line.short) > 0 && !kinds.size && !Number(line.reserved_qty) ? "Short" : ""].filter(Boolean);
+    return words.length ? this.esc(words.join(" · ")) : '<span class="cell-muted">—</span>';
   },
 
   async loadBatches(root, row) {
@@ -448,13 +493,13 @@ const MaterialRequestsView = {
     });
   },
 
-  /** The request's lines in counts: "6 lines · 2 short · 1 late". */
+  /** The request's parts in counts: "6 parts · 2 short · 1 late". */
   statusLine(r) {
     const n = r.lines.length;
-    if (r.status !== "open") return plural(n, "line");
+    if (r.status !== "open") return plural(n, "part");
     const short = r.lines.filter((l) => Number(l.short) !== 0).length;
     const late = r.lines.filter((l) => Number(l.at_risk_qty) !== 0).length;
-    return [plural(n, "line"), short && `${short} short`, late && `${late} late`].filter(Boolean).join(" · ");
+    return [plural(n, "part"), short && `${short} short`, late && `${late} late`].filter(Boolean).join(" · ");
   },
 
   // What is still coming for a line: each document with its date, and whether it comes in time.

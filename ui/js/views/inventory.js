@@ -19,7 +19,7 @@ const InventoryView = {
     stockout: "Out of stock",
     all_reserved: "All set aside",
     below_safety: "Below safety stock",
-    reorder: "At reorder level",
+    reorder: "Below reorder level",
     covered: "On order",
     over_max: "Over maximum",
     ok: "In stock",
@@ -39,6 +39,8 @@ const InventoryView = {
   // the statuses that need a person to look at the item: a covered line waits for supply, not for a decision
   REORDER_STATUSES: ["negative", "stockout", "all_reserved", "below_safety", "reorder", "covered"],
   POLICY: { minmax: "Min/max", rop: "Reorder level", none: "No reorder policy" },
+  // the statuses the stock list draws as a pill (the rest read as plain words)
+  PILL_STATUSES: ["negative", "stockout", "below_safety"],
   // the stock a person must act on (a line covered by an order waits for supply, not for a decision)
   ACT_STATUSES: ["negative", "stockout", "all_reserved", "below_safety", "reorder"],
   // The batches read sends dates, not an expiry state or a warning window. This only marks a row for a person; no
@@ -60,6 +62,7 @@ const InventoryView = {
   },
 
   async render(container, params = {}) {
+    OpsKit.loadStyles();
     const section = params.workSection || params.tab || "stock";
     this.batchId = params.batch || "";
     this.stockItem = section === "stock" ? params.item || "" : "";
@@ -73,12 +76,9 @@ const InventoryView = {
     this.transferLocations = [];
     this.restockItems = new Map();
     this.canRestock = Auth.can("material.manage", "replenishment.run");
-    const mayCheck = typeof Auth !== "undefined" && Auth.can("material.manage");
     // Batches require stock.view.
     this.mayRead = typeof Auth !== "undefined" && Auth.can("stock.view");
     const reviewAction = this.canRestock ? '<button type="button" class="btn btn-primary" id="invReview"><i class="ti ti-list-check" aria-hidden="true"></i>Check what to reorder</button>' : "";
-    const related = (this.mayRead ? '<a class="btn btn-sm" href="#/shortages">Shortages</a>' : "") +
-      (mayCheck ? '<a class="btn btn-sm" href="#/store-check">Stock checks</a>' : "");
     const tabs = UI.tabParts("invTabs", [
       { key: "stock", label: "Stock", html: this.stockTabHtml() },
       { key: "reorder", label: "Below reorder level", html: `
@@ -101,7 +101,7 @@ const InventoryView = {
         <div>
           <h1>${section === "reorder" ? "Below reorder level" : "Inventory"}</h1>
         </div>
-        ${UI.pageActions(reviewAction, related)}
+        ${UI.pageActions(reviewAction, "")}
       </div>
       <div id="invRestockResult"></div>
       <div class="page-header-row" style="align-items:center;flex-wrap:wrap">
@@ -241,20 +241,9 @@ const InventoryView = {
   },
 
   fillControls(data) {
+    // the counts are the chips' own: no stray sentence beside the tabs
     const stats = document.getElementById("invStats");
-    if (stats) {
-      const by = data.summary.by_status || {};
-      const attention = ["negative", "stockout", "all_reserved", "below_safety", "reorder"].reduce((n, k) => n + (by[k] || 0), 0);
-      // the point first, in one line: a row of four cards would push the list off a phone's first screen
-      const parts = [];
-      if (by.stockout) parts.push(plural(by.stockout, "stockout"));
-      if (by.all_reserved) parts.push(`${plural(by.all_reserved, "line")} fully reserved`);
-      if (by.negative) parts.push(`${plural(by.negative, "line")} with negative books`);
-      if (by.below_safety) parts.push(`${by.below_safety} below safety stock`);
-      if (by.reorder) parts.push(`${by.reorder} at the reorder level`);
-      stats.textContent = attention ? parts.join(" · ") : "";
-      stats.hidden = !attention;
-    }
+    if (stats) stats.hidden = true;
     const loc = document.getElementById("invLocation");
     (data.locations || []).forEach((l) => { this.places[l.code] = l.name; });
     if (loc && loc.options.length === 1) {
@@ -275,10 +264,11 @@ const InventoryView = {
     const chips = document.querySelector("[data-stock-chips]");
     if (chips && status) {
       const by = data.summary.by_status || {};
-      chips.innerHTML = UI.filterChips({ label: "Stock status", items: [
-        ["all", "All", data.summary.total], ["stockout", "Out of stock", by.stockout || 0],
+      // All first, then the worst: what runs out soon, what is below its reorder level, then the rest
+      chips.innerHTML = UI.filterChips({ label: "Stock status", allFirst: true, items: [
+        ["all", "All", data.summary.total],
         ["runs_out", "Runs out soon", this.allLines.filter((line) => line.runs_out_on > businessToday()).length],
-        ["reorder", "At reorder level", by.reorder || 0],
+        ["reorder", "Below reorder level", by.reorder || 0], ["stockout", "Out of stock", by.stockout || 0],
         ["on_hold", "On hold", this.allLines.filter((line) => line.holds > 0).length], ["over_max", "Over maximum", by.over_max || 0],
       ].map(([key, label, count]) => ({ key, label, count, active: (this.filter.status || "all") === key })) });
       UI.bindFilterChips(chips.querySelector(".suite-filters"), (key) => {
@@ -311,6 +301,12 @@ const InventoryView = {
     badge.classList.toggle("is-hot", !!hot);
   },
 
+  /** Where a line sits in the worst-first order: what runs out soon, then what is below its reorder level, then `ORDER`. */
+  worst(line) {
+    if (line.runs_out_on > businessToday()) return 0;
+    return line.status === "reorder" ? 1 : 2 + this.ORDER.indexOf(line.status);
+  },
+
   /** The shelf at each place, worst first. The row buttons open one form at a time above this table. */
   stockTable() {
     const wrap = document.getElementById("tableWrap");
@@ -320,7 +316,7 @@ const InventoryView = {
     const lines = (this.allLines || [])
       .filter((l) => this.filter.status === "runs_out" ? l.runs_out_on > businessToday() :
         this.filter.status === "on_hold" ? l.holds > 0 : !this.filter.status || l.status === this.filter.status)
-      .sort((a, b) => this.ORDER.indexOf(a.status) - this.ORDER.indexOf(b.status) || a.item_code.localeCompare(b.item_code));
+      .sort((a, b) => this.worst(a) - this.worst(b) || a.item_code.localeCompare(b.item_code));
     this.lines = lines;
     this.stockSearch = null;
     if (this.stockItem) {
@@ -339,23 +335,25 @@ const InventoryView = {
       wrap.innerHTML = UI.emptyState({ title: "No stock matches this filter", icon: "ti-filter" });
       return;
     }
+    // one place on the list: the Place column would only repeat itself, and the item gets its room back
+    const manyPlaces = new Set((this.allLines || []).map((line) => line.location_code)).size > 1;
     wrap.innerHTML = UI.dataTable({
       label: "Stock by place", open: true, worklist: true, empty: "No matching stock",
       columns: [
-        { key: "item", label: "Item" }, { key: "place", label: "Place", type: "person" },
+        { key: "item", label: "Item" }, ...(manyPlaces ? [{ key: "place", label: "Place", type: "person" }] : []),
         { key: "on_hand", label: "On hand", type: "qty" }, { key: "reserved", label: "Set aside", type: "qty" },
-        { key: "on_order", label: "On order", type: "qty" }, { key: "days_of_cover", label: "Days left", type: "qty" },
+        { key: "on_order", label: "On order", type: "qty" }, { key: "days_of_cover", label: "Days left", type: "count", width: 88 },
         { key: "reorder_point", label: "Reorder level", type: "qty", width: 100 },
         { key: "status", label: "Status", type: "status" }, UI.nextStepColumn(),
       ],
       rows: lines.map((line, index) => ({
         key: index, values: { ...line, item: line.item_name, place: line.location_name || line.location_code },
         cells: {
-          item: UI.recordButton(line.item_name || line.item_code, line.item_code),
+          item: UI.recordButton(`${line.item_name || line.item_code} · ${line.item_code}`),
           place: UI.tableText(line.location_name || this.places[line.location_code] || "—"),
           on_hand: this.qty(line.on_hand, line.uom), reserved: this.qty(line.reserved), on_order: this.qty(line.on_order),
           days_of_cover: this.daysLeft(line),
-          reorder_point: line.reorder_point == null ? UI.tableText("Not set", "cell-muted") : this.qty(line.reorder_point),
+          reorder_point: line.reorder_point == null ? "—" : this.qty(line.reorder_point),
           status: this.statusText(line),
           actions: this.stockStep(line),
         },
@@ -394,12 +392,15 @@ const InventoryView = {
   /** The status in words; a chip only for stock a person must act on, the run-out forecast on hover. */
   statusText(line) {
     const runsOut = line.runs_out_on > businessToday();
-    const act = this.ACT_STATUSES.includes(line.status) || runsOut;
-    return OpsKit.status(this.statusWord(line), { act, tone: this.TONE[line.status] || "waiting",
+    // a pill only for stock that runs out or is out; "All set aside" and "Below reorder level" are plain words in the list
+    const act = runsOut || this.PILL_STATUSES.includes(line.status);
+    return OpsKit.status(this.statusWord(line), { act, tone: runsOut ? "waiting" : this.TONE[line.status] || "waiting",
       reason: runsOut ? "Projected to run out on " + UI.date(line.runs_out_on) : "" });
   },
 
   statusWord(line) {
+    // a line that will run out is called that, whatever else its status says: it is the one thing the store acts on first
+    if (line.runs_out_on > businessToday()) return "Runs out soon";
     return this.LABELS[line.status] || UI.sentenceCase(String(line.status || "").replace(/_/g, " "));
   },
 

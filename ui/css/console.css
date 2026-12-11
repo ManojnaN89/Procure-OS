@@ -242,7 +242,7 @@ button.nav-item[aria-expanded="false"] [data-nav-disclosure] { transform: rotate
 .receipt-inbound-tools [data-filter-key="overdue"] span,
 .receipt-compact-table .receipt-late { color: var(--color-danger); font-weight: 600; }
 .receipt-compact-table .suite-table td { padding-block: 8px; }
-.receipt-compact-table [data-column="actions"] { text-align: right; white-space: nowrap; }
+.receipt-compact-table [data-column="actions"] { white-space: nowrap; }
 .receipt-compact-table [data-column="actions"] .btn + .btn { margin-left: 6px; }
 .receipt-trail {
   display: flex;

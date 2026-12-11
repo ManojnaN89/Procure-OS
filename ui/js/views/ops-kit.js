@@ -91,9 +91,54 @@ const OpsKit = {
     return UI.statusChip(text, tone, { act: true, reason });
   },
 
-  /** Styles of an Operations record page: the record page trail and the few Operations rules (css/ops-pages.css). */
+  /**
+   * Styles of an Operations page: the record page trail, the few Operations rules (css/ops-pages.css) and, for now, the
+   * flush table card and the trail card that css/finance.css draws (kit gap: they belong in kit.css).
+   */
   loadStyles() {
-    UI.loadStyles("/css/record-page.css", "/css/ops-pages.css");
+    UI.loadStyles("/css/record-page.css", "/css/ops-pages.css", "/css/finance.css");
+  },
+
+  /**
+   * The trail of a record as the card of design system section 5 (style A), built by `FinKit.trailCard`. Steps are the ones
+   * `trail` takes ({ name, doneName, done, now, part, bad, skipped, href, lines, title }). A step that does not apply
+   * (`skipped`) is left out. `status` is the one sentence under the hairline (`statusLine`) and `action` the page's one
+   * primary button; with neither, the card has no status line (nothing is said twice).
+   */
+  trailCard(steps, { label = "Progress", stopped = false, status = "", action = "" } = {}) {
+    const given = steps.filter((step) => step && !step.skipped);
+    const last = given.map((step) => Boolean(step.done)).lastIndexOf(true);
+    const list = given.map((step, at) => ({ ...step, done: !step.now && (Boolean(step.done) || at < last) }));
+    const marked = list.findIndex((step) => step.now);
+    const now = stopped ? -1 : marked >= 0 ? marked : list.findIndex((step) => !step.done);
+    const drawn = list.map((step, at) => ({
+      name: step.done && step.doneName ? step.doneName : step.name, href: step.href, title: step.title, lines: step.lines,
+      state: step.bad ? (stopped ? "stop" : "late") : step.done ? "done" : step.part ? "part" : at === now ? "now" : "todo",
+    }));
+    const html = FinKit.trailCard({ label, steps: drawn, status, action });
+    return status || action ? html : html.replace(/<div class="fin-status-line"><p><\/p><\/div>/, "");
+  },
+
+  /** A person on a line of a trail, as HTML: "You" for the viewer's own name, else the name. */
+  person(name) {
+    const who = UI.you(name);
+    return escapeHtml(who === "you" ? "You" : who);
+  },
+
+  /** "With you" or "With Neha Kulkarni" on a line of a trail, as HTML. */
+  withWho(name) {
+    return escapeHtml(UI.withWho(name));
+  },
+
+  /**
+   * The sentence of a status line: parts are plain text, or { b } (the state, 600), { red } (lateness, a problem) or
+   * { with } (who has it, muted). Joined with " · "; all escaped here.
+   */
+  statusLine(parts) {
+    const esc = escapeHtml;
+    return parts.filter(Boolean).map((part) => typeof part === "string" ? esc(part)
+      : part.b ? `<b>${esc(part.b)}</b>` : part.red ? `<span class="is-red">${esc(part.red)}</span>`
+      : `<span class="is-with">${esc(part.with)}</span>`).join(" · ");
   },
 
   /**

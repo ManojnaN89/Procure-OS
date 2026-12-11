@@ -13,3 +13,14 @@
 /* Material request items: words start-aligned, quantities end-aligned, every cell at the top of its row */
 [data-mr-items] :is(th, td) { text-align: start; vertical-align: top; }
 [data-mr-items] :is(th, td).num { text-align: end; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* A card holding a table: no padding, the table flush; the first and last cells keep 16 (design system section 3) */
+.ops-flush { padding: 0; }
+.ops-flush .suite-table-scroll { border: 0; border-radius: 0; }
+.ops-flush .suite-table :is(th, td):first-child { padding-inline-start: var(--space-4); }
+.ops-flush .suite-table :is(th, td):last-child { padding-inline-end: var(--space-4); }
+
+/* The chips over the parts of a stock check */
+.ops-parts-chips { padding: var(--space-3) var(--space-4); }
+.ops-parts-chips .suite-filters { margin: 0; }
+.ops-flush .suite-table .is-red { color: var(--color-danger-text); font-weight: var(--weight-medium); }

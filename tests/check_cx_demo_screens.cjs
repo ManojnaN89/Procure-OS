@@ -155,7 +155,7 @@ test("the production order opens safe purchase status and shows partial progress
   });
   const plural = (number, noun) => `${number} ${noun}${number === 1 ? "" : "s"}`;
   const view = load("views/plan-tracker.js", "PlanTrackerView", {
-    Auth: auth, plural, UI, OpsKit: load("views/ops-kit.js", "OpsKit", { UI, escapeHtml }),
+    Auth: auth, plural, UI, OpsKit: load("views/ops-kit.js", "OpsKit", { UI, escapeHtml, FinKit: load("views/fin-kit.js", "FinKit", { UI, escapeHtml }) }),
   });
   assert.equal(view.detailLink("#/purchase-orders/PO-1"), "");
   assert.equal(view.detailLink("#/mrp/MRP-1"), "");
@@ -166,11 +166,11 @@ test("the production order opens safe purchase status and shows partial progress
     { name: "Parts received", progress: [8, 10] },
     { name: "Ready to build" },
   ]);
-  assert.match(trail, /rec-train-compact/, "the one-line trail of the record header");
-  assert.match(trail, /✓/);
-  assert.match(trail, /class="is-now is-part"/, "8 of 10 parts received: the current step, half done");
+  assert.match(trail, /fin-trail-card/, "the trail card of the record page");
+  assert.match(trail, /class="is-done"[^]*From the ERP/, "the ERP file reads From the ERP");
+  assert.match(trail, /class="is-part"[^>]*aria-current="step"/, "8 of 10 parts received: the current step, half done");
   assert.match(trail, /8 of 10 parts/);
-  assert.match(trail, /is-todo[^]*?aria-hidden="true"><\/span>/);
+  assert.match(trail, /class="is-todo"/);
 });
 
 test("supplier returns opens a populated tab and skips claims without permission", async () => {

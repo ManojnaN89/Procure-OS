@@ -1528,10 +1528,10 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         form.get_by_label(re.compile(r"^Rejected:")).fill("1")
         expect(form.get_by_label(re.compile(r"^Accepted:"))).to_have_value("9")  # the other figure follows
         expect(form.locator(".insp-check")).to_contain_text("Adds up")
-        form.get_by_role("button", name="Confirm inspection", exact=True).click()
+        quality.get_by_role("button", name="Record inspection", exact=True).click()
         expect(form.locator("#inspectNote")).to_contain_text("Give the reason")  # a rejection needs its reason
         form.get_by_label(re.compile(r"^Rejection reason:")).fill("Cracked race")
-        form.get_by_role("button", name="Confirm inspection", exact=True).click()
+        quality.get_by_role("button", name="Record inspection", exact=True).click()
         verdict = quality.locator("dialog.suite-confirm")
         expect(verdict).to_contain_text("accept 9 pcs, reject 1 pcs (Cracked race)")
         verdict.get_by_role("button", name="Confirm", exact=True).click()  # the dialog's default label
@@ -2029,14 +2029,14 @@ def test_the_store_receives_on_the_order_page_and_quality_inspects_on_the_receip
         expect(form.locator(".insp-check").first).to_contain_text("Adds up")
         form.get_by_label(re.compile(r"^Rejected: Impeller 1 HP")).fill("")
         expect(form.locator(".insp-check").first).to_contain_text("Must add up to 10 pcs")
-        form.get_by_role("button", name="Confirm inspection", exact=True).click()
+        quality.get_by_role("button", name="Record inspection", exact=True).click()
         expect(form.locator("#inspectNote")).to_contain_text("must add up to 10 pcs")
         form.get_by_label(re.compile(r"^Rejected: Impeller 1 HP")).fill("3")
-        form.get_by_role("button", name="Confirm inspection", exact=True).click()
+        quality.get_by_role("button", name="Record inspection", exact=True).click()
         expect(form.locator("#inspectNote")).to_contain_text("Give the reason")
         for name in ("Impeller 1 HP", "Impeller 0.5 HP"):
             form.get_by_label(f"Rejection reason: {name}", exact=True).fill("Cracked vane")
-        form.get_by_role("button", name="Confirm inspection", exact=True).click()
+        quality.get_by_role("button", name="Record inspection", exact=True).click()
         verdict = quality.locator("dialog.suite-confirm")
         expect(verdict).to_contain_text("Impeller 1 HP: accept 7 pcs, reject 3 pcs (Cracked vane)")
         verdict.get_by_role("button", name="Confirm", exact=True).click()  # the dialog's default label
