@@ -115,3 +115,13 @@ def record_use(
                "extra": None if extra is None else str(extra), **facts},
         reason=require_reason(reason), rule_version=rule.label,
     )  # fmt: skip
+
+
+def record_manager_use(db: Session, actor: Actor, proposal_id: int, record: str, what: str, rule: str) -> None:
+    """A decision that is always the Manager's (a waived must-have, a related supplier, a stoppage risk, a price rise on
+    a contract item) and was taken: one audit row, with the deciding note, for the Admin's list. Does not commit."""
+    note = db.execute(text("select decision_note from proposal where id = :i"), {"i": proposal_id}).scalar()
+    audit.record(
+        db, actor, MANAGER_USED, "small_decision", record, after={"what": what, "proposal": proposal_id},
+        reason=(note or "").strip() or "no note", rule_version=rule[:200],
+    )  # fmt: skip

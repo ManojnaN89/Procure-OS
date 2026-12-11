@@ -70,9 +70,7 @@ def award_other(extra: Decimal, recommended_total: Decimal, award_value: Decimal
     return Verdict(BUYER, True, "inside the buyer's limit", pct, extra)
 
 
-def late_quote(
-    days_late: int, award_value: Decimal, cover_days: Decimal | None, lim: dict[str, Decimal]
-) -> Verdict:
+def late_quote(days_late: int, award_value: Decimal, cover_days: Decimal | None, lim: dict[str, Decimal]) -> Verdict:
     """A late quote. With stock cover for the days late: the buyer up to the days and value limits, else Operations.
     Without cover (or no use measured, so the cover is unknown) production would wait: the Manager."""
     if cover_days is None or cover_days < D(days_late):
