@@ -9,6 +9,12 @@
 .hb-date { font-size: var(--text-sm); color: var(--color-text-muted); }
 
 .hb-main { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
+/* the work list, and beside it the 320 px "Coming up" column (design system section 4) */
+.hb-grid { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: var(--space-4); align-items: start; }
+.hb-coming .hb-card-head { gap: var(--space-2); justify-content: flex-start; align-items: baseline; }
+.hb-coming .hb-sub { font-size: var(--type-label, 12px); }
+.hb-coming tbody tr[data-row-key] { cursor: pointer; }
+@media (max-width: 1100px) { .hb-grid { grid-template-columns: minmax(0, 1fr); } }
 
 .hb-card { padding: 0; overflow: hidden; }
 .hb-card-head {

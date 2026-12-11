@@ -1513,7 +1513,10 @@ const RequisitionsView = {
   },
 
   budgetSummary(r) {
-    const routing = r.approval?.routing ? `<p data-approval-routing>${this.esc(r.approval.routing)}</p>` : "";
+    // the rule that put the request with its approver, in plain words; the code is on hover (owner, 11 Dec)
+    const step = (r.approval?.steps || []).find((s) => s.status === "pending" && s.rule_words) || r.approval;
+    const rule = step?.rule_words ? `<p data-approval-rule title="${this.esc(step.rule_label || "")}">${this.esc(step.rule_words)}</p>` : "";
+    const routing = rule + (r.approval?.routing ? `<p data-approval-routing>${this.esc(r.approval.routing)}</p>` : "");
     const budgets = (r.approval?.budget || []).filter((b) => b.status !== "unchecked");
     const outside = r.approval?.budget_outside || [];
     if (!budgets.length && !outside.length && !r.approval?.budget_empty) return routing;
@@ -1707,7 +1710,7 @@ const RequisitionsView = {
       wrap.innerHTML = UI.dataTable({ label: "Forward buys", open: true, minWidth: 625,
         columns: [{ key: "item", label: "Proposal" }, { key: "location", label: "Location" },
           { key: "quantity", label: "Quantity", numeric: true }, { key: "saving", label: "Net saving", numeric: true },
-          { key: "status", label: "Status" }, { key: "actions", label: "", sort: false }],
+          { key: "status", label: "Status" }, { key: "actions", label: "Action", sort: false }],
         rows: shown.map((f) => {
           const qty = f.accepted_qty ?? f.qty;
           const saving = f.accepted_net_saving ?? f.net_saving;
@@ -2308,6 +2311,7 @@ const RequisitionsView = {
   },
 
   approvalRule(rule) {
+    if (rule.rule_words) return rule.rule_words;
     return rule.rule_code ? `${UI.ruleWords(rule.rule_code)}${rule.rule_version == null ? "" : `, version ${rule.rule_version}`}` : "";
   },
 
@@ -2571,7 +2575,7 @@ const RequisitionsView = {
     })[row.stage] || r.requester_name;
     return [
       ["Requested by", this.esc(r.requester_name)], ["Needed by", UI.date(r.need_by)], ["Deliver to", this.esc(r.location_name)],
-      ["With", this.esc(owner)], ["Next step", this.esc(row.next)],
+      ["With", this.esc(UI.you(owner))], ["Next step", this.esc(row.next)],
     ];
   },
 

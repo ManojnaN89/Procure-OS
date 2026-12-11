@@ -359,7 +359,7 @@ const ConfigurationAutomationView = {
       { key: "confidence", label: "Min. confidence", width: 113, numeric: true },
       { key: "errors", label: "Max. error rate", width: 115, numeric: true },
       { key: "actions30", label: "Last 30 days", width: 115, numeric: true },
-      { key: "actions", label: "", width: 150, sort: false }];
+      { key: "actions", label: "Action", width: 150, sort: false }];
     const rows = [...decisions.values()].map((row) => {
       const code = row.decision_type;
       const po = code === "po.send";
@@ -404,7 +404,7 @@ const ConfigurationAutomationView = {
     if (result.status !== "fulfilled") return SettingsView.failedCard("AI capabilities", result);
     const columns = [{ key: "capability", label: "Capability" }, { key: "state", label: "State", width: 94 },
       { key: "decisions", label: "Decisions" }, { key: "work", label: "Open work", width: 155 },
-      { key: "actions", label: "", width: 150, sort: false }];
+      { key: "actions", label: "Action", width: 150, sort: false }];
     const nouns = { jobs: "job", workflows: "workflow", runs: "run", recommendations: "recommendation" };
     const rows = result.value.capabilities.map((row) => {
       const history = canAudit ? { area: "capability", key: row.code } : null;

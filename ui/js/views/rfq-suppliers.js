@@ -54,7 +54,7 @@ function suppliersCard(r) {
   const columns = [
     { key: "supplier", label: "Supplier" }, { key: "sent", label: "Sent" }, { key: "reminded", label: "Reminded" },
     { key: "reply", label: "Reply" }, { key: "quote", label: "Quote, delivered", numeric: true }, { key: "portal", label: "Portal" },
-    { key: "actions", label: "Actions", sort: false },
+    { key: "actions", label: "Action", sort: false },
   ];
   const rows = r.suppliers.map((s) => {
     const quote = quotes.get(s.code);

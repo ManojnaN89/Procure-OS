@@ -277,7 +277,7 @@ const WorkRecommendations = {
         this.groups[card.subject.type] || "Other recommendations")].map(([label, cards]) => UI.card({
         title: label, sub: plural(cards.length, "recommendation"),
         body: UI.dataTable({ label, minWidth: 530, columns: [
-          { key: "recommendation", label: "Recommendation" }, { key: "impact", label: "Impact" }, { key: "actions", label: "" },
+          { key: "recommendation", label: "Recommendation" }, { key: "impact", label: "Impact" }, { key: "actions", label: "Action" },
         ], rows: cards.map((card) => ({ key: card.id, cells: {
           recommendation: `<strong>${escapeHtml(card.title)}</strong>
             <div class="cell-muted">${UI.documentText(UI.displayText(card.advice, { wholeMoney: true }))}</div>

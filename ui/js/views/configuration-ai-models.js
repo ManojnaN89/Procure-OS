@@ -71,7 +71,7 @@ const AIModelsView = {
         body: UI.dataTable({
         label: "Model routes", minWidth: 570, columns: [
           { key: "task", label: "Task" }, { key: "primary", label: "Main model" },
-          { key: "fallbacks", label: "Fallback models" }, { key: "actions", label: "Actions", width: 86, sort: false },
+          { key: "fallbacks", label: "Fallback models" }, { key: "actions", label: "Action", width: 86, sort: false },
         ], rows: taskRows,
       }), foot: '<span class="cell-muted">Models read and draft. Platform rules calculate totals, tax, prices and matches.</span>' })}
       </div><aside class="u-stack" data-ai-usage></aside>

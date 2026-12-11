@@ -316,7 +316,7 @@ test("payment run trail: the current step is named for what it waits for; Bank f
   assert.match(Pay.runPill({ status: "paid" }, { header: true }), /class="pill pill-paid[^>]*>Paid</);
   assert.match(Pay.runPill({ status: "approved" }, { header: true }), /class="pill pill-approved[^>]*>Approved</);
   // the older run panel (the preview from the payments list) keeps its own trail
-  assert.deepEqual(steps(Payments.runStage({ status: "approved" })), ["Proposed:done", "Approved:done", "Bank file:now", "Payment:todo", "Closed:todo"]);
+  assert.deepEqual(steps(Payments.runStage({ status: "approved" })), ["Proposed:done", "Approved:done", "Bank file:now", "Paid:todo"]);
 });
 
 test("invoice record: the status is always the pill; the trail names the step it waits for; Cancel and Reject are the red rows last", () => {

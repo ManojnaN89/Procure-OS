@@ -55,6 +55,8 @@ const HomeBoard = (() => {
     const title = String(item.title || "");
     const lead = /^([^:]{2,60}):\s+(.+)$/.exec(title);
     if (board === "operations") return lead ? lead[2] : title;
+    // the Manager's board names the item: the first part of the server's detail ("Pump shaft", "10 lines, 4 short")
+    if (board === "manager") return String(item.detail || "").split(" · ")[0];
     if (!HAS_SUPPLIER.test(item.record || "")) return "";
     const paid = /^Payment to (.+?) (?:failed|was returned|returned)/i.exec(title);
     if (paid) return paid[1];
@@ -97,9 +99,14 @@ const HomeBoard = (() => {
     } };
   }
 
+  /** The second column: Item for Operations, the Manager and Admin (owner, 11 Dec), Supplier for the Buyer and Finance. */
+  function secondLabel(board) {
+    return ["operations", "manager", "admin"].includes(board) ? "Item" : "Supplier";
+  }
+
   function columns(board) {
     return [{ key: "doc", label: "Document", type: "doc", sort: false },
-      { key: "who", label: board === "operations" ? "Item" : "Supplier", sort: false },
+      { key: "who", label: secondLabel(board), sort: false },
       { key: "issue", label: "Issue", type: "status", width: 168, sort: false },
       UI.nextStepColumn()];
   }
@@ -123,6 +130,20 @@ const HomeBoard = (() => {
       : `<button type="button" class="btn btn-sm" data-hb-all aria-expanded="false">Show all ${total}</button>`}</div>` : "";
     return `<section class="card hb-card" aria-labelledby="hbQueueTitle" data-shown="${shown}" data-hrefs="${esc(JSON.stringify(all.map((r) => r.href)))}">
       <div class="hb-card-head"><div class="hb-title-row"><h2 id="hbQueueTitle">Needs you now</h2><span class="hb-count">${total}</span></div></div>${list}${foot}</section>`;
+  }
+
+  /**
+   * "Coming up": what will come to this person in the next 7 working days, as the server says (`coming_up`: date, what, href);
+   * nothing is added here. One table of date and what; a row opens its record.
+   */
+  function coming(rows = []) {
+    const list = rows.length ? UI.dataTable({ label: "Coming up", worklist: true, open: true,
+      columns: [{ key: "date", label: "Date", type: "date", sort: false }, { key: "what", label: "What", sort: false }],
+      rows: rows.map((row, i) => ({ key: `up${i}`, href: row.href || "", cells: { date: String(row.date || "").slice(0, 10),
+        what: UI.tableText(row.what, "", `${row.what}${row.record ? " · " + row.record : ""}`) } })) })
+      : `<div class="hb-empty">Nothing is coming up.</div>`;
+    return `<section class="card hb-card hb-coming" aria-labelledby="hbComingTitle" data-hrefs="${esc(JSON.stringify(rows.map((row) => row.href || "")))}">
+      <div class="hb-card-head"><div class="hb-title-row"><h2 id="hbComingTitle">Coming up</h2><span class="hb-sub">next 7 working days</span></div></div>${list}</section>`;
   }
 
   /** Rows past the first eight stay hidden until "Show all". */
@@ -209,8 +230,8 @@ const HomeBoard = (() => {
     }
     if (!host.isConnected) return true;
     host.innerHTML = header(data) + figures(data.kpis) +
-      `<div class="hb-main">${queue(data.queue, data, data.recommendations)}
-        ${data.activity === false ? "" : "<div data-hb-autopilot></div>"}</div>`;
+      `<div class="hb-grid"><div class="hb-main">${queue(data.queue, data, data.recommendations)}
+        ${data.activity === false ? "" : "<div data-hb-autopilot></div>"}</div>${coming(data.coming_up)}</div>`;
     const card = host.querySelector("[data-shown]");
     if (card) fold(card);
     host.addEventListener("click", open);
@@ -232,5 +253,5 @@ const HomeBoard = (() => {
     return true;
   }
 
-  return { render, queue, fold, second };
+  return { render, queue, fold, second, coming, secondLabel };
 })();

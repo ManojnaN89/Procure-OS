@@ -17,7 +17,7 @@ const DecisionTrail = (() => {
       step.mine && basis !== checked ? checked : "",
       reason && !(step.mine && basis === reason) && reason !== checked ? reason : "",
       rule && !(step.mine && basis === rule) ? "(" + rule + ")" : "",
-      step.mine && !basis ? "With you" : step.who && !step.mine ? "With " + step.who : "",
+      step.mine && !basis ? "With you" : step.who && !step.mine ? UI.withWho(step.who) : "",
     ].filter(Boolean).join(" · ");
     return esc(result);
   }
@@ -74,7 +74,7 @@ const DecisionTrail = (() => {
     section.innerHTML = `<h2 class="card-title">${title}${record}</h2>
       <div data-trail-steps>${steps.length ? list(collapsed ? steps.slice(-3) : steps) : "<p>No decision steps recorded.</p>"}</div>
       ${collapsed ? '<button type="button" class="btn btn-sm" data-trail-toggle aria-expanded="false">Show all steps</button>' : ""}
-      ${version == null && result.current?.who ? `<p class="decision-trail-current">${esc("Now with " + result.current.who)} · ${esc(result.current.action)}</p>` : ""}`;
+      ${version == null && result.current?.who ? `<p class="decision-trail-current">${esc("Now " + UI.withWho(result.current.who, { lower: true }))} · ${esc(result.current.action)}</p>` : ""}`;
     section.querySelector("[data-trail-toggle]")?.addEventListener("click", (event) => {
       const button = event.currentTarget;
       const show = button.getAttribute("aria-expanded") === "false";

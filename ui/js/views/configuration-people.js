@@ -262,7 +262,7 @@ const ConfigurationPeople = (() => {
       { key: "name", label: "Person" }, { key: "roles", label: "Roles", width: 146 },
       { key: "limits", label: "Approval limits", width: 150 }, { key: "manager", label: "Manager", width: 126 },
       { key: "deputies", label: "Deputy", width: 158 }, { key: "status", label: "Login", width: 80 },
-      { key: "actions", label: "", width: 120, sort: false },
+      { key: "actions", label: "Action", width: 120, sort: false },
     ];
     const query = host.querySelector('[name="search"]')?.value || "";
     const login = host.querySelector('[name="login"]')?.value || "";

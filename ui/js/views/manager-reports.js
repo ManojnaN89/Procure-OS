@@ -128,8 +128,8 @@ const ManagerReportsView = {
 
   money: (value) => UI.compactMoney(value),
   monthName: (key) => new Date(`${key}-01T00:00:00Z`).toLocaleString("en-IN", { month: "short", timeZone: "UTC" }).replace("Sept", "Sep"),
-  table(label, columns, rows, { total = null, open = false } = {}) {
-    const html = UI.dataTable({ label, columns, rows, open, empty: "Nothing to show for this period" });
+  table(label, columns, rows, { total = null, open = false, worklist = false } = {}) {
+    const html = UI.dataTable({ label, columns, rows, open, worklist, empty: "Nothing to show for this period" });
     if (!total) return html;
     return html.replace("</table>", `<tfoot><tr class="mgr-total">${columns.map(({ key, numeric }) =>
       `<td${numeric ? ' class="num"' : ""}>${total[key] ?? ""}</td>`).join("")}</tr></tfoot></table>`);
@@ -182,7 +182,7 @@ const ManagerReportsView = {
       cells: {
         kind: UI.tableText(o.kind_label), subject: UI.tableText(o.subject), spend: UI.moneyCell(o.spend),
         saving: o.saving == null ? '<span class="mgr-muted" title="' + escapeHtml(o.how) + '">—</span>' : `<span title="${escapeHtml(o.how)}">${UI.moneyCell(o.saving)}</span>`,
-        with: o.assigned_to ? escapeHtml(o.assigned_to) : '<span class="mgr-muted">Not assigned</span>',
+        with: o.assigned_to ? escapeHtml(UI.you(o.assigned_to)) : '<span class="mgr-muted">Not assigned</span>',
       },
     }));
     const opportunities = this.card({ title: "Savings opportunities", count: rows.length, cls: "mgr-flush", body: this.table("Savings opportunities", [
@@ -284,6 +284,10 @@ const ManagerReportsView = {
   async team(body) {
     const turn = Router.turn;
     const stuck = await API.getJSON("/api/manager/team/stuck");
+    // what waits for this person is in Approvals, not here (owner, 11 Dec): their own items and their own decisions leave the list
+    await ApprovalsFeed.refresh();
+    const mine = new Set(ApprovalsFeed.rows.flatMap((row) => [row.ref, row.doc_no]));
+    stuck.rows = stuck.rows.filter((r) => UI.you(r.with) !== "you" && !mine.has(r.ref) && !mine.has(r.doc));
     this.stuckData = stuck;
     const seg = ManagerKit.seg(this.TEAM.map(([key, label]) => ({ key, label, count: key === "stuck" ? stuck.rows.length : null })), this.state.team, "Team");
     body.innerHTML = `<div class="mgr-teamseg">${seg}</div><div data-team-body></div>`;
@@ -318,7 +322,7 @@ const ManagerReportsView = {
     const data = await API.getJSON("/api/manager/team/workload");
     const rows = data.groups.flatMap((g) => g.people.map((p) => ({
       key: p.code, group: `${g.label} · ${g.people.length}`,
-      cells: { person: g.key === "roles" ? escapeHtml(p.name) : this.person(p.name), role: p.role, waiting: String(p.waiting),
+      cells: { person: g.key === "roles" ? escapeHtml(this.roleWords(p.name)) : this.person(p.name), role: this.roleWords(p.role), waiting: String(p.waiting),
         overdue: p.overdue ? `<span class="mgr-danger">${p.overdue}</span>` : "0", oldest: String(p.oldest) },
     })));
     const t = data.total;
@@ -348,25 +352,45 @@ const ManagerReportsView = {
     }
   },
 
+  /** The role names the screens show: the plant has Operations and Finance, not a Store or an AP desk. */
+  ROLE_WORDS: { Store: "Operations", "Store team": "Operations", AP: "Finance" },
+  roleWords(name) { return this.ROLE_WORDS[name] || name; },
+
+  /** An invoice is named by our number (PI-…), never the supplier's own; the server's `ref` is ours. */
+  stuckDoc(r) { return r.kind === "invoice" ? r.ref : r.doc; },
+
+  stuckRow(r, oldest) {
+    const key = `${r.kind}:${r.ref}`;
+    const doc = this.stuckDoc(r);
+    const who = this.roleWords(r.with);
+    const bar = ManagerKit.cellBar({ value: r.age, max: oldest, tone: r.late ? "danger" : "", label: plural(r.age, "working day") });
+    return {
+      key, values: { age: r.age, since: r.since },
+      cells: {
+        doc: r.link ? `<a class="suite-cell-text" href="${escapeHtml(r.link)}" title="${escapeHtml(doc)}">${escapeHtml(doc)}</a>` : UI.tableText(doc),
+        what: UI.tableText(r.what, "", `${r.what}${r.next ? " · " + r.next : ""}`),
+        with: UI.tableText(who, "", `${who}${r.role ? " · " + this.roleWords(r.role) : ""}`),
+        since: r.since ? String(r.since).slice(0, 10) : "—",
+        // the bar and the day count sit together under "Stuck for (days)", red once the item is late
+        age: `<span class="mgr-stuckfor${r.late ? " is-late" : ""}" title="${escapeHtml(plural(r.age, "working day"))}">${bar}<span>${escapeHtml(r.age)}</span></span>`,
+        actions: UI.nextStep(r.action === "reassign" && Auth.can("team.reassign") ? "Reassign" : "Remind",
+          { data: { stuckAct: key }, aria: `${r.action === "reassign" ? "Reassign" : "Remind"} ${doc}` }),
+      },
+    };
+  },
+
   async team_stuck(host) {
     const data = this.stuckData;
     const escalated = data.escalated || [];
+    const oldest = Math.max(1, ...data.rows.map((r) => r.age));
     const draw = () => {
       const view = this.state.stuck === "escalated" ? null : data.rows;
       const chips = ManagerKit.seg([{ key: "escalated", label: "Escalated deliveries", count: escalated.length },
         { key: "all", label: "All", count: data.rows.length }], this.state.stuck, "Stuck items");
       host.innerHTML = view ? this.card({ title: "Stuck items", count: view.length, actions: chips, cls: "mgr-flush", body: this.table("Stuck items", [
-        { key: "doc", label: "Number", width: 170 }, { key: "what", label: "What is stuck" }, { key: "with", label: "With", width: 150 },
-        { key: "role", label: "Role", width: 120 }, { key: "age", label: "Days waiting", numeric: true, width: 110 }, { key: "next", label: "What it needs" }],
-        view.map((r) => ({
-          key: `${r.kind}:${r.ref}`,
-          values: { age: r.age },
-          cells: {
-            doc: r.link ? `<a href="${escapeHtml(r.link)}">${escapeHtml(r.doc)}</a>` : escapeHtml(r.doc), what: `<span class="mgr-wrap">${escapeHtml(r.what)}</span>`,
-            with: escapeHtml(r.with), role: escapeHtml(r.role), age: `<span title="${escapeHtml(plural(r.age, "working day"))}">${escapeHtml(r.age)}</span>`,
-            next: `<span class="mgr-wrap is-narrow">${escapeHtml(r.next)}</span>`,
-          },
-        })), { open: true }) })
+        { key: "doc", label: "Document", type: "doc" }, { key: "what", label: "What is stuck" }, { key: "with", label: "With", width: 130 },
+        { key: "since", label: "Since", type: "date" }, { key: "age", label: "Stuck for (days)", type: "count", width: 150 }, UI.nextStepColumn()],
+        view.map((r) => this.stuckRow(r, oldest)), { open: true, worklist: true }) })
         : this.card({ title: "Escalated deliveries", count: escalated.length, actions: chips, cls: "mgr-flush", body: this.escalatedTable(escalated) });
       host.querySelector(".mgr-seg").addEventListener("click", (event) => {
         const pick = event.target.closest("[data-seg]");
@@ -380,6 +404,15 @@ const ManagerReportsView = {
       if (scroll && view) {
         scroll.dataset.bound = "1";
         UI.bindTable(scroll, { onOpen: (key, opener) => this.stuckPanel(host, data, view.find((r) => `${r.kind}:${r.ref}` === key), opener) });
+        // the Action button does what the panel's does: Reassign for a buyer's order, Remind for the rest
+        scroll.addEventListener("click", (event) => {
+          const button = event.target.closest("[data-stuck-act]");
+          if (!button) return;
+          event.stopPropagation();
+          const r = view.find((row) => `${row.kind}:${row.ref}` === button.dataset.stuckAct);
+          if (r?.action === "reassign" && Auth.can("team.reassign")) void this.reassign(r, data.buyers);
+          else if (r) void this.remind(r, button);
+        }, true);
       }
       this.bind(host);
     };
@@ -407,8 +440,8 @@ const ManagerReportsView = {
     if (!r) return;
     const mayReassign = r.action === "reassign" && Auth.can("team.reassign");
     const panel = UI.openPreview(host, {
-      id: "mgr-stuck-panel", title: r.doc, status: r.late ? FinKit.status("Late", { act: true, tone: "blocked" }) : "",
-      facets: [["With", escapeHtml(r.with)], ["Role", escapeHtml(r.role)], ["Waiting", plural(r.age, "working day")]],
+      id: "mgr-stuck-panel", title: this.stuckDoc(r), status: r.late ? FinKit.status("Late", { act: true, tone: "blocked" }) : "",
+      facets: [["With", escapeHtml(this.roleWords(r.with))], ["Role", escapeHtml(this.roleWords(r.role))], ["Waiting", plural(r.age, "working day")]],
       items: `<p>${escapeHtml(r.what)}</p>${r.next ? `<p class="mgr-muted">${escapeHtml(r.next)}</p>` : ""}`, itemsLabel: "What is stuck",
       href: r.link || "",
       footer: mayReassign ? `<button type="button" class="btn btn-primary" data-reassign="${escapeHtml(`${r.kind}:${r.ref}`)}">Reassign</button>`
@@ -420,7 +453,7 @@ const ManagerReportsView = {
 
   async reassign(row, buyers, panel = null) {
     const done = await ManagerKit.ask({
-      title: `Reassign ${row.doc}`, sub: `${row.what.replace(/\.$/, "")} · now with ${row.with}`, confirm: "Reassign",
+      title: `Reassign ${row.doc}`, sub: `${row.what.replace(/\.$/, "")} · now ${UI.withWho(row.with, { lower: true })}`, confirm: "Reassign",
       fields: [
         { name: "to", label: "Buyer", type: "choice", required: true, first: true,
           options: buyers.map((b) => b.code === row.buyer ? { value: b.code, label: b.name, note: "current", disabled: true }

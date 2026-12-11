@@ -98,7 +98,7 @@ const ServicesView = {
       label: "Services to confirm", worklist: true, empty: "Nothing is waiting for your confirmation",
       columns: [
         { key: "no", label: "Order", type: "doc" }, { key: "item", label: "Service" },
-        { key: "qty", label: "Qty", type: "qty" }, { key: "supplier", label: "Supplier", type: "person" },
+        { key: "qty", label: "Qty", type: "qty" }, { key: "supplier", label: "Supplier", type: "supplier" },
         { key: "need", label: "Needed by", type: "date" }, { key: "state", label: "Status", type: "status" },
         ...(priced ? [{ key: "amount", label: "Value", type: "money" }] : []),
         UI.nextStepColumn(),

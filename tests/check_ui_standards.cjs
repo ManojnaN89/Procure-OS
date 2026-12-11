@@ -196,7 +196,7 @@ test("approvals: one inbox for every approver; each row has one Review or View, 
   const DecisionsView = load("views/decisions.js", "DecisionsView", { UI, plural, Auth: { can: () => true }, DashKit: {}, Router: { resolve: () => ({}) } });
   const rows = [
     { type: "requisition", type_label: "Requisition", ref: "PR-1", doc_no: "PR-1", what: "Pump shaft", requested_by: "Neha",
-      value: "150000", due: "2026-12-23", waiting: 3, bulk: true, action: "Approve", href: "#/decision/requisition/PR-1" },
+      value: "150000", due: "2026-12-23", waiting: 3, bulk: true, action: "Approve", why: "Above ₹1 L", rule: "REQ-02 v1", href: "#/decision/requisition/PR-1" },
     { type: "budget_change", type_label: "Budget change", ref: "12", doc_no: "Proposal 12", what: "Packing", requested_by: "Ravi",
       value: "1250000.5", due: "2026-12-20T10:00:00+05:30", waiting: 1, bulk: false, action: "Review", href: "#/decision/budget_change/12" },
   ];
@@ -210,11 +210,18 @@ test("approvals: one inbox for every approver; each row has one Review or View, 
   assert.doesNotMatch(body, /btn-primary|btn-danger|>Approve<|>Reject</, "no decision on a row");
   assert.match(body, /₹1,50,000\.00/);
   assert.match(body, /₹12,50,000\.50/);
-  assert.doesNotMatch(html, /lakh|\d L\b/);
+  assert.doesNotMatch([...html.matchAll(/data-money-paise>([^<]*)</g)].map((m) => m[1]).join(" "), /lakh|\d L\b/, "amounts are never shortened (the rule words are)");
   assert.match(body, /data-value="2026-12-20">20 Dec</, "a due date and time reads as the date");
   assert.match(body, /Budget change · Packing/, "the All tab names a type its number does not say");
-  assert.match(html, /<button type="button" class="btn btn-sm" data-approve-selected disabled>Approve selected<\/button>/, "bulk stays, not primary");
+  assert.doesNotMatch(html, /data-approve-selected|suite-select/, "no tick boxes on All");
+  const requisitions = ApprovalsInbox.tableFor("requisition");
+  assert.match(requisitions, /<button type="button" class="btn btn-sm" data-approve-selected disabled>Approve selected<\/button>/, "bulk only where every kind can be approved together, not primary");
   assert.match(html, /aria-label="Action"/);
+  assert.deepEqual([...html.matchAll(/data-column="\w+" aria-label="([^"]*)"/g)].map((m) => m[1]),
+    ["Document", "What", "Why with you", "Needed by", "Waiting (days)", "Value", "Action"]);
+  assert.match(html, /title="Above ₹1 L · REQ-02 v1"/, "the rule in words, its code on hover only");
+  assert.match(body, /<span title="3 working days">3<\/span>/, "waiting is a number of days");
+  assert.doesNotMatch(body, /\+₹/, "no plus sign on an amount");
 
   const decided = DecisionsView.historyTable([{ kind: "request", id: 1, record: "PR-9", decision: "approved", decided_at: "2026-12-01T09:00:00Z",
     stage: "sourcing", next_owner: "Buyer" }]);

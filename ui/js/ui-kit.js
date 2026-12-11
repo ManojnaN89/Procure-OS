@@ -537,7 +537,7 @@ const UI = {
   },
 
   actionToast({ outcome, number, next, href, detail, kind = "success" }) {
-    const destination = [next?.message, next?.next_owner && `with ${next.next_owner}`].filter(Boolean).join(" ");
+    const destination = [next?.message, next?.next_owner && UI.withWho(next.next_owner, { lower: true })].filter(Boolean).join(" ");
     const documents = Array.isArray(next?.documents) ? next.documents.map((doc) => doc.no).filter(Boolean).join(", ") : "";
     const lead = [number, outcome].filter(Boolean).join(" ");
     this.toast([lead, detail, destination, documents].filter(Boolean).join(" · "),
@@ -865,14 +865,15 @@ const UI = {
     return [...items.filter((item) => !isAll(item)), ...items.filter(isAll)];
   },
 
-  filterChips({ label, items }) {
+  filterChips({ label, items, allFirst = false }) {
     const esc = escapeHtml;
-    items = this.allLast(items);
+    // "All" is last, except on the approvals inbox where the owner put it first (11 Dec): `allFirst` keeps the order given
+    items = allFirst ? items : this.allLast(items);
     const chip = ({ key, label, count, active, description }) =>
       `<button type="button" data-filter-key="${esc(key)}" aria-pressed="${Boolean(active)}"${description ? ` title="${esc(description)}"` : ""}>${esc(label)}
         ${count == null ? "" : `<span>${esc(count)}</span>`}</button>`;
     // six tabs fit; past six the rest fold into More, and "All" stays last, after it
-    const all = items.length > 6 && items.at(-1).label === "All" ? items.at(-1) : null;
+    const all = !allFirst && items.length > 6 && items.at(-1).label === "All" ? items.at(-1) : null;
     const shown = items.length <= 6 ? items : items.slice(0, 5);
     const more = items.length <= 6 ? [] : items.slice(5, all ? -1 : undefined);
     return `<div class="suite-filters" role="group" aria-label="${esc(label)}">${shown.map(chip).join("")}
@@ -1083,6 +1084,30 @@ const UI = {
   supplierName(name, id = "", className = "") {
     const text = String(name ?? "").trim() || "—";
     return this.tableText(text, className, id ? `${id} · ${text}` : text);
+  },
+
+  /**
+   * A person's name as the viewer reads it (owner, 11 Dec night): "you" when the name is the signed-in person's own, else
+   * the name as it is. A trail, a status line or a "With" column never shows a person their own name. The server's names
+   * may carry a role after the person ("Anil Mehta, Finance"), so a name that starts with the viewer's own counts.
+   */
+  you(name) {
+    const text = String(name ?? "").trim();
+    const mine = String(typeof Auth !== "undefined" ? Auth.me?.display_name ?? "" : "").trim().toLowerCase();
+    const first = text.toLowerCase();
+    return mine && (first === mine || first.startsWith(mine + ",") || first.startsWith(mine + " (")) ? "you" : text;
+  },
+
+  /** A sentence the server wrote, with the viewer's own name in it read as "you" ("Bank check (with Anil Mehta)" to Anil). */
+  youIn(text) {
+    const mine = String(typeof Auth !== "undefined" ? Auth.me?.display_name ?? "" : "").trim();
+    return mine ? String(text ?? "").split(mine).join("you") : String(text ?? "");
+  },
+
+  /** "With you" or "With Neha Kulkarni": the words of a trail, a status line or a column naming who has the work. */
+  withWho(name, { lower = false } = {}) {
+    const who = this.you(name);
+    return who ? `${lower ? "with" : "With"} ${who}` : "";
   },
 
   compactTableActions(table) {

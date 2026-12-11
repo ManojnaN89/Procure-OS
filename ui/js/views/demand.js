@@ -661,18 +661,18 @@ const DemandView = {
   },
 
   requestProgress(row) {
-    if (row.message) return [row.message, row.next_owner && `with ${row.next_owner}`].filter(Boolean).join(" ");
+    if (row.message) return [row.message, row.next_owner && UI.withWho(row.next_owner, { lower: true })].filter(Boolean).join(" ");
     return {
-      submitted: row.owner ? `Waiting for approval by ${row.owner}` : "Waiting for approval",
+      submitted: row.owner ? `Waiting for approval by ${UI.you(row.owner)}` : "Waiting for approval",
       approved: "Ready for sourcing",
-      draft: row.owner ? `Draft with ${row.owner}` : "Draft",
-      returned: row.owner ? `Sent back to ${row.owner}` : "Sent back",
+      draft: row.owner ? `Draft ${UI.withWho(row.owner, { lower: true })}` : "Draft",
+      returned: row.owner ? `Sent back to ${UI.you(row.owner)}` : "Sent back",
       cancelled: "Cancelled", rejected: "Rejected",
     }[row.status] || "Open in Track for the current stage";
   },
 
   autopilotProgress(row, enabled) {
-    if (row.status === "held") return `Held · ${row.reason || "Review needed"}${row.owner ? ` · With ${row.owner}` : ""}`;
+    if (row.status === "held") return `Held · ${row.reason || "Review needed"}${row.owner ? ` · ${UI.withWho(row.owner)}` : ""}`;
     if (row.status === "submitted") return row.disposition === "reserve_stock"
       ? "Stock set aside for this demand" : "Passed the need check and sent onward";
     if (row.status === "pending" && enabled === false) return "Autopilot is off. The demand is recorded.";
@@ -723,7 +723,7 @@ const DemandView = {
     return '<div data-demand-cases>' + UI.dataTable({
       label: "Open demand cases", open: true, empty: "No open cases",
       columns: [{ key: "reason", label: "Case" }, { key: "owner", label: "Owner" },
-        { key: "since", label: "Open since" }, { key: "next_step", label: "Next step" }, { key: "actions", label: "", sort: false }],
+        { key: "since", label: "Open since" }, { key: "next_step", label: "Next step" }, { key: "actions", label: "Action", sort: false }],
       rows: this.cases.map((row, index) => ({
         key: index, values: row, cells: {
           reason: UI.recordButton(UI.displayText(row.reason || "Demand change", { wholeMoney: true })),

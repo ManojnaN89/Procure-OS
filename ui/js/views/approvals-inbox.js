@@ -1,19 +1,20 @@
 /**
  * Approvals: the one inbox of every approver (Manager, plant head, director, purchase manager, approver). One work list of
  * every decision waiting for this person (GET /api/approvals through ApprovalsFeed, so the menu badge, the bell and the
- * dashboard card show the same number). Tabs by type with their counts, "My decisions" for what this person decided, "All"
- * last. Every row has one Next step: Review while it waits for a decision, View elsewhere; the decision itself is taken on
- * its decision page. "Approve selected" in the bulk bar stays for the rows that are safe in bulk (requisitions within
- * policy and stock checks).
+ * dashboard card show the same number). Columns: Document, What, Why with you (the rule in plain words, its code on hover),
+ * Needed by, Waiting (days), Value (before GST), Action. Chips: "All" first and selected, one per kind, "My decisions". Tick
+ * boxes only on a kind whose rows can be approved in bulk (requisitions within policy, stock checks), never on All. Every row
+ * has one Review; the decision itself is taken on its decision page.
  */
 const ApprovalsInbox = {
   esc: escapeHtml,
 
+  /** Document · What · Why with you · Needed by · Waiting (days) · Value · Action (owner, 11 Dec). */
   columns() {
     return [
-      { key: "doc", label: "Number", type: "doc" }, { key: "what", label: "What" },
-      { key: "by", label: "Requested by", type: "person" }, { key: "due", label: "Due", type: "date" },
-      { key: "waiting", label: "Waiting", type: "qty" }, { key: "value", label: "Value", type: "money" }, UI.nextStepColumn(),
+      { key: "doc", label: "Document", type: "doc" }, { key: "what", label: "What" },
+      { key: "why", label: "Why with you", width: 192 }, { key: "due", label: "Needed by", type: "date" },
+      { key: "waiting", label: "Waiting (days)", type: "count", width: 112 }, { key: "value", label: "Value", type: "money" }, UI.nextStepColumn(),
     ];
   },
 
@@ -23,6 +24,7 @@ const ApprovalsInbox = {
   async render(container, params = {}) {
     const turn = Router.turn;
     UI.loadStyles("css/decision-page.css");
+    FinKit.styles();
     container.innerHTML = `<div class="page-header"><h1>Approvals</h1></div><div data-approvals>${UI.skeletonRows(6, "Loading approvals")}</div>`;
     const host = container.querySelector("[data-approvals]");
     const data = await ApprovalsFeed.refresh();
@@ -36,14 +38,17 @@ const ApprovalsInbox = {
       if (row) { window.location.hash = row.href; return; }
     }
     this.host = host;
-    this.active = params.decisionType === "decided" ? "decided" : params.tab || "all";
+    this.view = params.decisionType === "decided" ? "decided" : params.tab || "all";
+    this.query = "";
     this.paint();
     this.unsubscribe?.();
-    this.unsubscribe = ApprovalsFeed.subscribe(() => { if (this.host?.isConnected) this.paint(); else this.unsubscribe?.(); });
+    this.unsubscribe = ApprovalsFeed.subscribe(() => { if (this.host?.isConnected) this.paintList(); else this.unsubscribe?.(); });
   },
 
   rowsOf(key) {
-    return key === "all" ? ApprovalsFeed.rows : ApprovalsFeed.rows.filter((row) => row.type === key);
+    const rows = key === "all" ? ApprovalsFeed.rows : ApprovalsFeed.rows.filter((row) => row.type === key);
+    const query = (this.query || "").toLowerCase();
+    return query ? rows.filter((row) => [row.doc_no, row.what, row.why, row.type_label, row.requested_by].join(" ").toLowerCase().includes(query)) : rows;
   },
 
   what(row, key) {
@@ -51,9 +56,20 @@ const ApprovalsInbox = {
     return key === "all" && !this.NUMBERED.has(row.type) && row.type_label ? `${row.type_label} · ${what}` : what;
   },
 
+  /** The rule in plain words ("Above ₹1 L"); its code is on hover only (title), for whoever audits the decision. */
+  whyCell(row) {
+    const text = row.why || "—";
+    return UI.tableText(text, "", row.rule ? `${text} · ${row.rule}` : text);
+  },
+
+  /** Tick boxes only on a chip whose rows can be approved in bulk (Requisitions, Stock checks), never on All. */
+  bulkable(key, rows) {
+    return key !== "all" && rows.some((row) => row.bulk);
+  },
+
   tableFor(key) {
     const rows = this.rowsOf(key);
-    const bulk = rows.some((row) => row.bulk);
+    const bulk = this.bulkable(key, rows);
     const bar = bulk ? UI.bulkBar({ actions: '<button type="button" class="btn btn-sm" data-approve-selected disabled>Approve selected</button>' }) : "";
     const table = UI.dataTable({
       label: "Approvals", columns: this.columns(), worklist: true, select: bulk, open: true, empty: "Nothing waits for you",
@@ -63,10 +79,10 @@ const ApprovalsInbox = {
           key: row.href, selectable: row.bulk,
           values: { value: row.value ?? "", due, waiting: row.waiting },
           cells: {
-            doc: UI.documentNumber(row.doc_no), what: this.esc(this.what(row, key)),
-            by: this.esc(row.requested_by || "—"), due: due || '<span class="cell-muted">—</span>',
-            // working days, the unit of the dashboard's "Oldest 9 working days", in full on hover
-            waiting: `<span title="${this.esc(plural(row.waiting, "working day"))}">${this.esc(row.waiting ? plural(row.waiting, "day") : "Today")}</span>`,
+            doc: UI.documentNumber(row.doc_no), what: UI.tableText(this.what(row, key), "", this.what(row, key)),
+            why: this.whyCell(row), due: due || '<span class="cell-muted">—</span>',
+            // a number of working days, in full on hover; red once the approval has been waiting past its escalation
+            waiting: `<span${row.escalated ? ' class="is-red"' : ""} title="${this.esc(plural(row.waiting, "working day"))}">${this.esc(row.waiting)}</span>`,
             value: row.value == null ? '<span class="cell-muted">—</span>' : UI.listMoney(row.value),
             actions: UI.nextStep("Review", { href: row.href, title: `Review ${row.doc_no}` }),
           },
@@ -76,15 +92,41 @@ const ApprovalsInbox = {
     return bar + table;
   },
 
+  /** The chips: "All" first and selected, then the kinds, then "My decisions" for what this person decided. */
+  chips() {
+    const kinds = ApprovalsFeed.tabs.filter((tab) => tab.key !== "all");
+    const all = ApprovalsFeed.tabs.find((tab) => tab.key === "all") || { key: "all", label: "All", count: ApprovalsFeed.rows.length };
+    const items = [all, ...kinds];
+    if (DecisionsView.canReadHistory()) items.push({ key: "decided", label: "My decisions" });
+    if (!items.some((item) => item.key === this.view)) this.view = "all";
+    return UI.filterChips({ label: "Approval views", allFirst: true,
+      items: items.map((item) => ({ key: item.key, label: item.label, count: item.key === "decided" ? null : item.count, active: item.key === this.view })) });
+  },
+
   paint() {
-    const tabs = ApprovalsFeed.tabs.map((tab) => ({ key: tab.key, label: tab.label, count: tab.count, html: this.tableFor(tab.key) }));
-    if (DecisionsView.canReadHistory()) tabs.push({ key: "decided", label: "My decisions", html: "<div data-dec-history></div>" });
-    const keep = this.host.querySelector('[role="tab"][aria-selected="true"]')?.dataset.tab || this.active;
-    this.host.innerHTML = `<section class="apr-list">${UI.tabs("apprTabs", tabs, tabs.some((t) => t.key === keep) ? keep : "all")}</section>`;
-    this.host.querySelectorAll("[data-tabs-panel]").forEach((panel) => this.wire(panel));
-    if (!this.host.querySelector("[data-tabs-panel]")) this.wire(this.host); // one tab only: no panels
-    const history = this.host.querySelector("[data-dec-history]");
-    if (history) void DecisionsView.mountHistory(history);
+    FinKit.styles();
+    this.host.innerHTML = FinKit.listToolbar({
+      chips: `<div id="apprFilter" class="fin-contents">${this.chips()}</div>`,
+      search: `<label class="table-search"><i class="ti ti-search" aria-hidden="true"></i><span class="sr-only">Search approvals</span>
+        <input type="search" placeholder="Document, item or rule" data-approvals-search></label>`,
+    }) + '<section class="card apr-list u-mt-3" data-approvals-list></section>';
+    UI.bindFilterChips(this.host.querySelector("#apprFilter"), (key) => { this.view = key; this.paintList(); });
+    UI.bindSearch(this.host.querySelector("[data-approvals-search]"), (query) => { this.query = query; this.paintList(); });
+    this.paintList();
+  },
+
+  paintList() {
+    const box = this.host.querySelector("[data-approvals-list]");
+    if (!box) return;
+    this.host.querySelector("#apprFilter").innerHTML = this.chips();
+    this.host.querySelector("[data-approvals-search]").closest("label").hidden = this.view === "decided";
+    if (this.view === "decided") {
+      box.innerHTML = "<div data-dec-history></div>";
+      void DecisionsView.mountHistory(box.querySelector("[data-dec-history]"));
+      return;
+    }
+    box.innerHTML = this.tableFor(this.view);
+    this.wire(box);
   },
 
   wire(panel) {

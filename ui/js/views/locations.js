@@ -120,7 +120,7 @@ const LocationsView = {
           label, open: true, empty: "No locations",
           columns: [{ key: "name", label: unitLabel, sort: false }, { key: "type", label: "Type", width: 135, sort: false },
             { key: "items", label: "Items", width: 70, numeric: true, sort: false },
-            { key: "actions", label: "", width: 98, sort: false }],
+            { key: "actions", label: "Action", width: 98, sort: false }],
           rows: ordered.map(({ entry, depth }) => {
             const place = entry.place || {};
             const items = Array.isArray(place.items) ? place.items.length : place.items;

@@ -220,7 +220,7 @@ const SetupView = {
       label: "Readiness checks", empty: "No checks match", minWidth: 590,
       columns: [{ key: "check", label: "Check" }, { key: "area", label: "Area", width: 146 },
         { key: "status", label: "Status", width: 94 }, { key: "detail", label: "Findings", width: 83, sort: false },
-        { key: "actions", label: "", width: 70, sort: false }],
+        { key: "actions", label: "Action", width: 70, sort: false }],
       rows: checks.filter((check) => !selected || state(check) === selected).map((check, index) => {
         const link = check.link?.startsWith("#/") && !Router.resolve(check.link).restricted ? check.link : "";
         const findings = check.findings || check.problems.map((message) => ({ message }));

@@ -579,7 +579,7 @@ const FinancePayments = {
     const approver = run.awaiting_review ? "Finance review first" : P.pendingApprover(run);
     const steps = [proposed,
       { name: "Approval", state: rank > 1 ? "done" : "now",
-        lines: rank > 1 ? [day(run.approved_at), this.esc(UI.person(run.approved_by, "", ""))] : [run.needs_code && run.can_approve ? "Code needed" : "", approver ? `With ${this.esc(approver)}` : ""] },
+        lines: rank > 1 ? [day(run.approved_at), this.esc(UI.person(run.approved_by, "", ""))] : [run.needs_code && run.can_approve ? "Code needed" : "", approver ? this.esc(UI.withWho(approver)) : ""] },
       { name: "Bank file", state: rank > 2 ? "done" : rank === 2 ? "now" : "todo", lines: [] }];
     if (returned) {
       const first = (run.payments || []).find((payment) => ["failed", "reversed"].includes(payment.status));
@@ -608,7 +608,7 @@ const FinancePayments = {
     if (run.status === "proposed") {
       const interest = late.length ? ` · <span class="is-red">${this.esc(late[0].supplier)}${late.length > 1 ? ` and ${late.length - 1} more are` : " is"} paid after the legal limit</span>` : "";
       if (run.awaiting_review) return `<b>Waiting for Finance review</b>${interest}`;
-      return run.can_approve ? `<b>Waiting for your approval</b>${interest}` : `<b>Waiting for approval</b>${interest} · <span class="is-with">with ${this.esc(approver || "the approver")}</span>`;
+      return run.can_approve ? `<b>Waiting for your approval</b>${interest}` : `<b>Waiting for approval</b>${interest} · <span class="is-with">${this.esc(UI.withWho(approver || "the approver", { lower: true }))}</span>`;
     }
     if (run.status === "approved") return "<b>Approved</b> · make the bank file";
     if (run.status === "file_generated") return "<b>In the bank file</b> · record what the bank paid, or import its statement in Reconciliation";

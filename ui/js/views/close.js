@@ -623,8 +623,8 @@ const CloseView = {
         { name: "Final export", state: closed ? "now" : "todo", lines: [] },
       ];
       const sentence = closed ? `<b>Closed</b>${preview.closed_at ? ` · ${UI.date(preview.closed_at)}` : ""} · the final export is ready`
-        : blocking.length ? `<b>Cannot close yet</b> · <span class="is-red">${this.esc(UI.displayText(blocking[0]))}</span>${blocking.length > 1 ? ` · ${blocking.length - 1} more` : ""}`
-        : left.length ? `<b>Cannot close yet</b> · ${plural(left.length, "check")} neither done nor accepted: ${left.map((words) => this.esc(words)).join("; ")}`
+        : blocking.length ? `<b>Cannot close yet</b> · <span class="is-red">${this.esc(UI.youIn(UI.displayText(blocking[0])))}</span>${blocking.length > 1 ? ` · ${blocking.length - 1} more` : ""}`
+        : left.length ? `<b>Cannot close yet</b> · ${plural(left.length, "check")} neither done nor accepted: ${left.map((words) => this.esc(UI.youIn(words))).join("; ")}`
         : `<b>Ready to close</b> · every check is done or accepted`
           + (frozen ? ` · <span class="is-with">closing freezes ${frozen} to accrue and locks ${this.esc(preview.label || UI.month(period))}</span>` : "");
       const periods = this.closePeriods?.periods || [];

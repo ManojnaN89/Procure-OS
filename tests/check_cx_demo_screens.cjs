@@ -583,7 +583,7 @@ test("RFQ scores, standard cost and supplier actions use the quoted data", () =>
   load("views/rfq-suppliers.js", "({ install })", { ...globals, ...kit, write: () => {} }, strip).install(view);
   const suppliers = view.suppliersCard(rfq);
   assert.match(suppliers, /<h2>Suppliers asked/);
-  assert.match(suppliers, /aria-label="Actions".*>RFQ PDF<.*>Letter<.*>Quote</s);
+  assert.match(suppliers, /aria-label="Action".*>RFQ PDF<.*>Letter<.*>Quote</s);
   assert.match(suppliers, /data-column="reminded" data-label="Reminded"[^>]*><span class="cell-muted">—<\/span><\/td>/);
   assert.match(suppliers, /data-rfq-action="add-supplier">Add supplier</, "a new supplier of the category is added from the picker");
   assert.doesNotMatch(suppliers, /Change date/, "extending the deadline is under More, not in this table");
@@ -922,13 +922,13 @@ test("the approval inbox shows the budget change amount and reviews a stock chec
       bulk: true, href: "#/decision/stock_check/SC-1" },
   ];
   const table = load("views/approvals-inbox.js", "ApprovalsInbox", {
-    UI: { dataTable: ({ rows: list }) => JSON.stringify(list), listMoney: (value) => `₹${value}`, documentNumber: String,
+    UI: { dataTable: ({ rows: list }) => JSON.stringify(list), listMoney: (value) => `₹${value}`, documentNumber: String, tableText: String,
       nextStepColumn: () => ({ key: "actions" }), nextStep: (verb, { href }) => `${verb} ${href}`, bulkBar: () => "" },
     escapeHtml: String, plural: (n, noun) => `${n} ${noun}${n === 1 ? "" : "s"}`, ApprovalsFeed: { rows },
   }).tableFor("all");
   const [budgetRow, checkRow] = JSON.parse(table);
   assert.equal(budgetRow.cells.value, "₹1000.00");
-  assert.equal(checkRow.cells.by, "Store team");
+  assert.equal(checkRow.cells.value, '<span class="cell-muted">—</span>');
   assert.equal(checkRow.cells.actions, "Review #/decision/stock_check/SC-1");
   assert.equal(budgetRow.cells.actions, "Review #/decision/budget_change/4");
 });

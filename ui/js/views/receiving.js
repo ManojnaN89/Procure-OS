@@ -273,7 +273,7 @@ const ReceivingView = {
       label: "Expected deliveries", empty: "No matching deliveries", worklist: true,
       columns: [
         { key: "order", label: "Number", type: "doc" }, { key: "items", label: "Item", sort: false },
-        { key: "qty", label: "Qty", type: "qty", sort: false }, { key: "supplier", label: "Supplier", type: "person", width: 150 },
+        { key: "qty", label: "Qty", type: "qty", sort: false }, { key: "supplier", label: "Supplier", type: "supplier", width: 150 },
         { key: "promised", label: "Expected", type: "date" }, { key: "status", label: "Status", type: "status" },
         UI.nextStepColumn(),
       ],
@@ -334,7 +334,7 @@ const ReceivingView = {
       label: "Goods receipts", empty: "No goods receipts", worklist: true,
       columns: [
         { key: "receipt", label: "Number", type: "doc" }, { key: "items", label: "Item", sort: false },
-        { key: "qty", label: "Qty", type: "qty", sort: false }, { key: "supplier", label: "Supplier", type: "person", width: 150 },
+        { key: "qty", label: "Qty", type: "qty", sort: false }, { key: "supplier", label: "Supplier", type: "supplier", width: 150 },
         { key: "received", label: "Received", type: "date" }, { key: "quality", label: "Status", type: "status" },
         UI.nextStepColumn(),
       ],
@@ -402,7 +402,7 @@ const ReceivingView = {
         empty: rows.length ? "No matching receipts" : pending ? "No inspections pending" : inspection ? "No completed inspections" : "No goods receipts",
         columns: [
           { key: "receipt", label: "Number", type: "doc" }, { key: "items", label: "Item", sort: false },
-          { key: "qty", label: "Qty", type: "qty", sort: false }, { key: "supplier", label: "Supplier", type: "person", width: 150 },
+          { key: "qty", label: "Qty", type: "qty", sort: false }, { key: "supplier", label: "Supplier", type: "supplier", width: 150 },
           pending ? { key: "needed", label: "Needed by", type: "date" } : { key: "inspected", label: "Inspected", type: "date" },
           { key: "quality", label: "Status", type: "status" }, UI.nextStepColumn(),
         ],

@@ -453,7 +453,7 @@ const ExceptionsView = {
       { key: "next", label: "Next step" },
       { key: "owner", label: "Owner" },
       { key: "age", label: "Age", width: 86, numeric: true },
-      { key: "actions", label: "", sort: false, width: 118 },
+      { key: "actions", label: "Action", sort: false, width: 118 },
     ];
     const rows = this.rows.map((row, index) => ({
       key: index,

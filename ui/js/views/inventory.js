@@ -800,7 +800,7 @@ const InventoryView = {
     const destinations = new Map((data.destinations || []).map((destination) => [destination.no, destination]));
     const documents = requests.map((request) => {
       const next = destinations.get(request.no);
-      const progress = [next?.message, next?.next_owner && `with ${next.next_owner}`].filter(Boolean).join(" ");
+      const progress = [next?.message, next?.next_owner && UI.withWho(next.next_owner, { lower: true })].filter(Boolean).join(" ");
       return `<li>${link(request.no)} · ${UI.documentText(request.submit_error || progress || "Open the request for its status")}</li>`;
     });
     for (const no of combined) documents.push(`<li>Added to ${link(no)}</li>`);

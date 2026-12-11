@@ -187,7 +187,7 @@ const ProcurementOverviewView = (() => {
     const columns = [
       { key: "stage", label: "Stage" }, { key: "count", label: "Cases", width: 85, numeric: true },
       { key: "value", label: "Value", width: 150, numeric: true }, { key: "oldest", label: "Oldest", width: 125 },
-      { key: "actions", label: "", sort: false, width: 118 },
+      { key: "actions", label: "Action", sort: false, width: 118 },
     ];
     const rows = stages.map((stage) => {
       const value = Object.hasOwn(stage, "valuePaise") ? stage.valuePaise : AutomatedReportView.paise(stage.value);

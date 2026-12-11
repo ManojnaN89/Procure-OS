@@ -104,7 +104,7 @@ const DecisionsView = {
           // the stage, and what it waits for in the same cell; With is only ever a person or a role
           cells: { document: UI.documentNumber(item.record),
             stage: UI.tableText([this.stageWords(item.stage), !item.next_owner && item.message ? item.message : ""].filter(Boolean).join(" · ")),
-            owner: this.esc(item.next_owner || "—"), date,
+            owner: this.esc(UI.you(item.next_owner) || "—"), date,
             decision: UI.statusChip(this.statusWords(item.decision), item.decision === "rejected" ? "rejected" : "approved", { act: false }),
             actions: UI.nextStep("View", { href, title: `View ${item.record}` }) },
         };
@@ -883,7 +883,7 @@ const DecisionsView = {
       who: po.waiting_for || po.approver,
       tier: po.tier ? `${PurchaseOrdersView.tierLabel(po.tier)} tier` : "",
       note: po.hold_reason || po.touchless_note,
-      total: po.total,
+      total: po.taxable ?? po.total, // the approval limits compare the value before GST
     });
   },
 

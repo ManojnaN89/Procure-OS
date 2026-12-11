@@ -790,7 +790,7 @@ const ErpView = {
   ownershipCard() {
     const manage = this.mayManage();
     const columns = [{ key: "entity", label: "Entity" }, { key: "field", label: "Field" },
-      { key: "owner", label: "Owner" }, ...(manage ? [{ key: "actions", label: "Change", sort: false, width: 185 }] : [])];
+      { key: "owner", label: "Owner" }, ...(manage ? [{ key: "actions", label: "Action", sort: false, width: 185 }] : [])];
     const rows = this.ownership.map((row) => {
       const key = `${this.esc(row.entity)}-${this.esc(row.field)}`;
       const label = `${this.entityLabel(row.entity)} · ${this.word(row.field)}`;

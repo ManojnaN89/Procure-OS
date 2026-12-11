@@ -108,7 +108,7 @@ const ConfigurationPolicies = {
           label: `${name} policies`, columns: [
             { key: "setting", label: "Setting", sort: false },
             { key: "value", label: "In force", sort: false, width: 230 },
-            { key: "actions", label: "", sort: false, width: 166 },
+            { key: "actions", label: "Action", sort: false, width: 166 },
           ],
           rows: rows.map((row) => ({
             key: row.id,

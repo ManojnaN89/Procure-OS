@@ -1310,7 +1310,9 @@ const PurchaseOrdersView = {
             : po.contract_code ? `Contract ${this.recordLink(po.contract_code, this.contractHref(po))}` : ""],
           ["Approved by", this.personMarkup(po.record?.approved?.name)],
           ["Approved on", po.record?.approved?.at && UI.dateTime(po.record.approved.at)],
-          ["Rule", a.rule_version ? this.esc(ruleName(`${a.rule_code || "approval"} v${a.rule_version}`)) : ""],
+          // the rule in plain words, its code (rule_label) only on hover
+          ["Rule", a.rule_words ? `<span title="${this.esc(a.rule_label || "")}">${this.esc(a.rule_words)}</span>`
+            : a.rule_version ? this.esc(ruleName(`${a.rule_code || "approval"} v${a.rule_version}`)) : ""],
         ])}
         ${decision ? `<p class="u-mt-0 u-mb-3">${this.esc(ruleName(decision))}</p>` : ""}
         ${UI.approvalSteps(a.steps?.map((step) => step.role === "purchase_manager"

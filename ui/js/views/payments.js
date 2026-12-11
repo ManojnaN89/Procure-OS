@@ -1201,9 +1201,9 @@ const PaymentsView = {
   },
 
   /**
-   * The one-line trail of a run: Proposed › Approval › Bank file › Paid › Closed. A step is named for what it waits for
-   * until it is done ("Approval", then "Approved"); the current step is the first not done. A cancelled run is
-   * Proposed › Cancelled.
+   * The one-line trail of a run: Proposed › Approval › Bank file › Paid (owner, 11 Dec: the last step is Paid, never Payment
+   * or Closed). A step is named for what it waits for until it is done ("Approval", then "Approved"); the current step is
+   * the first not done. A cancelled run is Proposed › Cancelled.
    */
   runStage(run) {
     const settled = (run.payments || []).filter((payment) => payment.status === "settled");
@@ -1211,15 +1211,15 @@ const PaymentsView = {
     const returned = this.returnedCount(run);
     const proposed = { name: "Proposed", done: true, lines: run.created_at ? [UI.date(run.created_at, { short: true })] : [] };
     if (run.status === "cancelled") return FinKit.trail([proposed, { name: "Cancelled", bad: true }], -1, "Payment run progress");
-    const current = { proposed: 1, approved: 2, file_generated: 3, paid: allAdvised && !returned ? 5 : 4 }[run.status] ?? 1;
+    const current = { proposed: 1, approved: 2, file_generated: 3, paid: allAdvised && !returned ? 4 : 3 }[run.status] ?? 1;
     const approver = run.awaiting_review ? "Finance review first" : this.pendingApprover(run);
     const steps = [
       proposed,
       { name: current > 1 ? "Approved" : "Approval", lines: current === 1 && approver ? [this.esc(approver)] : [],
         title: run.needs_code ? "Signed with a one-time code sent by email" : "" },
       { name: current > 2 ? "Bank file made" : "Bank file" },
-      { name: current > 3 ? "Paid" : "Payment", bad: returned > 0, lines: returned ? [plural(returned, "payment") + " returned"] : [] },
-      { name: "Closed", title: "Every payment settled and its payment advice sent" },
+      { name: "Paid", bad: returned > 0, lines: returned ? [plural(returned, "payment") + " returned"] : [],
+        title: "Done when every payment is settled and its payment advice sent" },
     ].map((step, index) => ({ ...step, done: index < current }));
     return FinKit.trail(steps, current, "Payment run progress");
   },

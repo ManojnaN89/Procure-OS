@@ -504,7 +504,7 @@ const InvoicesView = {
       const reason = [why.words, detail && detail !== why.words ? detail : ""].filter(Boolean).join(": ");
       if (this.waitingForGoods(r)) return { word: "On hold", act: false, reason: `${reason}. Matched again by itself when the goods arrive.` };
       const owner = this.holdOwner(r);
-      return { word: "On hold", act: !owner.elsewhere, tone: "held", reason: owner.elsewhere ? `With ${owner.name}. ${reason}` : reason };
+      return { word: "On hold", act: !owner.elsewhere, tone: "held", reason: owner.elsewhere ? `${UI.withWho(owner.name)}. ${reason}` : reason };
     }
     if (r.status === "approved" && facts.toPay && !facts.toPay.has(r.id)) return { word: "In a payment run", act: false, tone: "sent", reason: "" };
     const word = this.STATUS[r.status] || Terms.plain(r.status);
@@ -1321,7 +1321,7 @@ const InvoicesView = {
   /** The read-only sentence: who decides, in the server's own facts, never a list of roles. */
   readOnlyNote(i) {
     const name = this.deciderOf(i);
-    return name ? `Read only · ${this.esc(name)}` : "Read only";
+    return name ? `Read only · ${this.esc(UI.you(name))}` : "Read only";
   },
 
   /** The action bar: one primary action for the person, a reason field only when an action needs it. In the page
@@ -1464,7 +1464,7 @@ const InvoicesView = {
     const steps = [{ name: "Received", state: "done", lines: [day(i.received_on)] }];
     if (matchable) {
       const matched = after("matched", "awaiting_approval", "approved", "part_paid", "paid");
-      const holdLine = holder.elsewhere ? `With ${this.esc(holder.name)}` : why.waiting_for ? `With ${this.esc(why.waiting_for)}` : "";
+      const holdLine = holder.elsewhere ? this.esc(UI.withWho(holder.name)) : why.waiting_for ? this.esc(UI.withWho(why.waiting_for)) : "";
       steps.push({
         name: "Match", state: matched ? "done" : status === "blocked" ? (waitingGoods ? "now" : "late") : status === "cancelled" ? "todo" : "now",
         lines: matched ? ["Within tolerance"] : status === "blocked" ? [{ text: this.esc(why.words || "On hold"), tone: waitingGoods ? "" : "red",
@@ -1474,7 +1474,7 @@ const InvoicesView = {
     const approved = after("approved", "part_paid", "paid");
     const decider = this.deciderOf(i);
     steps.push({ name: "Approval", state: approved ? "done" : after("awaiting_authorisation", "awaiting_approval") ? "now" : "todo",
-      lines: !approved && decider && !after("blocked", "received") ? [this.esc(decider)] : [] });
+      lines: !approved && decider && !after("blocked", "received") ? [this.esc(UI.you(decider))] : [] });
     if (i.type === "invoice") {
       const run = i.payment?.run;
       const paidRun = (i.payment?.recorded || []).at(-1)?.run_no;
@@ -1508,14 +1508,14 @@ const InvoicesView = {
     if (i.status === "blocked") {
       const holder = this.holdOwner(i, i.release);
       const who = holder.elsewhere ? holder.name : why.waiting_for || "Finance";
-      return `<b>On hold</b> · <span class="${this.waitingForGoods(i) ? "" : "is-red"}">${detail}</span>${since} · <span class="is-with">with ${esc(who)}</span>`;
+      return `<b>On hold</b> · <span class="${this.waitingForGoods(i) ? "" : "is-red"}">${detail}</span>${since} · <span class="is-with">${esc(UI.withWho(who, { lower: true }))}</span>`;
     }
     const decider = this.deciderOf(i);
     const word = this.STATUS[i.status] || Terms.plain(i.status);
     const next = this.recordNext(i);
     const late = i.due_date && i.due_date <= this.today();
     return `<b>${esc(word)}</b>${i.status === "approved" && i.due_date ? ` · <span class="${late ? "is-red" : ""}">${late ? "due" : "pays by"} ${UI.date(i.due_date)}</span>` : ""}`
-      + (decider ? ` · <span class="is-with">with ${esc(decider)}</span>` : next ? ` · ${esc(next)}` : "");
+      + (decider ? ` · <span class="is-with">${esc(UI.withWho(decider, { lower: true }))}</span>` : next ? ` · ${esc(next)}` : "");
   },
 
   /** The trail card: steps, the one sentence, and the record's one primary button (Ask for new bank details for a returned payment). */
@@ -1952,7 +1952,7 @@ const InvoicesView = {
     const rows = ways.map((way) => {
       const list = (buttons[way.action]?.() || []).filter(Boolean);
       return { key: way.way, cells: {
-        way: UI.tableText(way.words), who: UI.tableText(way.decides),
+        way: UI.tableText(UI.youIn(way.words)), who: UI.tableText(UI.youIn(way.decides)),
         actions: list.length > 1 ? `<div class="btn-row">${list.join("")}</div>` : list[0] || "" } };
     });
     return `<div class="fin-sub-head"><h3>Ways to clear the hold</h3><span class="fin-sub-note">one is enough</span></div>${FinKit.table({

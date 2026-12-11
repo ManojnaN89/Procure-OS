@@ -31,6 +31,15 @@
 .dec-card .data-table tfoot td { padding: 8px; font-size: var(--text-sm); border-top: 1px solid var(--color-border); }
 .dec-card .data-table tfoot tr + tr td { border-top: 0; }
 .dec-card .data-table tfoot td.num { text-align: right; white-space: nowrap; }
+/* the kit's table, flush in its tab card (decision-page.js `table`); total rows sit under their own columns */
+.dec-table .suite-table-scroll { border: 0; border-radius: 0; }
+.dec-table tfoot td { height: 40px; padding: 0 8px; font-size: var(--text-base); border-top: 1px solid var(--color-border); }
+.dec-table tfoot tr + tr td { border-top: 0; }
+.dec-table tfoot td:first-child, .dec-table tfoot td:last-child { padding-inline: var(--space-4); }
+.dec-table tfoot tr.dec-total td { font-weight: 600; border-top: 1px solid var(--color-border-strong, var(--color-border)); }
+.dec-table tfoot td.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.dec-pick { font-size: var(--text-base); color: var(--color-text); }
+.dec-pick b { font-weight: 600; }
 
 /* The header's More menu until the shared kit's (ui/STANDARDS.md, UI.moreItem) arrives: an icon per row, the red action last */
 .dec-page .rec-std-head .suite-overflow-body { min-width: 200px; }

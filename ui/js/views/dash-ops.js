@@ -417,7 +417,7 @@
       record: row.id, item: row.title, status: row.status, amount: row.amount,
       badge: !delivered.has(row.id) && ["cancelled", "rejected", "returned", "closed"].includes(row.status) ? words(row.status) : "",
       tone: row.status === "pending" ? "warning" : row.status === "approved" ? "success" : "neutral",
-      reason: DashKit.person(row.waiting_for) ? "With " + DashKit.person(row.waiting_for) : "",
+      reason: DashKit.person(row.waiting_for) ? UI.withWho(DashKit.person(row.waiting_for)) : "",
       progress: requestProgress({ ...row, delivered: delivered.has(row.id) }),
       owner: DashKit.person(row.waiting_for) || (row.status === "pending" ? "Approver" : "Purchasing"),
       age: row.waiting_working_days, ageUnit: "working day",

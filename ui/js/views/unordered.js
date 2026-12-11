@@ -114,7 +114,7 @@ const UnorderedView = {
       label: "Receipts without order", open: true, worklist: true, empty: "No receipts without order",
       columns: [
         { key: "receipt", label: "Number", type: "doc" }, { key: "item", label: "Item" }, { key: "qty", label: "Qty", type: "qty" },
-        { key: "supplier", label: "Supplier", type: "person", width: 150 }, { key: "received", label: "Arrived", type: "date" },
+        { key: "supplier", label: "Supplier", type: "supplier", width: 150 }, { key: "received", label: "Arrived", type: "date" },
         { key: "status", label: "Status", type: "status" }, UI.nextStepColumn(),
       ],
       rows: matching.map((row) => ({

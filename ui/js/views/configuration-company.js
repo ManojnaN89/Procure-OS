@@ -247,7 +247,7 @@ const CompanyConfiguration = {
         { key: "name", label: recordLabel },
         ...extras.map(({ key, label }) => ({ key, label })),
         { key: "person", label: roleLabel },
-        { key: "actions", label: "", width: 130, sort: false },
+        { key: "actions", label: "Action", width: 130, sort: false },
       ];
       const rows = records.map((row) => {
         const key = `${area}:${row.code}`;

@@ -21,13 +21,16 @@ const Why = {
 
   approval(approval, { who, tier, note, total } = {}) {
     if (!approval?.rule_code) return this.render({ title: "Approval routing", reasons: [who, tier], note });
-    const rule = ruleName(`${approval.rule_code} v${approval.rule_version}`);
-    return this.render({
+    // the rule in plain words ("Above ₹1 L needs the Manager"), its code on hover (owner, 11 Dec)
+    const words = approval.rule_words || "";
+    const rule = words ? "" : ruleName(`${approval.rule_code} v${approval.rule_version}`);
+    const shown = this.render({
       title: "Approval routing",
-      reasons: [who, tier, approval.band ? `Band ${approval.band}` : "", rule],
-      rows: [["Approval band", approval.band], ["Order total", total == null ? "" : UI.money(total, true)]],
+      reasons: [who, tier, words || (approval.band ? `Band ${approval.band}` : ""), rule],
+      rows: [...(words ? [] : [["Approval band", approval.band]]), ["Value before GST", total == null ? "" : UI.money(total, true)]],
       note,
     });
+    return words && approval.rule_label && shown ? `<div title="${escapeHtml(approval.rule_label)}">${shown}</div>` : shown;
   },
 
   invoice(why) {

@@ -585,7 +585,7 @@
   function approvalRow(ctx, row, options = {}) {
     const amount = row.amount != null || row.basis ? money(row.amount) : "";
     const context = ctx.role === "director" && /\brule\b/i.test(row.reason || "")
-      ? DashKit.person(row.owner) ? "With " + DashKit.person(row.owner) : row.kind : row.reason;
+      ? DashKit.person(row.owner) ? UI.withWho(DashKit.person(row.owner)) : row.kind : row.reason;
     return buyerRow(ctx, { ...row, record: row.record + version(row.version), ageDays: row.age, due: row.due || row.needBy,
       dueLabel: !row.due && row.needBy ? "Need by" : "Due",
       item: row.item || row.kind, badge: row.overdue ? "Overdue" : "Waiting for you", tone: row.overdue ? "danger" : "warning",
