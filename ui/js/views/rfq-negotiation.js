@@ -41,15 +41,21 @@ function guides(at, plan) {
     <span class="gd walk" style="left:calc(${at(plan.walk_away)}% - 1px)"></span><span class="ln"></span>`;
 }
 
-function referenceLabels(at, plan) {
-  if (!plan) return "";
+/** The three reference labels over the map; two close ones lean apart, three close ones lift the middle one. */
+function referenceRefs(at, plan) {
   const refs = [["last", "Last paid", plan.ask], ["target", "Target", plan.target], ["walk", "Walk-away", plan.walk_away]]
     .map(([key, label, value]) => ({ key, label, value, pos: at(value), side: "" }));
   refs.sort((a, b) => a.pos - b.pos);
-  refs.forEach((ref, i) => {
-    if (i && ref.pos - refs[i - 1].pos < 14) { refs[i - 1].side ||= "e"; ref.side = "s"; }
-  });
-  return refs.map((ref) => `<span class="rl ${ref.key} ${ref.side}" style="left:${ref.pos}%">${ref.label}<b>${money(ref.value)}</b></span>
+  const near = (i) => refs[i + 1].pos - refs[i].pos < 24;
+  if (near(0) && near(1)) { refs[0].side = "e"; refs[1].side = "up"; refs[2].side = "s"; }
+  else if (near(0)) { refs[0].side = "e"; refs[1].side = "s"; }
+  else if (near(1)) { refs[1].side = "e"; refs[2].side = "s"; }
+  return refs;
+}
+
+function referenceLabels(at, plan) {
+  if (!plan) return "";
+  return referenceRefs(at, plan).map((ref) => `<span class="rl ${ref.key} ${ref.side}" style="left:${ref.pos}%">${ref.label}<b>${money(ref.value)}</b></span>
     <span class="tk ${ref.key}" style="left:calc(${ref.pos}% - 1px)"></span>`).join("");
 }
 
@@ -75,7 +81,7 @@ function allQuotes(item, at) {
   const last = {};
   return item.lanes.filter((lane) => lane.now).map((lane) => ({ lane, pos: at(lane.now) }))
     .sort((a, b) => a.pos - b.pos).map(({ lane, pos }) => {
-      const slot = slots.find((s) => last[s] === undefined || pos - last[s] > 9) || slots[0];
+      const slot = slots.find((s) => last[s] === undefined || pos - last[s] > 14) || slots[0];
       last[slot] = pos;
       const lead = slot.endsWith("2") ? `<span class="ld ${slot}" style="left:${pos}%"></span>` : "";
       return `${laneDots(lane, at, true)}${lead}<span class="qn ${slot}${lane.eligible ? "" : " g"}" style="left:${pos}%">${esc(lane.short)}</span>`;
@@ -141,6 +147,7 @@ function itemHead(item, many, sendable) {
 
 function itemCard(item, many) {
   const at = scaleOf(item);
+  const tall = item.plan && referenceRefs(at, item.plan).some((ref) => ref.side === "up");
   const quoted = item.lanes.filter((lane) => lane.now);
   const out = quoted.filter((lane) => !lane.eligible).length;
   const strip = quoted.length ? `<div class="cell c1 all"><span class="nm">All quotes</span>
@@ -149,7 +156,7 @@ function itemCard(item, many) {
     <div class="cell all"></div><div class="cell all"></div><div class="cell all"></div><div class="cell all c6"></div>` : "";
   const lanes = item.lanes.map((lane, i) => laneRow(lane, item, at, i === item.lanes.length - 1)).join("");
   return `<section class="pm" data-neg-item="${esc(item.line)}">${itemHead(item, many)}
-    <div class="pm-g"><div class="hd c1">Supplier</div><div class="hd map">${referenceLabels(at, item.plan)}</div>
+    <div class="pm-g${tall ? " tall" : ""}"><div class="hd c1">Supplier</div><div class="hd map">${referenceLabels(at, item.plan)}</div>
       <div class="hd r">Quote now</div><div class="hd r">Moved</div><div class="hd r">Gap to target</div><div class="hd c c6">Valid until</div>
       ${strip}${lanes}</div></section>`;
 }

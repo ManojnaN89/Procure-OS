@@ -43,8 +43,8 @@
 .neg .pm-g>div.c1 {padding-left:16px}
 .neg .pm-g>div.c6 {padding-right:16px}
 .neg .pm-g>.hd {height:44px;position:relative;display:flex;align-items:flex-end;padding-bottom:6px;background:var(--color-surface-muted);font-size:12px;line-height:16px;font-weight:500;color:var(--color-text-muted)}
-.neg .pm-g>.hd.tall {height:76px}
-.neg .map .rl.up {bottom:40px}
+.neg .pm-g.tall>.hd {height:68px}
+.neg .map .rl.up {bottom:38px}
 .neg .pm-g>.hd.r {justify-content:flex-end}
 .neg .pm-g>.hd.c {justify-content:center}
 .neg .pm-g>.cell {height:52px;display:grid;align-content:center}

@@ -108,7 +108,7 @@ def problems(message: str, f: Facts) -> list[str]:
 
 def _source(tpl: str, f: Facts) -> str:
     allowed = {
-        "ask_per_unit_before_gst": str(f.ask), "item": f.item_name, "quantity": f"{f.qty.normalize():f}", "unit": f.uom,
+        "ask_per_unit_before_gst": str(f.ask), "item": f.item_name, "quantity": f"{f.qty.normalize():f}", "unit": unit_words(f.uom).lower(),
         "reply_by": f.reply_by.isoformat(),
     }  # fmt: skip
     return grounded_note.source_text(tpl, allowed)

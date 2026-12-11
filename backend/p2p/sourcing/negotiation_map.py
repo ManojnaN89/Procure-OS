@@ -98,7 +98,7 @@ def _answers(db: Session, no: str, today: date) -> dict[tuple[str, int], dict[st
 
 def _lane_status(revision: int, asked: dict[str, Any] | None, moved: bool) -> str:
     if asked is None:
-        return "First quote" if revision == 1 else "Revised quote"
+        return "Revised quote" if revision > 1 and moved else "First quote"  # a revision of another item only
     n = asked["round"]
     return {
         "pending": f"Asked in round {n}",
