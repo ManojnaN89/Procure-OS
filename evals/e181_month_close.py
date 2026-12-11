@@ -74,9 +74,13 @@ def run(ctx) -> Outcome:
     if preview.status_code != 200:
         out.find("high", f"the preview answered {preview.status_code} {preview.text[:160]}")
     else:
-        warnings = str(preview.json().get("warnings"))
-        if "2B" not in warnings and "GSTR" not in warnings:
+        # the warning's code stays gstr2b; its words name the "GST credit check" since 10 Dec (bfc6583)
+        found = preview.json().get("warnings") or []
+        warnings = str(found)
+        if not any(w.get("code") == "gstr2b" and "GST credit check" in str(w.get("words")) for w in found):
             out.find("medium", f"the preview does not warn that GSTR-2B was not compared: {warnings[:200]}")
+    if not b.accept_open_checks(out, client, world, "2026-11"):  # the close rule of 11 Dec
+        return out
     closed = client.post("/api/close/periods/2026-11/close", json={"reason": "November closed"},
                          headers=b.person(world, "Finance"))
     if closed.status_code != 200:

@@ -21,11 +21,18 @@ const ManagerBudgetsView = {
       <span class="mgr-pct">${escapeHtml(this.pct(row.used_pct))}</span></span>`;
   },
 
+  /**
+   * Fixed widths that fit the 1,028 px card at 1366 with the menu open, as the other lists do (w4 leftover): each amount
+   * column holds its total in bold ("₹1,63,00,000.00" in Budget, a crore in Spent and Left); the name takes the rest
+   * (188 px at 1366, 262 at 1440) and ends with "…", in full on hover.
+   */
+  WIDTHS: { budget: 132, waiting: 120, on_order: 120, spent: 124, left: 124, used: 124, actions: 96 },
+
   columns(chip = "centre") {
-    const money = (key, label) => ({ key, label, type: "money" });
+    const money = (key, label) => ({ key, label, type: "money", width: this.WIDTHS[key] });
     return [{ key: "name", label: chip === "plant" ? "Plant" : "Cost centre" }, money("budget", "Budget"), money("waiting", "Waiting approval"),
-      money("on_order", "On order"), money("spent", "Spent"), money("left", "Left"), { key: "used", label: "Used", type: "money", width: 136 },
-      UI.nextStepColumn()];
+      money("on_order", "On order"), money("spent", "Spent"), money("left", "Left"), money("used", "Used"),
+      { ...UI.nextStepColumn(), width: this.WIDTHS.actions }];
   },
 
   /** Review when a budget change for this row waits for the viewer (its decision page); View opens the panel. */
@@ -134,7 +141,8 @@ const ManagerBudgetsView = {
       return;
     }
     const columns = this.columns(this.chip);
-    box.innerHTML = UI.dataTable({ label: "Budgets", columns, rows: this.tableRows(rows, Number(this.data.near_pct)), open: true, empty: "No budgets" });
+    box.innerHTML = UI.dataTable({ label: "Budgets", columns, rows: this.tableRows(rows, Number(this.data.near_pct)), open: true, worklist: true,
+      empty: "No budgets" });
     const total = this.totalOf();
     if (total) box.querySelector("[data-suite-table]").insertAdjacentHTML("beforeend", this.totalRow(columns, total, this.chip === "plant" ? "Total of plants" : "Total"));
     UI.bindTable(box, { onOpen: (key, opener) => this.open(key, opener) });

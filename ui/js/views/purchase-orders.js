@@ -208,30 +208,41 @@ const PurchaseOrdersView = {
     };
   },
 
-  /** Document first, then item, quantity, who, date, status, value, Next step last (ui/STANDARDS.md). */
+  /**
+   * Document first, then item, quantity, who, date, status, value, Next step last (ui/STANDARDS.md). The supplier and the
+   * status keep the kit's widths; the others are sized to what they hold, so the item keeps room at 1366 (w4 leftover 5).
+   */
   columns() {
+    const width = this.COLUMN_WIDTHS;
     return [
-      { key: "order", label: "PO no.", type: "doc" },
+      { key: "order", label: "PO no.", type: "doc", width: width.order },
       { key: "item", label: "Item" },
-      { key: "qty", label: "Qty", type: "qty" },
+      { key: "qty", label: "Qty", type: "qty", width: width.qty },
       { key: "supplier", label: "Supplier", type: "supplier" },
-      { key: "due", label: "Delivery", type: "date" },
+      { key: "due", label: "Delivery", type: "date", width: width.due },
       { key: "status", label: "Status", type: "status", width: this.STATUS_WIDTH },
-      { key: "amount", label: "Value", type: "money" },
-      UI.nextStepColumn(),
+      { key: "amount", label: "Value", type: "money", width: width.amount },
+      { ...UI.nextStepColumn(), width: width.actions },
     ];
   },
+
+  /**
+   * The register's own widths (px), each its longest value plus the cell padding: "PO-CKN-2627-00081", "1,000 pcs",
+   * "10 Jan 2027", "₹12,34,567.00" and the 80 px button. The item takes the rest: 108 px at 1366, 182 at 1440 (cut with
+   * "…", the full name and the code on hover).
+   */
+  COLUMN_WIDTHS: { order: 152, qty: 80, due: 92, amount: 116, actions: 96 },
 
   /** One row of the register: the supplier opens the order; one Next step button; money with paise. */
   listRow(r, selectable, tab) {
     const first = r.first_item || r.inboundLines?.[0];
-    const more = r.line_count > 1 ? ` +${r.line_count - 1} more` : "";
+    const more = r.line_count > 1 ? `and ${plural(r.line_count - 1, "more line")}` : "";
     return {
       key: r.id, selectable,
       values: { amount: r.amount, order: r.id, supplier: r.supplier, due: this.dueDate(r) || "", qty: first?.qty },
       cells: {
         order: UI.documentNumber(r.id),
-        item: this.itemCell(r, first?.name ? first.name + more : "—"),
+        item: this.itemCell(r, first, more),
         qty: first?.qty ? this.esc(UI.quantity(first.qty, first.uom)) : "—",
         supplier: `<button class="suite-record" type="button" data-row-open>${UI.supplierName(r.supplier, r.supplier_code)}</button>`,
         due: this.dueCell(r),
@@ -305,10 +316,17 @@ const PurchaseOrdersView = {
   /** The kit's status width: the longest chip is "Awaiting approval" or "Supplier to confirm". */
   STATUS_WIDTH: 152,
 
-  /** The item (and "+2 more"), with the Autopilot star in front when the system issued the order. */
-  itemCell(order, text) {
+  /**
+   * The first item's name only, with its code (and "and 2 more lines") on hover; the Autopilot star in front when the
+   * system issued the order (w4 leftover 5: the column is narrow at 1366).
+   */
+  itemCell(order, first, more = "") {
+    const name = first?.name || "—";
+    const code = first?.code || first?.item_code;
+    const hover = [code && code !== name ? `${name} (${code})` : name, more].filter(Boolean).join(" ");
     const note = this.autopilotNote(order);
-    return note ? `<span class="suite-cell-text" title="${this.esc(`${note}. ${text}`)}">${UI.autopilotStar()}${this.esc(text)}</span>` : UI.tableText(text);
+    return note ? `<span class="suite-cell-text" title="${this.esc(`${note}. ${hover}`)}">${UI.autopilotStar()}${this.esc(name)}</span>`
+      : UI.tableText(name, "", hover);
   },
 
   /** How the system handled the order ("Issued by Autopilot"), or nothing. */
@@ -354,9 +372,10 @@ const PurchaseOrdersView = {
     return [text, r.reminded_at ? this.remindedWords(r.reminded_at) : ""].filter(Boolean).join(". ");
   },
 
+  /** One Next step button per row, all the same width (`po-step`, buying.css) whatever the verb. */
   stepCell(r) {
     const { verb, href, data, title } = this.rowStep(r);
-    return UI.nextStep(verb, { href, data, title });
+    return UI.nextStep(verb, { href, data, title, cls: "po-step" });
   },
 
   /** "Reminded today" / "Reminded 2d ago": the last reminder a person sent from here. */

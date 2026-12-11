@@ -797,3 +797,29 @@ def working_day_before(value: date, holidays: set[date], week: int = 5) -> date:
             return found
         found -= timedelta(days=1)
     return found
+
+
+def accept_open_checks(out: Any, client: Any, world: Any, period: str) -> bool:
+    """The close rule (owner 11 Dec, rule A): a month closes only when every close check is done or accepted by Finance
+    with a written reason. Asserts that a close with a check still open is refused (409), then Finance accepts each open
+    check with a reason. False when the preview or an acceptance fails (each is a finding)."""
+    finance = person(world, "Finance")
+    preview = client.get(f"/api/close/periods/{period}", headers=finance)
+    if preview.status_code != 200:
+        out.find("high", f"the close preview of {period} answered {preview.status_code} {preview.text[:160]}")
+        return False
+    left = [c for c in preview.json().get("checks") or [] if c.get("status") == "open"]
+    out.metrics[f"close checks open before {period} closes"] = [c.get("key") for c in left]
+    if left:
+        early = client.post(f"/api/close/periods/{period}/close", json={"reason": "checks still open"}, headers=finance)
+        if early.status_code != 409:
+            out.find("high", f"closing {period} with {len(left)} check(s) open answered {early.status_code}, not 409")
+    for check in left:
+        got = client.post(
+            f"/api/close/periods/{period}/checks/{check['key']}/accept",
+            json={"reason": f"Accepted for the eval: {check.get('label') or check['key']}"}, headers=finance,
+        )
+        if got.status_code != 200:
+            out.find("high", f"Finance could not accept the open check {check['key']}: {got.status_code} {got.text[:160]}")
+            return False
+    return True

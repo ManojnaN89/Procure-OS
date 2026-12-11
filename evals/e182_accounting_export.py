@@ -75,6 +75,8 @@ def run(ctx) -> Outcome:
     igst = D(b.one(world, "select igst from invoice where no = :n", n=no))
     tds = D(b.one(world, "select coalesce(tds_amount, 0) from invoice where no = :n", n=no)) if "tds_amount" in b.table_columns(db, "invoice") else D(0)
     b.at(date(2026, 12, 3))
+    if not b.accept_open_checks(out, client, world, "2026-11"):  # the close rule of 11 Dec
+        return out
     closed = client.post("/api/close/periods/2026-11/close", json={"reason": "November closed"},
                          headers=b.person(world, "Finance"))
     if closed.status_code != 200:

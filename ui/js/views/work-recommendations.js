@@ -16,7 +16,7 @@ const WorkRecommendations = {
   listRoutes: new Set([
     "purchase-orders", "receiving", "returns", "receive-without-order", "services", "store-check",
     "plan-tracker", "demand", "forward-buys", "plant-inbound", "po-commitments",
-    "decisions", "exceptions", "payments", "reconciliation", "close", "boms", "locations",
+    "decisions", "exceptions", "payments", "reconciliation", "close", "boms", "locations", "budgets",
     "audit", "audit-agent-runs", "audit-model-calls", "audit-rule-decisions", "notification-history", "emails",
   ]),
 

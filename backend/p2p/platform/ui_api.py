@@ -2712,7 +2712,8 @@ def list_purchase_orders(db: Db, ctx: Ctx, tab: str | None = None) -> list[dict[
     lines: dict[str, list[dict[str, Any]]] = {}
     for line in _rows(
         db,
-        "select po_no, line_no, description as name, qty, uom, received_qty, promised_date, need_by, short_closed_qty, status "
+        "select po_no, line_no, description as name, item_code, qty, uom, received_qty, promised_date, need_by, "
+        "short_closed_qty, status "
         "from po_line where po_no = any(:orders) order by po_no, line_no",
         orders=numbers,
     ):
@@ -2888,6 +2889,7 @@ def _po_register_facts(
     return {
         "first_item": {
             "name": lines[0]["name"],
+            "code": lines[0]["item_code"],
             "qty": _qty(lines[0]["qty"]),
             "uom": lines[0]["uom"],
         }
@@ -3519,6 +3521,16 @@ def _late(line: dict[str, Any], today: date) -> bool:
     return due is not None and due < today and Decimal(line["received_qty"]) < Decimal(line["qty"])
 
 
+def _days_late(line: dict[str, Any], today: date, calendar: BusinessCalendar) -> int:
+    """How late a line is in working days of the place the goods go to (its holidays and working week); 0 when it is
+    not late, also when it is past its date but no working day has passed since (a Friday date seen on Saturday)."""
+    if not _late(line, today):
+        return 0
+    due, _ = line_due(line["promised_date"], line["need_by"])
+    assert due is not None  # noqa: S101 - a late line has a due date
+    return working_days_between(due, today, calendar)
+
+
 @router.get("/receiving/waiting", dependencies=[reads("receiving")])
 def goods_waiting(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
     """Orders sent to suppliers that still have goods to come."""
@@ -3538,7 +3550,11 @@ def goods_waiting(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
     # the person who asked for the goods may receive them only with a reason, where the company allows it at all
     allowed = sod_rules.mode_of(db, "requester", "receiver", today).mode == sod_rules.ALLOWED_LOGGED
     me = approvals.org_code_of(db, ctx.user_id) if allowed else None
+    calendars: dict[str | None, BusinessCalendar] = {}
     for o in orders_:
+        place = o["ship_to_location"]
+        if place not in calendars:
+            calendars[place] = reference.calendar_for_location(db, place)
         lines = _rows(
             db,
             "select l.line_no, l.description, l.item_code, l.qty, l.uom, l.received_qty, l.promised_date, l.need_by, "
@@ -3591,6 +3607,7 @@ def goods_waiting(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
                         "shelf_life_days": None if ln["shelf_life_days"] is None else int(ln["shelf_life_days"]),
                         **_due(ln),
                         "late": _late(ln, today),
+                        "days_late": _days_late(ln, today, calendars[place]),
                     }
                     for ln, limit in receivable
                 ],
