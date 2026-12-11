@@ -469,6 +469,7 @@ MENUS = {
     "Admin": [
         "Dashboard",
         "Items",
+        "Monthly review",  # the Manager's own exceptions (owner, 12 Dec, leftover 2)
         "Exceptions",
         "Configuration",
         "Company onboarding",
