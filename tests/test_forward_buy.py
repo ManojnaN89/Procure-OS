@@ -173,11 +173,12 @@ def test_copper_dips_the_buyer_accepts_and_the_purchase_manager_approves_the_ext
     assert first == "U07"
     check = client.get(f"/api/budgets/check/{new_no}", headers=_headers(r, "U05")).json()
     g = next(x for x in check["groups"] if x["gl_code"] == "1410" and x["level"] == "department")
-    assert (g["committed"], g["requested"], g["used_pct"]) == (
+    assert (g["committed"], g["requested"], g["used_pct"], g["period_to"]) == (
         "276780.00",
         "686320.00",
-        "8.30",
-    )  # the plan's own MRP request is not budgeted
+        "7.37",
+        "2026-12",
+    )  # the plan's own MRP request is not budgeted; Apex counts to the end of the quarter (decision 12)
     page = client.get(f"/api/requisitions/{new_no}", headers=buyer).json()
     assert page["forward_buy_of"]["id"] == out.id
     actions = {a for (a,) in r.s.execute(text("select action from audit_event where entity = 'forward_buy'"))}
