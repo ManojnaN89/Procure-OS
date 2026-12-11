@@ -147,7 +147,7 @@ function itemCard(item, many) {
     <div class="cell all"></div><div class="cell all"></div><div class="cell all"></div><div class="cell all c6"></div>` : "";
   const lanes = item.lanes.map((lane, i) => laneRow(lane, item, at, i === item.lanes.length - 1)).join("");
   return `<section class="pm" data-neg-item="${esc(item.line)}">${itemHead(item, many)}
-    <div class="pm-g"><div class="hd c1">Supplier</div><div class="hd map tall">${referenceLabels(at, item.plan)}</div>
+    <div class="pm-g"><div class="hd c1">Supplier</div><div class="hd map">${referenceLabels(at, item.plan)}</div>
       <div class="hd r">Quote now</div><div class="hd r">Moved</div><div class="hd r">Gap to target</div><div class="hd c c6">Valid until</div>
       ${strip}${lanes}</div></section>`;
 }
@@ -159,13 +159,15 @@ function tiles(data) {
   const open = t.open_lines;
   const items = open.length === 1 ? "1 item" : open.length ? `items ${open.join(", ")}` : "nothing above target";
   const some = open.length > 0;
-  return UI.kpiRow([
+  const tile = ({ label, value, sub, tone = "", title = "" }) => `<div class="kpi${tone ? ` is-${tone}` : ""}" title="${esc(title)}">
+    <div class="kpi-label">${esc(label)}</div><div class="kpi-value">${esc(value)}</div><div class="kpi-sub">${esc(sub)}</div></div>`;
+  return `<section class="suite-kpi-row" aria-label="Negotiation figures">${[
     { label: "Best offers now", value: some ? money(t.best_offers) : "—", sub: items, title: "The walk-away: award here if nobody moves" },
-    { label: "At target", value: some ? money(t.at_target) : "—", sub: `last paid + ${data.tolerance_pct}%`, title: "Last paid plus the company's tolerance" },
+    { label: "At target", value: some ? money(t.at_target) : "—", sub: `last paid + ${Number(data.tolerance_pct)}%`, title: "Last paid plus the company's tolerance" },
     { label: "Saving at target", value: some ? money(t.saving_at_target) : "—", tone: some ? "success" : "",
       sub: some && t.above_target_pct ? `${t.above_target_pct}% above target now` : "" },
     { label: "Moved so far", value: t.moved ? absMoney(t.moved) : "—", sub: t.moved ? `round ${t.moved_round ?? 1} · ${t.moved_items} ${t.moved_items === 1 ? "item" : "items"}` : "no round sent yet" },
-  ], "Negotiation figures");
+  ].map(tile).join("")}</section>`;
 }
 
 function legend() {

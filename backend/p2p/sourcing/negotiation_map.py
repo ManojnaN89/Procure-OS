@@ -152,6 +152,7 @@ def _item(  # noqa: PLR0913
               valid.get(o.quote_no), today)
         for o in sorted(line.offers, key=lambda x: (x.supplier_name, x.supplier_code))
     ]  # fmt: skip
+    lanes.sort(key=lambda lane: (not lane["eligible"], Decimal(lane["now"]), lane["supplier"]))  # the lowest landed first
     eligible = [lane for lane in lanes if lane["eligible"]]
     ask = min(eligible, key=lambda lane: (Decimal(lane["now"]), lane["supplier"]), default=None)
     if ask:
@@ -167,7 +168,7 @@ def _item(  # noqa: PLR0913
     value = round_money((best or Decimal(0)) * line.qty)
     open_ = bool(plan and figures.above_target(plan))
     item: dict[str, Any] = {
-        "line": line.rfq_line_no, "name": line.name, "qty": str(line.qty.normalize()), "uom": line.uom,
+        "line": line.rfq_line_no, "name": line.name, "qty": f"{line.qty.normalize():f}", "uom": line.uom,
         "item_code": line.item_code, "abc_class": ctx["abc"].get(line.item_code or ""), "value": _s(value),
         "last_paid": {"price": _s(paid.price), "po_no": paid.po_no, "on": paid.on.isoformat()} if paid else None,
         "plan": None, "open": open_, "awarded": bool(line.awarded), "lanes": lanes,
@@ -231,7 +232,7 @@ def _steps(rows: list[dict[str, Any]], quoted: int, invited: int, first_on: date
     steps = [
         {
             "label": "First quotes",
-            "state": "done" if quoted >= invited else "half",
+            "state": "done" if quoted >= invited else "part",
             "detail": f"{_day(first_on)} · {quoted} of {invited} in" if first_on else f"{quoted} of {invited} in",
         }
     ]
@@ -247,9 +248,9 @@ def _steps(rows: list[dict[str, Any]], quoted: int, invited: int, first_on: date
                 if waiting
                 else (f"Sent {sent} · {moved} of {len(mine)} moved")
             )
-            steps.append({"label": f"Round {n}", "state": "current" if waiting else "done", "detail": detail})
+            steps.append({"label": f"Round {n}", "state": "now" if waiting else "done", "detail": detail})
         elif n == next_round and can_send:
-            steps.append({"label": f"Round {n}", "state": "current", "detail": f"To draft · with you{last}"})
+            steps.append({"label": f"Round {n}", "state": "now", "detail": f"To draft · with you{last}"})
         else:
             steps.append({"label": f"Round {n}", "state": "todo", "detail": last.removeprefix(" · ")})
     return steps

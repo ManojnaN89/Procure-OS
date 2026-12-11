@@ -475,7 +475,7 @@ def test_once_a_round_has_an_answer_the_next_ask_is_a_new_round(
 
     assert _send(shop, rfq, supplier="S2")["round"] == 2
     data = negotiation_map.build(shop, rfq, TODAY, can_send=True)
-    assert [s["state"] for s in data["rounds"]["steps"]] == ["done", "done", "current"]
+    assert [s["state"] for s in data["rounds"]["steps"]] == ["done", "done", "now"]
     assert [r["answer"] for r in data["rounds"]["rows"]] == [
         "Kept its price",
         "Waiting",
