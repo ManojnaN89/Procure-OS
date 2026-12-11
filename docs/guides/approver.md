@@ -29,3 +29,7 @@ If you decide from a request email, open the link, choose **Email me a code** an
 From the linked supplier record, use **Verify** on a document after checking the original. Check a prospect's identity and investigate any shared contact details before clearing a flag. Use **Activate contract** on an eligible draft or **Verify benchmark** on market evidence someone else entered.
 
 Decide only work assigned to you. Another person must decide your own request, order or proposal. To set cover while away, open **My settings** → **Deputy while away** and choose **Name deputy**. In **Exceptions**, use **Mine** to see cases assigned to you.
+
+## Monthly review
+
+**Monthly review**, next to **Approvals**, lists what people did below the approval limits in a month: exceptions allowed with a reason, small decisions, payment runs Finance signed alone, new suppliers paid soon after activation, unmatched bank lines. Read it, add a note if you wish and choose **Mark reviewed**; that is the evidence an auditor asks for. The Admin reviews what you allowed yourself.

@@ -74,6 +74,10 @@ WHAT: dict[str, str] = {
     "budget.manage": "manage budgets",
     "team.reassign": "move purchase work between buyers",
     "sod.review": "review the monthly segregation-of-duties list",
+    "sod.review_manager": "review the Manager's own exceptions",
+    "budget.approve_large": "decide a budget top-up above Finance's limit",
+    "budget.approve_small": "decide a budget top-up above the automatic limit, up to Finance's",
+    "award.decide_late": "decide a late quote with stock cover beyond the buyer's limit",
     "gst.reconcile": "reconcile GST",
     "price.view": "see price reviews",
     "supplier.view": "see suppliers",
@@ -147,6 +151,20 @@ def can_anywhere(db: Session, user_id: int, action: str) -> bool:
             {"u": user_id, "a": action},
         ).first()
     )
+
+
+def holders(db: Session, action: str) -> set[int]:
+    """The logins any of whose roles grant the action, whatever its scope."""
+    return {
+        int(r[0])
+        for r in db.execute(
+            text(
+                "select distinct ur.user_id from user_role ur join role_permission rp on rp.role = ur.role "
+                "where rp.action = :a"
+            ),
+            {"a": action},
+        )
+    }
 
 
 def can_any(db: Session, user_id: int, *actions: str) -> bool:

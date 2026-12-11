@@ -314,9 +314,30 @@ def documents(db: Session, holder: str, centre: bool, span: budget.Window) -> li
     return out + _changes(db, holder, centre, span)
 
 
-def change_no(proposal_id: int) -> str:
-    """How a budget change is named until it has a number series of its own (the inbox names it the same way)."""
-    return f"Proposal {proposal_id}"
+def change_no(proposal_id: int, number: str | None = None) -> str:
+    """A budget change by its BC number; one made before the series existed keeps its proposal number."""
+    return number or f"Proposal {proposal_id}"
+
+
+def number_of(db: Session, proposal_id: int) -> str | None:
+    found = _rows(db, "select payload->>'number' as n from proposal where id = :i", i=proposal_id)
+    return found[0]["n"] if found else None
+
+
+def plant_used_after(db: Session, location: str | None, amount: Decimal, today: date) -> Decimal | None:
+    """How much of a plant's budget would be used once a top-up of `amount` is taken from it (its own budget row, else
+    its cost centres together), in percent, not rounded (the limit compares it exactly); None when the plant or its
+    budget is not known."""
+    if not location:
+        return None
+    page = overview(db, today)
+    row = next((r for r in page["rows"] if not r["centre"] and r["holder"] == location), None)
+    figures_ = row or page["plant_totals"].get(location)
+    if not figures_:
+        return None
+    budget_ = Decimal(str(figures_["budget"]))
+    used = sum((Decimal(str(figures_[k])) for k in PARTS), Decimal(0))
+    return (used + amount) * 100 / budget_ if budget_ > 0 else None
 
 
 def _changes(db: Session, holder: str, centre: bool, span: budget.Window) -> list[dict[str, Any]]:
@@ -331,7 +352,7 @@ def _changes(db: Session, holder: str, centre: bool, span: budget.Window) -> lis
         **span.months,
     )
     out = [
-        {"doc_no": change_no(int(r["proposal_id"])), "kind": "budget_change", "part": "budget",
+        {"doc_no": change_no(int(r["proposal_id"]), number_of(db, int(r["proposal_id"]))), "kind": "budget_change", "part": "budget",
          "what": "Budget change · " + ("added" if Decimal(r["amount"]) > 0 else "taken off"),
          "amount": str(paise(Decimal(r["amount"]))), "href": None}
         for r in done
@@ -352,7 +373,7 @@ def _changes(db: Session, holder: str, centre: bool, span: budget.Window) -> lis
         adds = r["change"] == "supplement" or (r["change"] == "transfer" and r["receives"])
         amount = paise(Decimal(r["amount"]))
         out.append({
-            "doc_no": change_no(int(r["id"])), "kind": "budget_change", "part": "pending",
+            "doc_no": change_no(int(r["id"]), number_of(db, int(r["id"]))), "kind": "budget_change", "part": "pending",
             "what": "Budget change · waiting for a decision", "amount": str(amount if adds else -amount),
             "href": f"#/decision/budget_change/{r['id']}",
         })  # fmt: skip

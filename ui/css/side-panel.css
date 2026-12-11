@@ -62,3 +62,13 @@
 .sp-body .form-grid { grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
 .sp-body :is(.sp-fields, .form-grid, .u-stack) > label:not(.field, [style]) { display: grid; gap: var(--space-1); font-size: 12px; font-weight: 500; color: var(--color-text-secondary); }
 .sp-body :is(.sp-fields, .form-grid, .u-stack) > label:not(.field, [style]) :is(select, input:not([type=checkbox], [type=radio]), textarea) { inline-size: 100%; min-height: 36px; font-size: 14px; font-weight: 400; color: var(--color-text); }
+
+/* the small-decision prompts (award, price rise): the limit in green or red, the bar, the one-line note */
+.sp-value.is-ok { color: var(--color-success-text); }
+.sp-value.is-over, .sp-over { color: var(--color-danger-text); }
+.sp-bar.is-over > i { background: var(--color-danger); }
+.sp-review-note { display: flex; align-items: center; gap: var(--space-2); margin: 0; font-size: 14px; line-height: 20px; color: var(--color-text-secondary); }
+.sp-review-note.is-over { color: var(--color-danger-text); }
+.sp-fields select, .sp-fields textarea { inline-size: 100%; min-height: 36px; padding: 6px var(--space-3); border: 1px solid var(--color-border-strong, var(--color-border)); border-radius: 8px;
+  background: var(--color-surface); font: inherit; font-size: 14px; color: var(--color-text); }
+.sp-fields textarea { min-height: 72px; resize: vertical; }

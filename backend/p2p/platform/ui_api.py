@@ -84,6 +84,7 @@ from p2p.platform.permissions import (
     ORDER_PAGE,
     QUOTATIONS,
     SCREENS,
+    WORDS,
     PermissionDenied,
     can,
     can_any,
@@ -2039,7 +2040,11 @@ def _latest_award(db: Session, rfq_no: str) -> dict[str, Any]:
     return {"awarded_on": row[0].isoformat() if row and row[0] else None, "awarded_by": row[1] if row else None}
 
 
-@router.get("/rfqs/{no}", dependencies=[reads("quotations")])
+# whoever may decide a late quote below the Manager (Operations) reads the quotation request on the decision page
+RFQ_READERS = Depends(require_any(*SCREENS["quotations"], short_award.LATE_PERMISSION, what=WORDS["quotations"]))
+
+
+@router.get("/rfqs/{no}", dependencies=[RFQ_READERS])
 def get_rfq(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     rows = _rows(
         db,
@@ -2615,6 +2620,24 @@ def award_rfq(
         "complete": done.complete,
         **({"conditional": conditional} if conditional else {}),
     }
+
+
+@router.post("/rfqs/{no}/award/preview")
+def preview_award(
+    no: str, payload: dict[str, Any], db: Db, ctx: Annotated[routing.TenantContext, Depends(require("rfq.create"))]
+) -> dict[str, Any]:
+    """What the small-decision limits say about this selection, before it is made (the award panel)."""
+    try:
+        choices = {int(k): str(v) for k, v in dict(payload.get("choices", {})).items()}
+        splits = {
+            int(k): [(str(s), _decimal(q, "qty")) for s, q in parts]
+            for k, parts in dict(payload.get("splits", {})).items()
+        }
+        return quotes.award_preview(db, no, choices, splits, ctx.user_id, business_today())
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(422, f"the selection could not be read: {exc}") from None
+    except quotes.QuoteError as exc:
+        raise HTTPException(409, str(exc)) from None
 
 
 @router.get("/rfqs/{no}/suppliers/{supplier_code}/pdf", dependencies=[reads("quotations")])

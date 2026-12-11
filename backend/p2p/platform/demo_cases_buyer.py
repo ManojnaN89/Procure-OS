@@ -115,7 +115,7 @@ def _awarded_against_the_recommendation(run: _Run) -> None:
     _asked(run, rfq, FOUNDRY)
     quick, slow = [s for s in invited if s != FOUNDRY][:2]
     run.quote(rfq, FOUNDRY, {1: "90.00"}, gst, delivery_days=14)  # cheapest, with the longest record: recommended
-    run.quote(rfq, quick, {1: "96.00"}, gst, delivery_days=3)
+    run.quote(rfq, quick, {1: "93.00"}, gst, delivery_days=3)  # 3.3% dearer: inside the Buyer's limit (5%)
     run.quote(rfq, slow, {1: "94.00"}, gst, delivery_days=8)
     if _recommended(run, rfq) != FOUNDRY:
         raise demo.DemoError(f"{rfq} should recommend {FOUNDRY}")
@@ -130,8 +130,8 @@ def _awarded_against_the_recommendation(run: _Run) -> None:
 
 
 def _award_waiting_for_the_manager(run: _Run) -> None:
-    """The cheapest bearing quote delivers after the due date, which no quote may; the Buyer awards it with a reason and
-    the Manager decides."""
+    """The cheapest bearing quote delivers after the due date, more than the Buyer's seven days late, and stock covers
+    the wait: the Buyer awards it with a reason and Operations decides (owner, 12 Dec), not the Manager."""
     no = _open_request(run, [("RM-06", 120)], 14, "Bearings for the assembly line. Stock covers the first weeks.")
     rfq, invited, gst = run.open_rfq(no, "RM-06")
     late, second, third = invited[:3]
@@ -143,8 +143,8 @@ def _award_waiting_for_the_manager(run: _Run) -> None:
         {"choices": {"1": late}, "reason_code": "commercial_terms", "reason": "The saving pays for the later delivery."},
     )  # fmt: skip
     if done.get("status") != "waiting" or not done.get("proposal_id"):
-        raise demo.DemoError(f"{rfq} should wait for the Manager: {done}")
-    run.out.cases["RFQ award waiting for the Manager (a quote fails a must-have)"] = rfq
+        raise demo.DemoError(f"{rfq} should wait for Operations: {done}")
+    run.out.cases["RFQ award waiting for Operations (a late quote, stock covers the wait)"] = rfq
 
 
 def _split_requisition(run: _Run) -> None:

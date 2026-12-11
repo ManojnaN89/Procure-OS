@@ -37,7 +37,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 ## Tenant database (one per company)
 
-261 tables.
+259 tables.
 
 **accounting_export** · id* bigint, period text, format text, vouchers int, debit num, credit num, content text, file_hash text, made_by text, made_at timestamptz
 
@@ -457,7 +457,9 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **setup_change_notice** · change_id* bigint, status text, message_id? text, director? text, problem? text, created_at timestamptz, updated_at timestamptz
 
-**sod_review** · month* text, reviewed_by text, reviewed_at timestamptz, note? text, counts jsonb
+**small_decision_rule** · id* bigint, kind text, code text, version int, limits jsonb, note? text, effective_from date, effective_to? date, created_by text, created_at timestamptz
+
+**sod_review** · month* text, reviewed_by text, reviewed_at timestamptz, note? text, counts jsonb, scope* text
 
 **sod_rule** · id* bigint, code text, version int, duty_a text, duty_b text, mode text, note? text, effective_from date, effective_to? date, created_by text, created_at timestamptz
 
@@ -483,7 +485,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **supplier_address** · id* bigint, supplier_code? text, type? text, gstin? text, address? text, city? text, state_code? text, pincode? text
 
-**supplier_bank_account** · id* bigint, supplier_code? text, bank_code? text, account_no? text, ifsc? text, verified? bool, verified_on? date, submitted_by? text, verification_method? text, evidence_document_id? bigint, verified_by? text, verified_at? timestamptz, holder_name? text
+**supplier_bank_account** · id* bigint, supplier_code? text, bank_code? text, account_no? text, ifsc? text, verified? bool, verified_on? date, submitted_by? text, verification_method? text, evidence_document_id? bigint, verified_by? text, verified_at? timestamptz
 
 **supplier_bank_candidate** · id* bigint, supplier_code text, account_no text, ifsc text, submitted_by text, channel text, evidence_document_id? bigint, reason text, status text, submitted_at timestamptz, decided_at? timestamptz, decided_by? text, account_id? bigint, legacy_proposal_id? int
 
@@ -498,8 +500,6 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 **supplier_document** · id* bigint, supplier_code? text, doc_type? text, number? text, issued_on? date, expires_on? date, verified? bool, added_by? text, verified_by? text, verified_at? timestamptz
 
 **supplier_flag** · id* bigint, supplier_code text, kind text, other_ref? text, detail? text, raised_at timestamptz, cleared_by? text, cleared_at? timestamptz, clear_reason? text
-
-**supplier_invitation** · id* bigint, name text, email text, category_code text, invited_by text, invited_at timestamptz, status text, supplier_code? text, submitted_at? timestamptz, more_message? text, more_asked_by? text, more_asked_at? timestamptz, rejected_by? text, rejected_at? timestamptz, reject_reason? text
 
 **supplier_link** · id* bigint, po_no text, supplier_code text, purpose text, po_version int, issued_at timestamptz, expires_at timestamptz, used_at? timestamptz, used_for? text, sent_to? text
 
@@ -519,13 +519,9 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **supplier_portal_write** · principal* text, route* text, idempotency_key* text, payload_hash text, result jsonb
 
-**supplier_registration_link** · id* bigint, invitation_id bigint, kind text, sent_to text, issued_at timestamptz, expires_at timestamptz, used_at? timestamptz, superseded_at? timestamptz
-
 **supplier_return** · no* text, supplier_code text, location_code text, status text, source text, reason text, challan? text, vehicle? text, dispatched_on? date, created_by text, dispatched_by? text, task_id? int, created_at timestamptz
 
 **supplier_return_line** · return_no* text, line_no* int, item_code? text, description? text, qty num, uom? text, quality text, hold_id? bigint, gr_no? text, po_no? text, po_line_no? int, unordered_no? text, counted bool, serials jsonb, unit_cost? num, outcome? text, outcome_by? text, outcome_at? timestamptz, claim_no? text
-
-**supplier_review_check** · id* bigint, supplier_code text, kind text, code text, result text, found text, goes_to? text, evidence_document_id? bigint, done_by? text, done_at timestamptz
 
 **supplier_selection_rule** · id* bigint, version int, effective_from date, effective_to? date, method text, weight_price num, weight_delivery num, weight_quality num, weight_payment_terms num, tie_break text, input_credit bool, note? text, created_by? text, created_at timestamptz, split_min_saving_pct num, max_suppliers int
 

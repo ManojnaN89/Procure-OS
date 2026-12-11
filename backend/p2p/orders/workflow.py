@@ -18,7 +18,7 @@ from p2p.approvals.workflow import ApprovalError, name_of, notify_person, org_co
 from p2p.formulas.calendar import business_today
 from p2p.formulas.money import format_inr
 from p2p.formulas.orders import approval_value
-from p2p.orders import approved_versions, dispatch, touchless
+from p2p.orders import approved_versions, dispatch, small_decisions, touchless
 from p2p.platform import audit, notifications, otp, permissions, proposals, settings, task_lifecycle, tasks, users
 from p2p.platform.sod import Actor
 
@@ -242,7 +242,15 @@ def submit(
         raise ApprovalError(f"{po_no} is on hold: {po['hold_reason']}")
     # an order to a supplier that is not active may wait for a person (never touchless: its test needs an active
     # supplier), but it is never issued: approving and sending it are refused (D-03 R5)
-    first = rules.find_rule(db, "po", approval_value(po), today)
+    own = approval_value(po)
+    judged, earlier, split_rule = small_decisions.split_judged(db, po, own, today)  # same item and supplier, 7 days
+    first = rules.find_rule(db, "po", judged, today)
+    if judged != own:
+        audit.record(
+            db, actor, "po.split_check", "po", po_no, after={"own": str(own), "judged": str(judged), "orders": earlier},
+            reason="the order is added up with earlier orders to the same supplier for the same items",
+            rule_version=split_rule,
+        )  # fmt: skip
     # the budget again, on the order's final prices (the request was checked on estimates)
     checks = budget.check_order(db, po_no, today)
     over = [c for c in checks if c.check.status == "over"]

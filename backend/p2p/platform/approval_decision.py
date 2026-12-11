@@ -282,7 +282,11 @@ def award(db: Session, ctx: routing.TenantContext, ref: str) -> dict[str, Any]:
         if waiting and waiting.get("stale")
         else []
     )
-    if failed:
+    small = (waiting or {}).get("small") or {}
+    if small:
+        why = "; ".join([*small.get("always", []), str(small.get("words") or "")]).strip("; ").capitalize()
+        why = f"Above the Buyer's limit: {why[0].lower()}{why[1:]}" if why else "Above the Buyer's limit"
+    elif failed:
         why = f"The chosen supplier fails a must-have: {failed[0]}"
     else:
         why = band or "The award has too few quotes for the buyer to decide"
@@ -370,7 +374,8 @@ def budget_change(db: Session, ctx: routing.TenantContext, ref: str) -> dict[str
         for label, budget in (("Now", current), ("After the change", current + signed))
     ]
     can = {"approve": True, "return": False, "reject": True}
-    return header("budget_change", ref, f"Proposal {ref}", f"Proposal {ref} · {name} · {format_inr(signed)}",  # no "+" (owner, 11 Dec)
+    doc = payload.get("number") or f"Proposal {ref}"
+    return header("budget_change", ref, doc, f"{doc} · {name} · {format_inr(signed)}",  # no "+" (owner, 11 Dec)
                   f"Raised by {p['asked_by']} · {day(p['created_at'])}", "Raising a budget needs your approval" if signed > 0 else "Changing a budget needs your approval",
                   facts, flags, can, proposal_id=int(ref), reason=payload.get("reason"), holder=frm, usage=usage,
                   held_orders=[{"no": h["no"], "amount": str(h["total"]), "since": str(h["created_at"])[:10]} for h in held],

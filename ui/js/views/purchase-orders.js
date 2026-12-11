@@ -2065,7 +2065,13 @@ const PurchaseOrdersView = {
     // each change has its own bar: the answer, and any refusal, is written beside its buttons
     const decide = (row, button, accept) => this.run(button, `chg-out-${row.dataset.change}`, async () => {
       const note = row.querySelector(".chg-note");
-      const why = note ? note.value.trim() : "";
+      let why = note ? note.value.trim() : "";
+      const asked = changes.find((c) => String(c.id) === row.dataset.change);
+      if (accept && asked?.assessment?.within) { // inside the buyer's limit: the panel asks for the reason (owner, 12 Dec)
+        const reason = await SmallPrice.ask(po, asked);
+        if (!reason) return;
+        why = reason;
+      }
       if (!accept) {
         if (!why) throw new Error("A reason is needed to reject the supplier's change.");
         if (!await UI.confirmAction({

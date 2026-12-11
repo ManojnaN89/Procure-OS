@@ -901,11 +901,13 @@ def _manager_queue(run: _Run) -> None:
 def _budgets(run: _Run) -> None:
     for amount, reason in (
         ("3740.00", "The trial needs less tooling. Move the unused allowance into the production materials budget."),
-        ("1000.00", "Extra balancing work on the trial pump needs a small increase in the tooling allowance."),
+        ("1000.00", "Spare belts and seals for the standby rig need a small increase in the maintenance allowance."),
     ):
         body: dict[str, Any] = {
-            "cost_centre_code": "CC-TRY",
-            "gl_code": "1410",
+            "cost_centre_code": "CC-TRY"
+            if amount != "1000.00"
+            else "CC-MNT",  # inside the automatic limit: made by itself
+            "gl_code": "1410" if amount != "1000.00" else "1430",
             "period": run.today.strftime("%Y-%m"),
             "amount": amount,
             "reason": reason,
@@ -1146,6 +1148,7 @@ def _configure_setting(db: Session, key: str, value: str) -> None:
 def populate(slug: str = demo.MAIN) -> Populated:
     """Create the review queue in an empty Apex company."""
     from p2p.platform import demo_cases_buyer as buyer_cases  # noqa: PLC0415 - it builds on this module's _Run
+    from p2p.platform import demo_cases_small as small_cases  # noqa: PLC0415 - so does the small decisions' one
     from p2p.platform import demo_cases_year as year_cases  # noqa: PLC0415 - so does the year before the cases
 
     demo.require_local_database()
@@ -1173,6 +1176,7 @@ def populate(slug: str = demo.MAIN) -> Populated:
             _buyer_queue(run)
             buyer_cases.populate(run)
             _negotiation_rounds(run)
+            small_cases.populate(run)
             year.hand_over()
             _import_and_mail(run)
             price_measures.record(run.db, run.today)

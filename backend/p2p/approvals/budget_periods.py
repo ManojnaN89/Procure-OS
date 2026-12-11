@@ -24,9 +24,11 @@ from sqlalchemy.orm import Session
 
 from p2p.approvals.workflow import org_code_of
 from p2p.formulas import budget as rules
+from p2p.formulas import small_decisions as small_formulas
+from p2p.formulas.calendar import business_today
 from p2p.formulas.fy import financial_year
 from p2p.formulas.money import format_inr, round_money
-from p2p.platform import audit, permissions, proposals, settings
+from p2p.platform import audit, numbering, permissions, proposals, settings, small_rules
 from p2p.platform.sod import Actor, user
 
 ADJUST = "budget.adjust"
@@ -292,15 +294,62 @@ def propose_adjustment(db: Session, user_id: int, body: dict[str, Any]) -> int:
         "reason": why,
         "from": frm.__dict__,
         "to": to.__dict__ if to else None,
+        "number": numbering.next_number(db, "budget_change", business_today()),
     }
+    call = _topup_call(db, kind, amount, frm)
+    permission = _deciding_permission(db, user_id, call[1].decider if call else None)
+    if call is not None:
+        decider, why_small = call[1].decider, call[1].why
+        if decider == small_formulas.FINANCE and permission == LARGE_PERMISSION:
+            decider, why_small = small_formulas.MANAGER, f"{why_small}; nobody else in Finance to decide it"
+        payload["small"] = {"decider": decider, "why": why_small, "rule": call[0].label}
     pid = proposals.propose(
         db, user(user_id), action=ADJUST, summary=adjustment_words(db, words, payload), payload=payload,
-        required_permission="budget.manage",
-        risk="medium",
+        required_permission=permission, risk="medium", commit=False,
     )  # fmt: skip
     audit.record(db, user(user_id), "budget.adjust_proposed", "proposal", pid, after=payload, reason=why)
+    if call is not None and call[1].decider == small_formulas.AUTO:  # inside the limit: the rule approves it
+        proposals.approve_by_rule(db, pid, call[0].label)
+        small_rules.record_use(
+            db, user(user_id), call[0], str(payload["number"]), why, amount=amount, entity="budget_change",
+            decision="budget_topup", words=f"{words}; {call[1].why}", automatic=True,
+        )  # fmt: skip
     db.commit()
     return pid
+
+
+def _topup_call(
+    db: Session, kind: str, amount: Decimal, frm: "Holder"
+) -> tuple[small_rules.Rule, small_formulas.Verdict] | None:
+    """Who decides a top-up of a budget: the company's limits (none: the old way, a holder of budget.manage)."""
+    from p2p.approvals import budget_overview  # noqa: PLC0415 - the overview builds on this module
+
+    today = business_today()
+    rule = small_rules.in_force(db, "budget_topup", today)
+    if rule is None or kind != "supplement":
+        return None
+    place = (
+        frm.location_code
+        or db.execute(
+            text("select location_code from cost_centre where code = :c"), {"c": frm.cost_centre_code}
+        ).scalar()
+    )
+    used = budget_overview.plant_used_after(db, str(place) if place else None, amount, today)
+    return rule, small_formulas.budget_topup(amount, used, rule.limits)
+
+
+SMALL_PERMISSION = "budget.approve_small"  # Finance's tier of a top-up (owner, 12 Dec)
+LARGE_PERMISSION = "budget.approve_large"  # the Manager's
+
+
+def _deciding_permission(db: Session, proposer: int, decider: str | None) -> str:
+    """Who may decide a top-up: no rule, the old way (a holder of budget.manage); Finance's tier, a holder of
+    budget.approve_small other than the person asking (none: the Manager); the Manager's tier, budget.approve_large."""
+    if decider is None:
+        return "budget.manage"
+    if decider == small_formulas.FINANCE and permissions.holders(db, SMALL_PERMISSION) - {proposer}:
+        return SMALL_PERMISSION
+    return LARGE_PERMISSION
 
 
 @proposals.executor(ADJUST)
@@ -333,6 +382,13 @@ def _adjust(db: Session, payload: dict[str, Any], actor: Actor) -> dict[str, Any
         )  # fmt: skip
         written.append({**h.__dict__, "amount": str(value)})
     audit.record(db, actor, "budget.adjust", "proposal", pid, after={"rows": written}, reason=payload["reason"])
+    small = payload.get("small") or {}
+    if small.get("decider") == small_formulas.FINANCE and pid is not None and small.get("rule"):
+        # Finance decided a top-up below the Manager: a use of the limit, on the monthly review
+        small_rules.record_decided(
+            db, actor, pid, "budget_topup", str(small["rule"]), str(payload.get("number") or pid), amount=amount,
+            entity="budget_change", fallback_reason=payload["reason"], decision="budget_topup", words=small.get("why"),
+        )  # fmt: skip
     return {"rows": written}
 
 

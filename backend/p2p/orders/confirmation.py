@@ -31,11 +31,12 @@ from p2p.orders import (
     delivery_reminders,
     dispatch,
     document,
+    small_decisions,
     supplier_links,
     versions,
 )
 from p2p.orders import workflow as po_workflow
-from p2p.platform import audit, emails, notifications, permissions, proposals, reference, tasks
+from p2p.platform import audit, emails, notifications, permissions, proposals, reference, small_rules, tasks
 from p2p.platform.sod import Actor, user
 from p2p.platform.supplier_portal_auth import PortalContext, keyed_hash
 from p2p.requests import supply_dates
@@ -1223,12 +1224,40 @@ def decide(
             db.rollback()
             raise ConfirmationError("a reason is needed to reject a change")
         return _reject(db, tenant, ch, user_id, why)
-    if ch["kind"] == "price" and _maker_raises_price(db, ch, user_id):
+    small = small_decisions.judge_price(db, ch, business_today(), user_id) if ch["kind"] == "price" else None
+    if small is not None and not small.verdict.within:
+        # above the buyer's limit, a contract item, a related supplier or the buyer's own request: the Manager decides
+        # (owner, 12 Dec); the check and the rule version it used are kept
+        referred = _ask_for_price_approval(db, tenant, ch, user_id, note, require_person=True)
+        audit.record(
+            db, user(user_id), small_rules.ESCALATED, "po", ch["po_no"],
+            after={"kind": "price_rise", "change": int(ch["id"]), "decider": small.decider, "why": small.verdict.why,
+                   "rise_pct": str(small.line_pct), "order_pct": str(small.order_pct)},
+            rule_version=small.rule.label,
+        )  # fmt: skip
+        db.commit()
+        return referred
+    inside = small is not None  # a rise inside the company's limit is the buyer's, even on an order the buyer made
+    if ch["kind"] == "price" and not inside and _maker_raises_price(db, ch, user_id):
         # the buyer of the order is one who made it: another person decides (segregation of duties); never automatically
         return _ask_for_price_approval(db, tenant, ch, user_id, note, require_person=True)
     if ch["kind"] == "decline":
         return _accept_decline(db, tenant, ch, user_id, note)
-    return _apply(db, tenant, ch, user_id, note)
+    if small is not None:
+        try:
+            small_rules.require_reason(note)
+        except small_rules.SmallRuleError as exc:
+            db.rollback()
+            raise ConfirmationError(str(exc)) from None
+    result = _apply(db, tenant, ch, user_id, note)
+    if small is not None:
+        small_rules.record_use(
+            db, user(user_id), small.rule, ch["po_no"], str(note), amount=small.line_after, extra=small.line_rise,
+            entity="po", decision="price_rise", pct=str(small.line_pct), order_pct=str(small.order_pct),
+            words=f"line {ch['po_line_no']} {format_inr(small.old)} to {format_inr(small.new)}",
+        )  # fmt: skip
+        db.commit()
+    return result
 
 
 def stale_since(db: Session, ch: dict[str, Any]) -> int | None:
@@ -1568,6 +1597,16 @@ def _price_accepted(db: Session, payload: dict[str, Any], actor: Actor) -> dict[
     ch = _change(db, int(payload["change_id"]))
     if ch["status"] != "waiting_approval":
         raise ConfirmationError(f"this change is already {ch['status']}")
+    running = proposals.RUNNING.get()
+    asker = running[1] if running else None
+    asked_by = int(asker.id) if asker is not None and asker.kind == "user" and str(asker.id).isdigit() else None
+    small = small_decisions.judge_price(db, ch, business_today(), asked_by)
+    why = [] if small is None else (["a contract item"] if small.contract else []) + small.always
+    if small is not None and why and running:  # the Manager's whatever the size: on the Admin's list
+        small_rules.record_manager_use(
+            db, actor, running[0], ch["po_no"], f"Price rise on line {ch['po_line_no']}: {'; '.join(why)}",
+            small.rule.label,
+        )  # fmt: skip
     return _apply(
         db, str(payload["tenant"]), ch, user_id, "Accepted by the approver.",
         approved_by=actor if payload.get("document") == "po_amendment" else None,
@@ -1648,6 +1687,7 @@ def list_changes(db: Session, po_no: str, user_id: int) -> list[dict[str, Any]]:
                 "source": r["source"],
                 "status": r["status"],
                 "within_tolerance": r["within_tolerance"],
+                "assessment": _assessment(db, dict(r), user_id) if r["status"] == "proposed" else None,
                 "base_value": r["base_value"],
                 "rise_pct": _rise(r["base_value"], r["new_value"]) if r["kind"] == "price" else None,
                 "waiting_for": name_of(db, named[0]) if r["status"] == "waiting_approval" else None,
@@ -1659,6 +1699,12 @@ def list_changes(db: Session, po_no: str, user_id: int) -> list[dict[str, Any]]:
             }
         )
     return out
+
+
+def _assessment(db: Session, change: dict[str, Any], user_id: int) -> dict[str, Any] | None:
+    """A price rise against the company's small-decision limit, for the panel that accepts it."""
+    call = small_decisions.judge_price(db, change, business_today(), user_id)
+    return small_decisions.price_preview(call) if call is not None else None
 
 
 def _rise(base: str | None, new: str | None) -> str | None:

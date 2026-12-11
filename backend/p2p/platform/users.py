@@ -46,6 +46,7 @@ ROLES = (
     PAYMENT_PREPARER,
     "Manager",
     "Operations",
+    "Top approver",  # an add-on next to Approver: the one who reviews the monthly list where there is no Manager
 )
 
 

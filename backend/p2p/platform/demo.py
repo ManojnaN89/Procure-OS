@@ -55,6 +55,7 @@ from p2p.platform import (
     readiness,
     routing,
     settings,
+    small_rules,
     sod_rules,
     tenants,
     users,
@@ -200,6 +201,11 @@ def ensure_dataset(dataset: Path, demo: DemoCompany) -> Path:
             rebuild = series.get("request") != "PR" or series.get("payment_run") != "PYR"
         elif not series_file.is_file():
             rebuild = True
+        if not rebuild:  # a job added to or taken from a person in the profile reaches the dataset
+            with (dataset / "master" / "user_role.csv").open(encoding="utf-8-sig", newline="") as file:
+                held = {(row["user_code"], row["role"]) for row in csv.DictReader(file)}
+            wanted_roles = {(p["code"], str(r)) for p in demo.data.get("people", []) for r in p.get("roles", [])}
+            rebuild = not wanted_roles <= held
         if not rebuild and demo.data.get("demo_stock_checks"):
             with (dataset / "master" / "department.csv").open(encoding="utf-8-sig", newline="") as file:
                 heads = {row["code"]: row["head_user"] for row in csv.DictReader(file)}
@@ -247,6 +253,11 @@ ROLE_ORDER = (
     ("approver", "Approver"),
     ("planner", "Planner"),  # the ERP-to-MRP demo's planner: Run MRP and release, and the master data it reads
 )
+
+
+# A job that only adds a role next to the person's own (it never becomes their login role): the top approver, who alone
+# reviews the monthly list in a company with no Manager (owner, 12 Dec).
+ADD_ON_ROLES = {"top_approver": "Top approver"}
 
 
 def login_role(held: set[str]) -> str:
@@ -351,6 +362,10 @@ def configure(db: Session, demo: DemoCompany, slug: str) -> None:
         sod_rules.replace_all(
             db, audit.SYSTEM, csv.DictReader(str(rows).strip().splitlines()), note=f"{demo.name}: company.yaml"
         )
+    if rows := demo.data.get(
+        "small_decision_rules"
+    ):  # what a person may decide alone below the Manager (owner, 12 Dec)
+        small_rules.replace_all(db, audit.SYSTEM, rows, note=f"{demo.name}: company.yaml")
     if selection := demo.data.get("supplier_selection"):
         from p2p.formulas.selection import Weights
         from p2p.orders import selection_rule
@@ -621,7 +636,7 @@ def reset_company(
         extras = extra_roles(jobs, combined=bool(demo.data.get("combined_jobs")))
         if role in ("Planner", users.PAYMENT_PREPARER) and "requester" in jobs and not extras:
             users.grant_role(slug, user_id, "Requester")
-        for extra in extras:
+        for extra in extras + [ADD_ON_ROLES[job] for job in sorted(jobs) if job in ADD_ON_ROLES]:
             users.grant_role(slug, user_id, extra)
         written.append((email, password, role, designation))
         result.logins.append((email, role, designation))

@@ -37,6 +37,7 @@ from p2p.formulas import comparison as rules
 from p2p.formulas import quantities as input_rules
 from p2p.formulas import scoring as scoring_rules
 from p2p.formulas import selection as sel
+from p2p.formulas import small_decisions as small_formulas
 from p2p.formulas.calendar import IST, business_today
 from p2p.formulas.money import format_inr, format_qty, round_money
 from p2p.formulas.orders import current_gst_rate, net_unit_price, quote_tax
@@ -47,8 +48,8 @@ from p2p.formulas.suppliers import LABELS as DOCUMENT_LABELS
 from p2p.formulas.words import count
 from p2p.invoices import tolerances
 from p2p.masters import prospects, regions
-from p2p.orders import selection_rule, short_award
-from p2p.platform import audit, input_policy, proposals, task_lifecycle, tasks, worker
+from p2p.orders import selection_rule, short_award, small_decisions
+from p2p.platform import audit, input_policy, proposals, small_rules, task_lifecycle, tasks, worker
 from p2p.platform.read_memo import remembered
 from p2p.platform.sod import Actor
 from p2p.sourcing import documents, mrp_shares, price_history, price_review
@@ -1776,6 +1777,31 @@ def award(
         why.extend(short)
         raise QuoteError("a reason is required: " + " and ".join(why))
     supplier_why = {str(k): by_line[k].explanation for k in chosen}
+    call = None
+    if not agreed:  # the company's small-decision limits: the buyer, Operations or the Manager decides (owner, 12 Dec)
+        user_id = int(actor.id) if actor.kind == "user" and str(actor.id).isdigit() else None
+        call = small_decisions.judge_award(db, rfq_no, chosen, by_line, overridden, as_of, user_id)
+    if call is not None and call.decider != small_formulas.BUYER and not short_award.pending(db, rfq_no):
+        why_not = small_rules.require_reason(reason) if actor.kind == "user" else reason
+        short_award.mark_proposed(db, rfq_no)  # committed with the proposal
+        pid = proposals.propose(
+            db, actor, action=SHORT_ACTION, value=_chosen_value(chosen),
+            summary=small_decisions.proposal_words(rfq_no, call, why_not),
+            payload={
+                "rfq": rfq_no, "choices": {str(k): v for k, v in choices.items()},
+                "splits": {str(k): [[s, str(q)] for s, q in v] for k, v in (splits or {}).items()},
+                "reason": note, "reason_code": reason_code, "tenant": tenant, "regret_notes": regret_notes,
+                "tell_others": tell_others,
+                "small": {"kind": call.kind, "decider": call.decider, "always": call.always, "words": call.words,
+                          "rule": call.rule.label if call.rule else None, "amount": str(call.award_value)},
+            },
+            required_permission=short_award.LATE_PERMISSION if call.decider == small_formulas.OPERATIONS
+            else "sourcing.route_approve",
+        )  # fmt: skip
+        return AwardResult(rfq_no, {}, overridden, False, proposal_id=pid)
+    if call is not None and call.uses_limit:
+        small_rules.require_reason(reason)
+        failing = []  # inside the buyer's limit: the buyer decides, and it is on the Manager's monthly review
     # Too few quotes goes to the Manager above the buying route's limit; a quote failing a must-have always does.
     above = ", ".join(dict.fromkeys(failing)) or (_needs_agreement(db, rfq_no, chosen, as_of) if short else "")
     if (short or failing) and not agreed and above:
@@ -1789,6 +1815,8 @@ def award(
                 "splits": {str(k): [[s, str(q)] for s, q in v] for k, v in (splits or {}).items()},
                 "reason": note, "reason_code": reason_code, "tenant": tenant, "regret_notes": regret_notes,
                 "tell_others": tell_others,
+                # a must-have waived is the Manager's whatever the value: on the Admin's list once signed off
+                **({"manager_always": [f"a must-have waived ({above})"]} if failing else {}),
             },
             required_permission="sourcing.route_approve",
         )  # fmt: skip
@@ -1896,6 +1924,11 @@ def award(
         reason=reason,
         rule_version=comp.rule,
     )
+    if call is not None and call.uses_limit and call.rule is not None:
+        small_rules.record_use(
+            db, actor, call.rule, rfq_no, str(reason), amount=call.award_value, extra=call.extra or None,
+            entity="rfq", **small_decisions.facts_of(call),
+        )  # fmt: skip
     if complete and tell_others:
         from p2p.sourcing import award_notice  # noqa: PLC0415 - sourcing builds on orders
 
@@ -1911,6 +1944,49 @@ def award(
     return AwardResult(
         rfq_no, {k: ", ".join(o.supplier_code for o, _ in picked) for k, picked in chosen.items()}, overridden, complete
     )
+
+
+def award_preview(
+    db: Session, rfq_no: str, choices: dict[int, str], splits: dict[int, Parts] | None, user_id: int | None, as_of: date
+) -> dict[str, Any]:
+    """What the limits say about an award before it is made (the award panel): the extra cost against the recommended
+    supplier, whether it is inside the buyer's limit, and who decides when it is not. Nothing is written."""
+    wanted: dict[int, Parts] = {**{k: [(v, Decimal(0))] for k, v in choices.items()}, **(splits or {})}
+    if not wanted:
+        raise QuoteError("choose a supplier for at least one line")
+    comp = comparison(db, rfq_no, as_of, explain=True)
+    by_line = {line.rfq_line_no: line for line in comp.lines}
+    chosen: dict[int, list[tuple[Offer, Decimal]]] = {}
+    overridden: list[int] = []
+    for line_no, asked in wanted.items():
+        line = by_line.get(line_no)
+        if line is None:
+            raise QuoteError(f"line {line_no} is not on {rfq_no}")
+        parts = list(asked) if splits and line_no in splits else _parts_of_choice(line, asked[0][0])
+        offers = {o.supplier_code: o for o in line.offers}
+        missing = [s for s, _ in parts if s not in offers]
+        if missing:
+            raise QuoteError(f"{missing[0]} has not quoted line {line_no}")
+        chosen[line_no] = [(offers[s], q) for s, q in parts]
+        if not _is_recommended(line, parts) or not all(offers[s].compliant for s, _ in parts):
+            overridden.append(line_no)
+    call = small_decisions.judge_award(db, rfq_no, chosen, by_line, overridden, as_of, user_id)
+    names = ", ".join(dict.fromkeys(o.supplier_name for parts in chosen.values() for o, _ in parts))
+    recommended = ", ".join(
+        dict.fromkeys(
+            str(r.supplier_name) for line_no in overridden if (r := _reference_offer(by_line[line_no])) is not None
+        )
+    )
+    out: dict[str, Any] = {"rfq": rfq_no, "pick": names, "recommended": recommended, "kind": "recommended",
+                           "overridden": overridden, "decider": small_formulas.BUYER, "rule_in_force": False}  # fmt: skip
+    if call is None:
+        return out
+    out.update(small_decisions.preview_of(call, names, recommended))
+    return out
+
+
+def _reference_offer(line: LineComparison) -> Offer | None:
+    return small_decisions.reference(line)
 
 
 SHORT_ACTION = short_award.ACTION
@@ -1987,6 +2063,19 @@ def _award_agreed(db: Session, payload: dict[str, Any], actor: Actor) -> dict[st
     """The purchase manager agreed: the buyer's selection is made as it was asked, in the buyer's name."""
     running = proposals.RUNNING.get()
     buyer = running[1] if running else actor
+    small = payload.get("small") or {}
+    always = [*(small.get("always") or []), *(payload.get("manager_always") or [])]
+    if always and running:  # the Manager's own exception, for the Admin's list
+        what = "; ".join([*always, str(small["words"])] if small.get("words") else always)
+        small_rules.record_manager_use(db, actor, running[0], str(payload["rfq"]), f"Award: {what}",
+                                       str(small.get("rule") or "always the Manager's"))  # fmt: skip
+    elif small.get("decider") == small_formulas.OPERATIONS and running and small.get("rule"):
+        # Operations decided a late quote below the Manager: a use of the limit, on the monthly review
+        small_rules.record_decided(
+            db, actor, running[0], "late_quote", str(small["rule"]), str(payload["rfq"]),
+            amount=Decimal(str(small["amount"])) if small.get("amount") else None, entity="rfq",
+            decision="late_quote", words=small.get("words"), fallback_reason=payload.get("reason"),
+        )  # fmt: skip
     result = award(
         db, str(payload["rfq"]), {int(k): str(v) for k, v in dict(payload["choices"]).items()}, buyer,
         reason=payload.get("reason"), reason_code=payload.get("reason_code"), as_of=business_today(),

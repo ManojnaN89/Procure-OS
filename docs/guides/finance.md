@@ -29,4 +29,4 @@ A confirmed bank line settles the payment. The run approver cannot record or set
 
 ## Budgets and close
 
-Use **Budgets and period close** → **Budgets** to check commitments and spend. Under **Period close**, review the checklist before choosing **Close month**, then use **Download final export**. Use **Adjust a budget** to propose a change. Use **Price variance** to review the price measures and **Small supplier payments** under **Reconciliation** to check small-supplier deadlines.
+Use **Budgets and period close** → **Budgets** to check commitments and spend. Under **Period close**, review the checklist before choosing **Close month**, then use **Download final export**. Use **Adjust a budget** to propose a change. Where your company has set limits, a small top-up is made by itself while the plant budget stays under its limit; a larger one up to Finance's limit is decided by Finance, and above it the Manager decides. Use **Price variance** to review the price measures and **Small supplier payments** under **Reconciliation** to check small-supplier deadlines.

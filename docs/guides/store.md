@@ -28,3 +28,7 @@ For goods without an order, go to **Receive without order** and choose **Record 
 In **Inventory** → **Stock**, open **Actions** on the item. Use **Issue** to record who took stock, **Count** to record the usable quantity, **Transfer** to record a completed move, or **Hold** to set suspect stock aside. If an issue needs safety stock, use **Ask to use safety stock** and give a reason for your manager. On a material request, use **Use safety stock** when offered.
 
 Use **Held** → **Decide** to review an eligible hold. Enter the quantities and reason, then save the decision. To return blocked goods, go to **Returns to supplier** → **Held stock**, open the hold, enter the quantity and reason, and choose **Return to supplier**. Open the draft under **Returns**, enter the challan and vehicle, and choose **Dispatch return**. Use **Cancel draft** if it should stay in stock, or **Scrap** on the hold to write off goods with a reason.
+
+## Late quotes
+
+Where your company has set limits, a quote that arrives later than the Buyer may accept, for an item whose stock covers the delay, comes to **Approvals** for you. Approve it if production can wait, or reject it with a reason.
