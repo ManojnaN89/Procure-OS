@@ -115,6 +115,14 @@ The single reference for every table the platform stores and the generator produ
 
 **supplier_flag** · supplier_code, kind enum(same_contact,same_address,same_domain,staff_contact,blocked_match,same_quote), other_ref (the other supplier or staff member), detail, raised_at, cleared_by, cleared_at, clear_reason · *a possible conflict for independent review (D-03 R8), never a verdict; an open flag keeps a prospect's quote from counting, and two suppliers an open flag links count as one*
 
+**supplier_invitation** · name, email, category_code, invited_by (the person who invited), invited_at, status enum(invited,received,more_requested,rejected), supplier_code (made when the form is sent), submitted_at, more_message, more_asked_by/at, rejected_by/at, reject_reason · *one case per invited supplier (owner, 12 Dec): the Buyer invites, the supplier fills the form on a one-time link, Finance checks, the Manager approves; the inviter never checks it*
+
+**supplier_registration_link** · invitation_id, kind enum(invite,more), sent_to, issued_at, expires_at (14 days), used_at, superseded_at · *each emailed link; it works once and a newer link replaces the older ones*
+
+**supplier_review_check** · supplier_code, kind enum(auto,finance), code, result enum(passed,flag,done), found, goes_to (`Manager` for a flag), evidence_document_id, done_by, done_at · *the free automatic checks (rerun after each submission; a flag goes to the Manager with the approval, never blocks Finance) and Finance's own four (GST portal lookup, PAN status, Udyam verify with a screenshot each, the bank call-back)*
+
+**supplier_bank_account.holder_name** · *the account holder the supplier gave on its form; the automatic check compares it with the legal name*
+
 **supplier_document** · supplier_code, doc_type enum(gst_cert,pan,udyam,msme_agreement,iso,licence,insurance,lower_tds_cert,cancelled_cheque), number, issued_on, expires_on, verified, file_ref
 
 **supplier_status_history** · supplier_code, at, from_status, to_status, reason, by_user

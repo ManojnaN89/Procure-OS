@@ -403,7 +403,7 @@ test("the duplicate menus stay routable and a requester still sees their requisi
   assert.equal(menu("purchase-requisitions").inSidebar, true);
 });
 
-test("Finance's menu is Dashboard, Invoices, Payments, Reconciliation, each one link; others keep their pages", () => {
+test("Finance's menu is Dashboard, Invoices, Payments, Suppliers, Reconciliation, each one link; others keep their pages", () => {
   const grants = new Set(["invoice.view", "invoice.book", "payment.view", "payment.propose", "tds.confirm", "supplier.verify_bank", "gst.reconcile"]);
   let active = "finance";
   const nav = load("nav.js", "Nav", {
@@ -414,7 +414,7 @@ test("Finance's menu is Dashboard, Invoices, Payments, Reconciliation, each one 
   const sidebar = () => nav.visibleMenus().filter((entry) => entry.inSidebar !== false).map((entry) => entry.label + ":" +
     entry.tabs.filter((tab) => tab.inSidebar !== false).length);
   // (the stub's catalog has no permissions, so the administration menus show too: only the work menus are compared)
-  assert.equal(sidebar().slice(0, 4).join(" "), "Dashboard:1 Invoices:1 Payments:1 Reconciliation:1");
+  assert.equal(sidebar().slice(0, 5).join(" "), "Dashboard:1 Invoices:1 Payments:1 Suppliers:1 Reconciliation:1");
   const payments = nav.visibleMenus().find((entry) => entry.key === "payments");
   assert.equal(payments.tabs[0].key, "payments");
   assert.ok(payments.tabs.slice(1).every((tab) => tab.inSidebar === false) && payments.tabs.some((tab) => tab.key === "due"));
