@@ -614,9 +614,10 @@ def test_finance_and_the_manager_open_on_the_figures_of_a_working_week(review: R
             }
     finally:
         pin_today(previous_day)
-    # then Finance has a few invoices to pay this week, one or two held, a new one to check and runs to deal with
+    # then Finance has a few invoices to pay this week, a new one to check and runs to deal with; the demo's held invoice
+    # is a price hold, which sits with the buyer and is not in Finance's held invoices (owner 9 Dec, w4 leftovers)
     assert 3 <= int(finance["to-pay"]) <= 6
-    assert 1 <= int(finance["blocked"]) <= 2
+    assert int(finance["blocked"]) == 0
     assert 1 <= int(finance["to-check"]) <= 3
     assert int(finance["runs"]) >= 2
     # and the Manager has eight to fifteen approvals waiting, one to three escalated deliveries and one budget past 80%
