@@ -224,8 +224,7 @@ const FinanceSuppliers = {
   wire(container, data) {
     const reload = () => this.record(container, data.id);
     const host = container.querySelector("#supPanels");
-    container.querySelectorAll("[data-file]").forEach((button) => button.addEventListener("click", () =>
-      RfqsView.openFile(`/api/files/${encodeURIComponent(button.dataset.file)}`, button.dataset.name)));
+    container.querySelectorAll("[data-file]").forEach((button) => button.addEventListener("click", () => this.openFile(button.dataset.file)));
     container.querySelectorAll("[data-check]").forEach((button) => button.addEventListener("click", () => this.checkPanel(host, data, button, reload)));
     container.querySelector("#supAsk")?.addEventListener("click", (event) => this.askPanel(host, data, event.currentTarget, reload));
     container.querySelector("#supEdit")?.addEventListener("click", (event) => this.editPanel(host, data, event.currentTarget, reload));
@@ -242,6 +241,17 @@ const FinanceSuppliers = {
       UI.toast(this.fail(result, "The checks could not be passed."), "error");
     });
     UI.bindTable(container.querySelector(".fin-checks-card") || container);
+  },
+
+  /** Evidence and documents open in a new tab: the file is fetched with the person's own sign-in, then shown from memory. */
+  async openFile(id) {
+    try {
+      const response = await Auth.fetch(`/api/files/${encodeURIComponent(id)}`);
+      if (!response.ok) throw new Error("unavailable");
+      const url = URL.createObjectURL(await response.blob());
+      window.open(url, "_blank", "noopener");
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch { UI.toast("The file could not be opened.", "error"); }
   },
 
   /** A side panel with one form: `groups` HTML, a primary button; `send(formData)` returns { ok, data }. */
