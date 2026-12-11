@@ -57,10 +57,11 @@ def _value(offer: "Offer", qty: Decimal) -> Decimal:
 
 
 def _cost(offer: "Offer", qty: Decimal, line_qty: Decimal) -> Decimal:
-    """What is compared, for the quantity taken (an offer's cost is for the whole line)."""
+    """What is compared, before GST (the price and the freight and packing), for the quantity taken."""
+    whole = offer.landed - offer.tax
     if not qty or qty == line_qty or not line_qty:
-        return offer.cost
-    return round_money(offer.cost * qty / line_qty)
+        return whole
+    return round_money(whole * qty / line_qty)
 
 
 def reference(line: "LineComparison") -> "Offer | None":
@@ -151,7 +152,7 @@ def judge_award(
                          days_late=days, cover_days=cover, always=always)  # fmt: skip
     assert rule_other is not None
     extra = Decimal(0)
-    reference = Decimal(0)
+    ref_total = Decimal(0)
     pick = Decimal(0)
     for line_no in overridden:
         line = by_line[line_no]
@@ -161,14 +162,14 @@ def judge_award(
         if ref is None:
             always.append("no recommended supplier to compare with")
             continue
-        base = ref.cost
-        reference += base
+        base = ref.landed - ref.tax
+        ref_total += base
         extra += max(mine - base, Decimal(0))
-    verdict = sd.award_other(extra, reference, value, rule_other.limits)
+    verdict = sd.award_other(extra, ref_total, value, rule_other.limits)
     decider = sd.MANAGER if always else verdict.decider
     return AwardCall("other_supplier", decider, verdict.within and not always, verdict.why, rule_other,
                      extra=verdict.extra or Decimal(0), pct=verdict.pct or Decimal(0), award_value=value,
-                     recommended_total=reference, pick_total=pick, always=always)  # fmt: skip
+                     recommended_total=ref_total, pick_total=pick, always=always)  # fmt: skip
 
 
 def proposal_words(rfq_no: str, call: AwardCall, reason: str | None) -> str:
@@ -181,12 +182,16 @@ def facts_of(call: AwardCall) -> dict[str, Any]:
     """What the monthly review shows of a use."""
     return {
         "decision": call.kind,
-        "extra": str(call.extra) if call.kind == "other_supplier" else None,
         "days_late": call.days_late or None,
         "cover_days": None if call.cover_days is None else str(call.cover_days),
         "pct": str(call.pct) if call.kind == "other_supplier" else None,
         "words": call.words,
     }
+
+
+def _rs(value: Decimal) -> str:
+    """A round limit as people say it: ₹50,000."""
+    return format_inr(value).replace("₹ ", "₹").removesuffix(".00")
 
 
 def limit_words(call: AwardCall) -> str:
@@ -195,9 +200,9 @@ def limit_words(call: AwardCall) -> str:
         return ""
     lim = rule.limits
     if call.kind == "other_supplier":
-        return (f"up to {lim['max_pct']:f}% and {format_inr(lim['max_award'])}; "
-                f"extra cost at most {format_inr(lim['max_extra'])}")  # fmt: skip
-    return f"up to {lim['buyer_max_days']:f} days late and {format_inr(lim['buyer_max_value'])}, with stock cover"
+        return (f"up to {lim['max_pct']:f}% and {_rs(lim['max_award'])}; "
+                f"extra cost at most {_rs(lim['max_extra'])}")  # fmt: skip
+    return f"up to {lim['buyer_max_days']:f} days late and {_rs(lim['buyer_max_value'])}, with stock cover"
 
 
 def preview_of(call: AwardCall, pick: str, recommended: str) -> dict[str, Any]:
@@ -321,7 +326,7 @@ def price_preview(call: PriceCall) -> dict[str, Any]:
         "rise_pct": str(call.line_pct),
         "order_pct": str(call.order_pct),
         "contract": call.contract,
-        "limit": f"up to {lim['max_pct']:f}% and {format_inr(lim['max_line'])} a line, {lim['max_order_pct']:f}% on the order",
+        "limit": f"up to {lim['max_pct']:f}% and {_rs(lim['max_line'])} a line, {lim['max_order_pct']:f}% on the order",
         "order_limit_pct": str(lim["max_order_pct"]),
         "share": str(min(share, Decimal(100)).quantize(Decimal("1"))),
     }

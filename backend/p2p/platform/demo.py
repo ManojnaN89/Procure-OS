@@ -352,7 +352,9 @@ def configure(db: Session, demo: DemoCompany, slug: str) -> None:
         sod_rules.replace_all(
             db, audit.SYSTEM, csv.DictReader(str(rows).strip().splitlines()), note=f"{demo.name}: company.yaml"
         )
-    if rows := demo.data.get("small_decision_rules"):  # what a person may decide alone below the Manager (owner, 12 Dec)
+    if rows := demo.data.get(
+        "small_decision_rules"
+    ):  # what a person may decide alone below the Manager (owner, 12 Dec)
         small_rules.replace_all(db, audit.SYSTEM, rows, note=f"{demo.name}: company.yaml")
     if selection := demo.data.get("supplier_selection"):
         from p2p.formulas.selection import Weights
