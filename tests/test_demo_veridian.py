@@ -5,7 +5,7 @@ no award of a dropped offer, work waiting for the roles, the recipes there)."""
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import date, datetime, tzinfo
+from datetime import date, datetime
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
@@ -13,7 +13,6 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.formulas import calendar
 from p2p.formulas.calendar import business_today, pin_today, today_is_pinned
 from p2p.orders import quotes
 from p2p.platform import demo, mail, permissions, routing, tenants, users
@@ -31,16 +30,6 @@ from p2p.platform.demo_cases_veridian import (
 IST = ZoneInfo("Asia/Kolkata")
 
 
-class November30(datetime):
-    """30 November in India, as the clock of the story: populate lifts the suite's pin and reads the real clock, and the
-    dataset's days are November's, so on a later real day the quotation requests would be left as drafts."""
-
-    @classmethod
-    def now(cls, tz: tzinfo | None = None) -> datetime:
-        instant = datetime(2026, 11, 30, 9, tzinfo=calendar.IST)
-        return instant.astimezone(tz) if tz is not None else instant.replace(tzinfo=None)
-
-
 @dataclass
 class Filled:
     slug: str
@@ -54,11 +43,9 @@ def filled(control_db: str) -> Iterator[Filled]:
     previous = mail.send_email
     mail.send_email = lambda to, subject, body, **kw: str(kw.get("message_id"))
     was_pinned, pinned = today_is_pinned(), business_today()
-    pin_today(
-        date(2026, 11, 30)
-    )  # the company is made on the story's day, as the settle test does (populate lifts the pin itself)
-    clock = pytest.MonkeyPatch()
-    clock.setattr(calendar, "datetime", November30)
+    # the company is made on the real day, as `demo reset` and `demo populate` make it: the database stamps its rows
+    # with the real clock, so a story told on another day would date its chain on two clocks
+    pin_today(None)
     try:
         demo.reset_company(demo.company("veridian"), credentials=None, slug=slug, with_mrp=True)
         result = populate(slug)
@@ -66,7 +53,6 @@ def filled(control_db: str) -> Iterator[Filled]:
             pin_today(pinned if was_pinned else None)
             yield Filled(slug, session, result)
     finally:
-        clock.undo()
         pin_today(pinned if was_pinned else None)
         mail.send_email = previous
         routing.clear_engine_cache()
