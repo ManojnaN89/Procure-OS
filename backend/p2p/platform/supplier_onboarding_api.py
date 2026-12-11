@@ -5,6 +5,7 @@ Who may do what is decided in the services (masters/onboarding*.py), not here: t
 checked never activates. This module maps their refusals to answers.
 """
 
+from collections.abc import Callable
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
@@ -41,7 +42,7 @@ class Reject(BaseModel):
     reason: str = Field(max_length=1000)
 
 
-def _run(db: Session, call: Any) -> Any:
+def _run[T](db: Session, call: Callable[[], T]) -> T:
     try:
         return call()
     except suppliers.SupplierError as exc:

@@ -97,8 +97,9 @@ async def validate(token: str, request: Request) -> JSONResponse:
             return _refusal(429, "Too many checks; wait a moment")
         ratelimit.add(key)
         body = await request.json()
-        values = body.get("values") if isinstance(body, dict) and isinstance(body.get("values"), dict) else {}
-        kinds = {k for k in (body.get("files") or []) if k in reg.UPLOAD_WORDS} if isinstance(body, dict) else set()
+        fields = body if isinstance(body, dict) else {}
+        values: dict[str, Any] = fields["values"] if isinstance(fields.get("values"), dict) else {}
+        kinds = {k for k in (fields.get("files") or []) if k in reg.UPLOAD_WORDS}
 
         def work() -> dict[str, str]:
             with Session(routing.engine_for(link.tenant)) as db:
