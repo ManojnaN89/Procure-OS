@@ -237,3 +237,91 @@ def preview_of(call: AwardCall, pick: str, recommended: str) -> dict[str, Any]:
         "reason_required": True,
         "on_review": call.decider == sd.BUYER,
     }
+
+
+# ---- a supplier's price rise -------------------------------------------------------------------------------------
+
+
+@dataclass
+class PriceCall:
+    rule: small_rules.Rule
+    verdict: sd.Verdict
+    base: Decimal
+    old: Decimal
+    new: Decimal
+    qty: Decimal
+    line_before: Decimal
+    line_after: Decimal
+    line_rise: Decimal
+    line_pct: Decimal
+    order_pct: Decimal
+    contract: bool
+
+    @property
+    def decider(self) -> str:
+        return self.verdict.decider
+
+
+def judge_price(db: Session, change: dict[str, Any], on: date) -> PriceCall | None:
+    """A supplier's price rise on one line against the company's limits, or None when there is no rule (the buyer
+    decides any size, as before) or the change is not a rise. The rise counts from the first approved price, and the
+    order's other risen lines count toward its total."""
+    from p2p.orders import approved_versions  # noqa: PLC0415
+
+    rule = small_rules.in_force(db, "price_rise", on)
+    if rule is None or change["kind"] != "price":
+        return None
+    new, old = Decimal(change["new_value"]), Decimal(change["old_value"])
+    if new <= old:
+        return None
+    po_no, line_no = change["po_no"], int(change["po_line_no"])
+    lines = [
+        dict(r)
+        for r in db.execute(
+            text("select line_no, qty, unit_price, source from po_line where po_no = :n and status <> 'cancelled'"),
+            {"n": po_no},
+        ).mappings()
+    ]
+    mine = next(r for r in lines if r["line_no"] == line_no)
+    base = Decimal(change["base_value"]) if change.get("base_value") else old
+    qty = Decimal(mine["qty"])
+    base_total = Decimal(0)
+    rise_total = Decimal(0)
+    for r in lines:
+        first = approved_versions.base_price(db, po_no, int(r["line_no"]))
+        was = first if first is not None else Decimal(r["unit_price"])
+        now = new if r["line_no"] == line_no else Decimal(r["unit_price"])
+        base_total += was * Decimal(r["qty"])
+        rise_total += max(now - was, Decimal(0)) * Decimal(r["qty"])
+    line_rise = round_money((new - base) * qty)
+    line_pct = sd.pct_of(new - base, base)
+    order_pct = sd.pct_of(rise_total, base_total)
+    verdict = sd.price_rise(line_pct, line_rise, order_pct, mine["source"] == "contract", rule.limits)
+    return PriceCall(rule, verdict, base, old, new, qty, round_money(old * qty), round_money(new * qty), line_rise,
+                     line_pct, order_pct, mine["source"] == "contract")  # fmt: skip
+
+
+def price_preview(call: PriceCall) -> dict[str, Any]:
+    lim = call.rule.limits
+    share = max(
+        call.line_pct * 100 / lim["max_pct"] if lim["max_pct"] else Decimal(0),
+        call.line_rise * 100 / lim["max_line"] if lim["max_line"] else Decimal(0),
+        call.order_pct * 100 / lim["max_order_pct"] if lim["max_order_pct"] else Decimal(0),
+    )
+    return {
+        "rule": call.rule.label,
+        "decider": call.decider,
+        "within": call.verdict.within,
+        "words": call.verdict.why,
+        "old_price": str(call.old),
+        "new_price": str(call.new),
+        "line_before": str(call.line_before),
+        "line_after": str(call.line_after),
+        "rise": str(call.line_rise),
+        "rise_pct": str(call.line_pct),
+        "order_pct": str(call.order_pct),
+        "contract": call.contract,
+        "limit": f"up to {lim['max_pct']:f}% and {format_inr(lim['max_line'])} a line, {lim['max_order_pct']:f}% on the order",
+        "order_limit_pct": str(lim["max_order_pct"]),
+        "share": str(min(share, Decimal(100)).quantize(Decimal("1"))),
+    }
