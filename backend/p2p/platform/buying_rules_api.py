@@ -23,7 +23,7 @@ from p2p.formulas.calendar import business_today
 from p2p.formulas.money import round_money
 from p2p.orders import selection_rule, touchless
 from p2p.platform import audit, routing, setting_changes
-from p2p.platform.api_types import Money, Percent, Quantity, Threshold, Weight
+from p2p.platform.api_types import Count, Money, Percent, Quantity, Threshold, Weight
 from p2p.platform.permissions import require
 from p2p.platform.rows import rows as _rows
 from p2p.platform.setting_changes import Change
@@ -234,7 +234,7 @@ class SelectionVersion(BaseModel):
     tie_break: list[str]
     input_credit: bool
     split_min_saving_pct: Percent | None = None  # kept from the version in force when not given
-    max_suppliers: int | None = None
+    max_suppliers: Count | None = None
     effective_from: date
     reason: str | None = None
 
@@ -396,11 +396,11 @@ class ForwardVersion(BaseModel):
     location_code: str | None = None
     enabled: bool | None = None
     min_gap_pct: Percent | None = None
-    min_trend_months: int | None = None
-    max_cover_months: int | None = None
+    min_trend_months: Count | None = None
+    max_cover_months: Count | None = None
     holding_cost_pct_month: Percent | None = None
     min_net_saving_inr: Money | None = None
-    shelf_life_months: int | None = None
+    shelf_life_months: Count | None = None
     storage_max_qty: Quantity | None = None
     effective_from: date
     reason: str | None = None

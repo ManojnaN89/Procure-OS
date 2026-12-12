@@ -40,6 +40,15 @@ def test_buying_rule_numbers_too_large_are_refused(huge: Any) -> None:
     _fails(buying_rules_api.ThresholdVersion, {"values": {"min_saving_inr": huge}, "effective_from": DAY})
 
 
+@pytest.mark.parametrize("huge", [10**12, -(10**12)])
+def test_whole_numbers_past_an_integer_column_are_refused(huge: int) -> None:
+    for field in ("min_trend_months", "max_cover_months", "shelf_life_months"):
+        _fails(buying_rules_api.ForwardVersion, {field: huge, "effective_from": DAY})
+    weights = {"price": "50", "delivery": "30", "quality": "15", "payment_terms": "5"}
+    selection = {"method": "weighted", "tie_break": [], "input_credit": True, "effective_from": DAY, "weights": weights}
+    _fails(buying_rules_api.SelectionVersion, {**selection, "max_suppliers": huge})
+
+
 def test_money_past_the_paisa_is_refused() -> None:
     _fails(setup_api.LimitBody, {"document": "po", "max_value": "100000.005"})
 
@@ -56,6 +65,12 @@ def test_ordinary_values_still_pass_unchanged() -> None:
         {"min_gap_pct": "5.0000", "storage_max_qty": "1200.5", "effective_from": DAY}
     )
     assert (forward.min_gap_pct, forward.storage_max_qty) == (D("5.0000"), D("1200.5"))
+    assert (
+        buying_rules_api.ForwardVersion.model_validate(
+            {"max_cover_months": "3", "effective_from": DAY}
+        ).max_cover_months
+        == 3
+    )
     route = buying_rules_api.RouteVersion.model_validate(
         {"values": {"three_quotes_above": "200000.00", "window_days": "30"}, "effective_from": DAY}
     )
