@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.exc import SQLAlchemyError
 
-from p2p.config import REPO_ROOT, get_settings
+from p2p.config import REPO_ROOT, check_startup, extra_modules, get_settings
 from p2p.masters.org import router as org_router
 from p2p.platform import db_logins, logs, tenants
 from p2p.platform.activity_api import router as activity_router
@@ -91,8 +91,9 @@ app = FastAPI(
     openapi_url="/openapi.json" if _docs else None,
 )
 logs.install(app)
+check_startup()  # production refuses to start without real secrets; dev only warns
 app.add_middleware(MarkSwitchedRequests)  # development only, with dev_switch_router: remove before release
-for _module in filter(None, (m.strip() for m in get_settings().extra_modules.split(","))):
+for _module in extra_modules(get_settings()):  # production loads only the platform's own modules
     importlib.import_module(_module)
 
 

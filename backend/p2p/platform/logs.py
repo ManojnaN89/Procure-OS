@@ -84,7 +84,7 @@ def mask_server_logs() -> None:
 
 
 def install(app: FastAPI) -> None:
-    """Give every request an id (also returned in X-Request-ID) and log one line when it finishes."""
+    """Give every request an id (also returned in X-Request-ID) and log one line when it finishes, also when it fails."""
     configure()
     mask_server_logs()
 
@@ -96,17 +96,21 @@ def install(app: FastAPI) -> None:
         )
         request_id.set(rid)
         started = time.monotonic()
-        response: Response = await call_next(request)
-        response.headers["X-Request-ID"] = rid
-        log.info(
-            "request",
-            extra={
-                "extra_fields": {
-                    "method": request.method,
-                    "path": logged_path(request.url.path),
-                    "status": response.status_code,
-                    "ms": int((time.monotonic() - started) * 1000),
-                }
-            },
-        )
-        return response
+        status = 500  # what the caller gets when the route raises; the error goes on up after the line is written
+        try:
+            response: Response = await call_next(request)
+            status = response.status_code
+            response.headers["X-Request-ID"] = rid
+            return response
+        finally:
+            log.info(
+                "request",
+                extra={
+                    "extra_fields": {
+                        "method": request.method,
+                        "path": logged_path(request.url.path),
+                        "status": status,
+                        "ms": int((time.monotonic() - started) * 1000),
+                    }
+                },
+            )

@@ -7,6 +7,7 @@
 
 The numbers are settings (`login_ip_max_failures`, `login_ip_window_seconds`, `upload_max_per_minute`,
 `model_calls_max_per_minute`). The address is the one the connection comes from; behind a proxy that must be the proxy's job.
+Keys are made from what callers send (an address, an email), so a key whose hits have all left the window is dropped.
 """
 
 import math
@@ -28,18 +29,39 @@ from p2p.platform.sod import Actor
 _lock = threading.Lock()
 _hits: dict[str, deque[float]] = defaultdict(deque)
 clock: Callable[[], float] = time.monotonic  # replaced in tests
+SWEEP_SECONDS = 60.0  # how often every key is looked at for one with nothing left in its window
+_swept = 0.0
+_longest = 0.0  # the longest window any caller has counted with (callers count before they add)
 
 
 def reset() -> None:
+    global _swept, _longest
     with _lock:
         _hits.clear()
+        _swept = _longest = 0.0
 
 
 def _recent(key: str, window: float, now: float) -> deque[float]:
-    q = _hits[key]
+    """The key's hits inside the window; a key with none left is dropped (call with the lock held)."""
+    global _longest
+    _longest = max(_longest, window)
+    q = _hits.get(key) or deque()
     while q and q[0] <= now - window:
         q.popleft()
+    if not q:
+        _hits.pop(key, None)
     return q
+
+
+def _sweep(now: float) -> None:
+    """Drop every key whose last hit is older than the longest window in use (call with the lock held)."""
+    global _swept
+    if now - _swept < SWEEP_SECONDS:
+        return
+    _swept = now
+    oldest = now - max(_longest, _login_window(), 60.0)
+    for key in [k for k, q in _hits.items() if not q or q[-1] <= oldest]:
+        del _hits[key]
 
 
 def count(key: str, window: float) -> int:
@@ -49,7 +71,9 @@ def count(key: str, window: float) -> int:
 
 def add(key: str) -> None:
     with _lock:
-        _hits[key].append(clock())
+        now = clock()
+        _sweep(now)
+        _hits[key].append(now)
 
 
 def retry_after(key: str, window: float) -> int:
@@ -99,9 +123,9 @@ def take_portal_discovery(address: str) -> None:
     key = f"portal-discovery:{address}"
     with _lock:
         now = clock()
-        hits = _recent(key, window, now)
-        if len(hits) < limit:
-            hits.append(now)
+        if len(_recent(key, window, now)) < limit:
+            _sweep(now)
+            _hits[key].append(now)
             return
     raise _refuse(key, window, "supplier sign-in requests")
 

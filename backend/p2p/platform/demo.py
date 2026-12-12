@@ -38,7 +38,7 @@ from sqlalchemy.orm import Session
 
 from p2p.agents import autonomy, autopilot_policy, intake
 from p2p.approvals import workflow as approvals
-from p2p.config import REPO_ROOT
+from p2p.config import REPO_ROOT, is_production
 from p2p.formulas.calendar import business_now, business_today, today_is_pinned
 from p2p.formulas.orders import current_gst_rate
 from p2p.formulas.words import count
@@ -437,6 +437,10 @@ def _write_credentials(path: Path, slug: str, rows: list[tuple[str, str, str, st
 
 
 def require_local_database() -> None:
+    """Demo companies (and the development super admin) only on a development machine: never in production, and only
+    with the control database on this machine."""
+    if is_production():
+        raise DemoError("the demo companies are not made in production (P2P_ENV=production)")
     host = tenants.control_url().host or ""
     if host not in LOCAL_HOSTS:
         raise DemoError(

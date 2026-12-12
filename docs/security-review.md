@@ -24,6 +24,19 @@ integrated head awaits the release gate. Still open: no Content-Security-Policy 
 every request to anyone with `request.view_own`; some handlers check permission after the record lookup; a file whose
 kind has no screen group is readable by anyone who opens a record.
 
+## Update, 12 December 2026: production startup
+
+The setting `P2P_ENV` (`dev`, the default, or `production`) separates a deployment from development. In production
+the development super admin is always off and the demo companies (`demo reset`, `populate`, `settle`) are refused,
+whatever the database host (before, the only guard was a database on this machine, which a single-server deployment
+passes). The API and the worker refuse to start in production when `JWT_SECRET`, `TENANT_SECRET_KEY` or
+`APP_DATABASE_PASSWORD` is empty, `JWT_SECRET` is under 32 characters, or the control database still has the default
+password; the message names the setting, never its value. Dev logs the same problems as warnings. `EXTRA_MODULES` loads
+only `p2p.*` modules in production and never the demo toolset (finding 5). Signed links need the same 16-character
+minimum secret as tokens. The worker logs JSON lines like the API, a request that raises still gets its request line
+(status 500, with its request id), and the in-memory rate limits drop keys with nothing left in their window. Tested in
+`tests/test_production_config.py`.
+
 ## What was tried
 
 | Path | What the hostile text asked | Where it stops |
@@ -53,7 +66,7 @@ settings row is edited by hand. Tests fail if a tool list changes.
 | 2 | Uploads and every call that reaches a model (assistant chat, explain this invoice) had no limit per person | Medium | Fixed: 30 uploads and 20 assistant calls per person per minute, 429 beyond. Settings `upload_max_per_minute`, `model_calls_max_per_minute` |
 | 3 | The invoice explainer counted figures in supplier emails as facts, so an injected account number or link inside an email could appear in the explanation accounts reads | Medium | Fixed: figures from `supplier_emails` are not facts; an explanation with a link or address that no invoice data contains is refused and the rules' explanation is shown. Tested |
 | 4 | `X-Request-ID` from the caller was copied unbounded into the response and the log | Low | Fixed: cut to 64 characters, letters digits and `-_.` only |
-| 5 | A demo tool (`p2p.agents.demo`: `release_payment`, a write tool whose decision type is not locked) loads when `EXTRA_MODULES` names it, and the development `.env` does | Low | Accepted for development. No product agent uses it, it is off by default and absent from `.env.example`; a test fails if product code imports it. Remove the line from `.env` before any shared deployment |
+| 5 | A demo tool (`p2p.agents.demo`: `release_payment`, a write tool whose decision type is not locked) loads when `EXTRA_MODULES` names it, and the development `.env` does | Low | Accepted for development. No product agent uses it, it is off by default and absent from `.env.example`; a test fails if product code imports it. Remove the line from `.env` before any shared deployment. 12 Dec: refused at startup with `P2P_ENV=production` |
 | 6 | npm: `zod` below 4.6.6 can exhaust memory on oversized input (GHSA-mrhx-c7xc-m3w5, rated high). Reached only through the rule-table editor in the admin app, in the administrator's own browser | High as rated, low in use | Accepted in `docs/audit-accepted.json` until 1 Mar 2027: no server code uses it, no outside input reaches it, the only fix is a major version the editor does not support (npm's own "fix" is to go back to an old editor release) |
 | 7 | npm: `uuid` below 11.1.1, buffer bounds in v3/v5/v6 with a caller-supplied buffer (GHSA-w5hq-g745-h8pq, moderate), via `exceljs` | Moderate | Below the bar; the package only uses v4 |
 | 8 | Python: `pip-audit` on `backend/requirements.txt`, 168 pinned packages | none found | Pass |

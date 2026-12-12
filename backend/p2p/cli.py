@@ -472,8 +472,13 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
     if args.group == "demo":
-        from p2p.platform.demo import DemoError, company, reset_company
+        from p2p.platform.demo import DemoError, company, require_local_database, reset_company
 
+        try:
+            require_local_database()  # never in production, only with the control database on this machine
+        except DemoError as exc:
+            print(f"refused: {exc}")
+            return 1
         if args.cmd == "settle":
             from p2p.platform.demo_cases_veridian import settle as veridian_settle
 

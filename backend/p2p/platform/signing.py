@@ -12,6 +12,7 @@ import json
 from typing import Any
 
 from p2p.config import get_settings
+from p2p.platform.tokens import MIN_SECRET_LENGTH
 
 
 class SignatureError(Exception):
@@ -32,8 +33,10 @@ class Signer:
 
     def _key(self) -> bytes:
         secret = get_settings().jwt_secret
-        if not secret:
-            raise SignatureError(f"signed links ({self.purpose}) are not available: no signing secret is set")
+        if len(secret) < MIN_SECRET_LENGTH:
+            raise SignatureError(
+                f"signed links ({self.purpose}) are not available: the signing secret is missing or too short"
+            )
         return hashlib.sha256(f"{self.purpose}:".encode() + secret.encode()).digest()
 
     def sign(self, values: list[Any]) -> str:
