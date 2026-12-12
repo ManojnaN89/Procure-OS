@@ -16,7 +16,17 @@ const MonthlyReviewView = {
   ],
   HREFS: { RFQ: "#/rfqs/", PO: "#/purchase-orders/", PYR: "#/payments?run=", GRN: "#/receiving/" },
 
-  /** The month to show first: the last month that is over. */
+  /** This month, still open: the server opens the page on it when the last month that is over has nothing on it. */
+  openMonth() {
+    return businessToday().slice(0, 7);
+  },
+
+  /** The month in words; the open month is "December 2026 so far". */
+  monthLabel(value) {
+    return `${this.monthName(value)}${value === this.openMonth() ? " so far" : ""}`;
+  },
+
+  /** The last month that is over. */
   defaultMonth() {
     const today = businessToday();
     const year = Number(today.slice(0, 4));
@@ -43,7 +53,7 @@ const MonthlyReviewView = {
     this.container = container;
     this.scope = params.scope === "manager" || (!Auth.can("sod.review") && Auth.can("sod.review_manager")) ? "manager" : "reviewers";
     this.chip = "all";
-    await this.load(params.month || this.defaultMonth());
+    await this.load(params.month || ""); // no month: the server picks the one to open on (sod_review.default_month)
   },
 
   async load(month) {
@@ -52,14 +62,14 @@ const MonthlyReviewView = {
     container.innerHTML = UI.loadingState(4, "Loading the monthly review…");
     let data;
     try {
-      data = await API.getJSON(`/api/sod-review?month=${encodeURIComponent(month)}&scope=${this.scope}`);
+      data = await API.getJSON(`/api/sod-review?${month ? `month=${encodeURIComponent(month)}&` : ""}scope=${this.scope}`);
     } catch (error) {
       if (Router.turn === turn) container.innerHTML = error.status === 403 ? UI.noAccess({ what: "the monthly review", error }) : UI.errorState({ title: "The monthly review could not load" });
       return;
     }
     if (Router.turn !== turn) return;
     this.data = data;
-    this.month = month;
+    this.month = data.month || month;
     this.paint();
   },
 
@@ -135,7 +145,7 @@ const MonthlyReviewView = {
     }).join("");
     this.container.innerHTML = `<div class="mgr-page mr-page">
       ${manager ? "" : UI.backLink("#/decisions", "Approvals")}
-      <header class="page-header page-header-row"><div class="mr-title"><h1>${escapeHtml(title)} · ${escapeHtml(this.monthName(this.month))}</h1>${pill}</div>
+      <header class="page-header page-header-row"><div class="mr-title"><h1>${escapeHtml(title)} · ${escapeHtml(this.monthLabel(this.month))}</h1>${pill}</div>
         <form data-review-month>${UI.periodSelect(this.months(), this.month).replace('name="period"', 'name="month"')}</form></header>
       <section class="card"><div class="fin-status-line mr-status">${this.statusLine(d)}</div></section>
       ${chips ? `<div data-review-chips>${chips}</div>` : ""}${body}</div>`;

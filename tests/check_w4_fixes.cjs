@@ -1,5 +1,6 @@
-// Wave-4 review fixes (12 Dec): a delivery past its date with no working day since says "Due date passed" on both the
-// store's Expected deliveries and the PO's delivery page.
+// Wave-4 review fixes (12 Dec): the Monthly review opens on the month the server picks, the open month "so far"; a
+// delivery past its date with no working day since says "Due date passed" on both the store's Expected deliveries and the
+// PO's delivery page.
 // Run: node --test tests/check_w4_fixes.cjs
 const assert = require("node:assert/strict");
 const test = require("node:test");
@@ -33,4 +34,29 @@ test("a Friday date seen on Saturday reads Due date passed on Expected deliverie
   assert.match(page.lineStatus({ days_late: 0, past_due: true, open: true, status: "open" }), /Due date passed/);
   assert.equal(page.state({ ...po, past_due: false }, open, [])[0], "Expected", "not yet due stays Expected");
   assert.equal(page.state({ ...po, days_late: 2 }, open, [])[0], "Late · 2 working days");
+});
+
+// ---- 1. the Monthly review opens on the month the server picks -----------------------------------------------------
+
+const review = (asked) => {
+  const globals = world({ can: ["sod.review"], extra: { Router: { register() {}, context: {} }, Nav: {}, statusBadge: String,
+    API: { getJSON: async (url) => { asked.push(url); return { month: new URLSearchParams(url.split("?")[1]).get("month") || "2026-12" }; } } } });
+  const view = load("views/monthly-review.js", "MonthlyReviewView", globals);
+  view.container = { innerHTML: "" };
+  view.scope = "reviewers";
+  view.paint = () => {};
+  return view;
+};
+
+test("with no month asked the server picks it; an explicit month always wins; the open month reads so far", async () => {
+  const asked = [];
+  const view = review(asked);
+  await view.load("");
+  assert.doesNotMatch(asked[0], /month=/);
+  assert.equal(view.month, "2026-12");
+  await view.load("2026-10");
+  assert.match(asked[1], /month=2026-10/);
+  assert.equal(view.month, "2026-10");
+  assert.equal(view.monthLabel("2026-12"), "December 2026 so far"); // the kit's business day is 9 Dec 2026
+  assert.equal(view.monthLabel("2026-11"), "November 2026");
 });

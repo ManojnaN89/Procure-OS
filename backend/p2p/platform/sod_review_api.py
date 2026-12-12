@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from p2p.formulas.calendar import business_today
 from p2p.platform import permissions, routing, sod_review
 from p2p.platform.permissions import require_any
 
@@ -30,11 +31,15 @@ def _allowed(db: Session, ctx: routing.TenantContext, scope: str) -> None:
 
 @router.get("/sod-review")
 def get_review(
-    db: Db, ctx: Reviewer, month: Annotated[str, Query(pattern=r"^\d{4}-\d{2}$")], scope: Scope = "reviewers"
+    db: Db,
+    ctx: Reviewer,
+    month: Annotated[str | None, Query(pattern=r"^\d{4}-\d{2}$")] = None,
+    scope: Scope = "reviewers",
 ) -> dict[str, Any]:
+    """The month's list; with no month, the one the page opens on (`sod_review.default_month`)."""
     _allowed(db, ctx, scope)
     try:
-        return sod_review.review(db, month, scope)
+        return sod_review.review(db, month or sod_review.default_month(db, scope, business_today()), scope)
     except sod_review.ReviewError as exc:
         raise HTTPException(exc.status, str(exc)) from None
 

@@ -1,5 +1,6 @@
 """Wave-4 review fixes (12 Dec): the supplier selection names a figure once, the Autopilot limit is judged on the
-added-up value of a split purchase, and delivery lateness counts the working days of the place the goods go to."""
+added-up value of a split purchase, delivery lateness counts the working days of the place the goods go to, and the
+monthly review opens on a month with something on it."""
 
 from dataclasses import replace
 from datetime import date, timedelta
@@ -20,7 +21,7 @@ from p2p.formulas import selection as sel
 from p2p.formulas.calendar import BusinessCalendar
 from p2p.formulas.selection_explain import QuoteFacts, explain
 from p2p.orders import autopilot_release
-from p2p.platform import alerts, reference, routing
+from p2p.platform import alerts, reference, routing, sod_review
 from p2p.platform.boards import manager, supply
 from p2p.platform.boards.common import Env
 
@@ -176,3 +177,27 @@ def test_the_managers_escalated_deliveries_count_the_working_days_of_the_place(m
     assert late == 3
     assert escalated == [line]
     assert manager.days_late(env, _line("PO-SOON", date(2026, 11, 12))) == 0
+
+
+# ---- 1. the monthly review opens on a month with something on it -----------------------------------------------------
+
+
+def test_the_monthly_review_opens_on_the_closed_month_when_it_has_entries_else_on_this_month(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Given the lists of the months, empty until something is put on one
+    listed: dict[str, int] = {}
+
+    def review(_db: Session, month: str, scope: str = "reviewers") -> dict[str, object]:
+        return {"counts": {"exceptions": listed.get(month, 0), "small_decisions": 0, "runs_signed_alone": 0}}
+
+    monkeypatch.setattr(sod_review, "review", review)
+    db = Session()
+    # When the page opens mid-December with nothing in November, it is December so far
+    assert sod_review.default_month(db, "reviewers", date(2026, 12, 12)) == "2026-12"
+    # Then once November has one entry, November (the last month that is over) is the one
+    listed["2026-11"] = 1
+    assert sod_review.default_month(db, "reviewers", date(2026, 12, 12)) == "2026-11"
+    # and in January the month that is over is last December
+    listed["2026-12"] = 2
+    assert sod_review.default_month(db, "manager", date(2027, 1, 4)) == "2026-12"

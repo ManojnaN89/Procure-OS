@@ -285,6 +285,15 @@ def review(db: Session, month: str, scope: str = "reviewers") -> dict[str, Any]:
     return out
 
 
+def default_month(db: Session, scope: str, today: date) -> str:
+    """The month the page opens on: the last month that is over when its list has anything on it, else this month so
+    far (mid-month in a young company the closed month is empty)."""
+    last = _previous(today)
+    if any(review(db, last, scope)["counts"].values()):
+        return last
+    return f"{today:%Y-%m}"
+
+
 def mark_reviewed(
     db: Session, month: str, user_id: int, note: str | None = None, scope: str = "reviewers"
 ) -> dict[str, Any]:
