@@ -120,11 +120,11 @@ For a saved view that sets controls in code, call the binding's `sync()` after s
 5. Write errors in words, with the next step. Keep ids, labels and button texts stable: tests and evals use them.
 6. Check at 1440 and 390 px wide: no sideways scroll, no raw codes.
 
-## Admin app, emails and no-login pages
+## Configuration, emails and no-login pages
 
-- `frontend/src/index.css` holds the same tokens for Tailwind (`bg-primary`, `text-muted-foreground`, …); use the
-  components in `frontend/src/components/ui/`.
-- The admin app has the light and dark themes too, and shares the person's choice with the main app (the `procureos_theme` key). Its header carries the automation state and the emergency stop (`components/kill-switch.tsx`); words that come from the server's plan texts go through `lib/words.ts` (`plainWords`).
+- Configuration and the audit pages are part of the main app (`#/configuration`, `#/audit-jobs`; `/admin` redirects
+  there). They use the same tokens (`ui/css/tokens.css`) and rules (`ui/STANDARDS.md`); the emergency stop is on
+  Configuration, Automation.
 - Emails: `platform/email_layout.py`. Plain-text emails get the branded HTML version automatically
   (`emails.send_linked_email`, `notifications.notify`); build richer ones with `wrap()` and `button()`.
 - Pages opened from an email without signing in: `platform/link_pages.page(title, body)`, with the classes listed in
