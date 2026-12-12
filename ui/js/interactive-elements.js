@@ -1,6 +1,6 @@
 /**
- * Shared logic for the "beyond charts" interactive elements — clickable
- * entity references, inline progress bars, expandable detail lists — used
+ * Shared logic for the "beyond charts" interactive elements — click-to-navigate
+ * links, inline progress bars, expandable detail lists — used
  * by both Focus Mode and the regular chat bubble renderer. Each surface
  * uses its own CSS class prefix ("fm" or "bubble") to match its own visual
  * scale, but the underlying logic and data shape are identical.
