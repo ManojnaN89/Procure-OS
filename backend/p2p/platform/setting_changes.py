@@ -12,6 +12,7 @@ The maker-checker proposals of D-22 (`ACTION`) are retired: old rows stay readab
 """
 
 import json
+import logging
 from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -25,6 +26,7 @@ from sqlalchemy.orm import Session
 from p2p.platform import audit, notifications, outbox, permissions, proposals, routing, tenants, worker
 from p2p.platform.sod import Actor
 
+log = logging.getLogger(__name__)
 ACTION = "setup.change"  # the retired maker-checker proposal (D-22): read for history, never executed again
 EXPIRE_JOB = "setup_change_expire"
 EXPIRES_AFTER = timedelta(days=7)
@@ -336,7 +338,11 @@ def outbox_send(db: Session, tenant: str, change_ids: list[int]) -> None:
         try:
             outbox.send_now(tenant, ids, engine=db.get_bind().engine)
         except Exception:  # noqa: BLE001 - the change is applied; the email job retries the same message
-            return
+            log.warning(
+                "could not send the email of setting changes %s at once; the email job retries",
+                change_ids,
+                exc_info=True,
+            )
 
 
 # ---- the retired maker-checker proposals ----------------------------------------------------------------------------
