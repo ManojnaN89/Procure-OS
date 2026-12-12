@@ -105,7 +105,7 @@ def startup_problems(s: Settings) -> list[str]:
     except ArgumentError:
         default_password = False  # an address that cannot be read fails at the first connection, with its own error
     if default_password:
-        problems.append(f"CONTROL_DATABASE_URL still has the default password '{DEFAULT_DB_PASSWORD}'")
+        problems.append("CONTROL_DATABASE_URL still has the default password")
     return problems
 
 
