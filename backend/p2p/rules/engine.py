@@ -32,15 +32,18 @@ class Evaluation:
     result: dict[str, Any]
 
 
-def _plain(value: Any) -> Any:
-    """Make an input JSON-safe. Decimals are only ever compared with thresholds here, so int or float is fine."""
+def _json(value: Any) -> str:
+    """The input as JSON text with every Decimal written out exactly. The engine reads numbers from text without
+    rounding, while a float would round a long decimal (123456789012345.66 reads as ...67) and flip a boundary."""
     if isinstance(value, Decimal):
-        return int(value) if value == value.to_integral_value() else float(value)
+        if not value.is_finite():
+            raise RuleError(f"not a number a rule can compare: {value}")
+        return format(value, "f")
     if isinstance(value, dict):
-        return {k: _plain(v) for k, v in value.items()}
+        return "{" + ", ".join(f"{json.dumps(str(k))}: {_json(v)}" for k, v in value.items()) + "}"
     if isinstance(value, list | tuple):
-        return [_plain(v) for v in value]
-    return value
+        return "[" + ", ".join(_json(v) for v in value) + "]"
+    return json.dumps(value)
 
 
 def _compile(jdm: dict[str, Any]) -> Any:
@@ -147,7 +150,7 @@ def evaluate(
 ) -> Evaluation:
     """Run the published table (or a given version) and record the input, output and trace."""
     ver, jdm = _load(db, key, version)
-    clean = _plain(data)
+    clean = _json(data)
     out = _compile(jdm).evaluate(clean, {"trace": True})
     result: dict[str, Any] = out["result"]
     eval_id = db.execute(
@@ -158,7 +161,7 @@ def evaluate(
         {
             "k": key,
             "v": ver,
-            "i": json.dumps(clean, default=str),
+            "i": clean,
             "o": json.dumps(result, default=str),
             "t": json.dumps(out.get("trace"), default=str),
             "a": f"{actor.kind}:{actor.id}",
@@ -172,10 +175,11 @@ def evaluate(
 def reproduce(db: Session, evaluation_id: int) -> dict[str, Any]:
     """Run a past evaluation again with its stored input against the version it used."""
     row = db.execute(
-        text("select key, version, input from rule_evaluation where id = :i"), {"i": evaluation_id}
+        text("select key, version, input::text from rule_evaluation where id = :i"), {"i": evaluation_id}
     ).first()
     if row is None:
         raise RuleError(f"evaluation {evaluation_id} not found")
     _, jdm = _load(db, row[0], int(row[1]))
+    # the stored text, not the row read as JSON: that would make its decimals floats again
     result: dict[str, Any] = _compile(jdm).evaluate(row[2])["result"]
     return result
