@@ -856,5 +856,5 @@ def test_the_request_log_never_holds_a_registration_link(
         assert _send(token).status_code == 200
 
     paths = [str(getattr(r, "extra_fields", {}).get("path", "")) for r in caplog.records]
-    assert "/api/supplier-registration/…/validate" in paths and "/api/supplier-registration/…" in paths
+    assert "/api/supplier-registration/***/validate" in paths and "/api/supplier-registration/***" in paths
     assert token not in caplog.text and not any(token.split(".")[0] in path for path in paths)
