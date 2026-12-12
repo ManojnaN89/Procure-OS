@@ -346,8 +346,8 @@ const DecisionPage = {
         supplier: pick ? UI.tableText(pick.supplier_name) : "—", rate: pick ? this.money(pick.net_price) : "—", amount: pick ? this.money(pick.value) : "—",
         estimate: UI.tableText(basis) } };
     });
-    const awarded = picks.reduce((sum, o) => sum + (o ? Number(o.value) : 0), 0);
-    const foot = picks.some(Boolean) ? [{ item: "Total before GST", amount: this.money(awarded.toFixed(2)) }] : [];
+    const awarded = picks.filter(Boolean);
+    const foot = awarded.length ? [{ item: "Total before GST", amount: this.money(FinKit.sumMoney(awarded.map((o) => o.value))) }] : [];
     const files = await this.requestFiles(rfq.request_no ? [rfq.request_no] : []);
     return [
       { key: "quotes", label: "Quotes", count: quoted.length, html: summary + this.table("Quotes", [{ key: "supplier", label: "Supplier", type: "supplier" },
