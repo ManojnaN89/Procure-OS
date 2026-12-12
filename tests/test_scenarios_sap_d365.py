@@ -3,7 +3,10 @@
 Each test is named after a scenario and written as given / when / then. A scenario whose feature is not built yet is an
 expected failure that fails only because the feature is missing (ImportError or AttributeError). It is strict: the day
 the feature exists the test starts to pass, pytest reports it as a failure, and the marker must be removed. Until then
-the test is the written specification of the feature. Scenarios 3, 5, 6 and 13 already run for real.
+the test is the written specification of the feature. Scenarios 3, 5, 6 and 13 run for real. Scenario 4 is not built:
+a small request approves itself on its value, budget and price (tests/test_request_approval_limit.py), but there is no
+policy flag or watch list. The other scenarios are covered by the tests of their step (replenishment, need check,
+buying route, sourcing, comparison, supplier selection, orders, supplier confirmation, invoices, payment formulas).
 """
 
 import uuid
@@ -36,33 +39,6 @@ def db(control_db: str) -> Iterator[Session]:
         session.info["slug"] = slug
         yield session
     routing.clear_engine_cache()
-
-
-# 1. Planning ---------------------------------------------------------------------------------
-
-
-@not_built("P3", "the planning engine (FR02 to FR09)")
-def test_scenario_01_reorder_point_creates_a_requisition_when_stock_falls() -> None:
-    from p2p.planning.reorder import reorder_quantity  # given an item with reorder point 30 and max 100
-
-    # when stock plus open orders is 20, then a request for 80 is suggested (replenish to max, FR08)
-    assert reorder_quantity(position=Decimal(20), minimum=Decimal(30), maximum=Decimal(100)) == Decimal(80)
-    # and nothing is suggested while the position is above the reorder point
-    assert reorder_quantity(position=Decimal(31), minimum=Decimal(30), maximum=Decimal(100)) == Decimal(0)
-
-
-# 2. Requisition ------------------------------------------------------------------------------
-
-
-@not_built("P1", "netting at request entry (FR01)")
-def test_scenario_02_request_is_reduced_by_stock_and_open_orders() -> None:
-    from p2p.requests.netting import suggested_quantity
-
-    # given 20 ordered, 10 already received and 20 requested for the same item and location,
-    # when the request is entered, then 10 is suggested (the other 10 is still on its way)
-    assert suggested_quantity(
-        requested=Decimal(20), stock=Decimal(10), open_po_balance=Decimal(10), open_requests=Decimal(0)
-    ) == Decimal(10)
 
 
 # 3. Approval ---------------------------------------------------------------------------------
@@ -159,128 +135,6 @@ def test_scenario_06_an_approval_not_done_in_time_escalates_to_the_next_person(d
     assert db.execute(text("select assignee from task where id = :i"), {"i": tid}).scalar_one() == second
 
 
-# 4. Find a source ----------------------------------------------------------------------------
-
-
-@not_built("P1", "source determination (FR11)")
-def test_scenario_07_a_valid_contract_beats_a_price_record_which_beats_an_rfq() -> None:
-    from p2p.sourcing.determination import determine_source
-
-    # given an item with a valid contract, an approved price record and neither
-    # when a source is determined, then the contract is used first
-    assert determine_source(contract="CNT-1", price_record="PR-1").kind == "contract"
-    assert determine_source(contract=None, price_record="PR-1").kind == "price_record"
-    # and with neither, an RFQ is needed
-    assert determine_source(contract=None, price_record=None).kind == "rfq"
-    # and a blocked supplier or an expired licence is skipped
-    assert (
-        determine_source(contract="CNT-1", price_record="PR-1", contract_supplier_blocked=True).kind == "price_record"
-    )
-
-
-@not_built("P1", "price determination (FR10)")
-def test_scenario_08_the_price_follows_the_quantity_break_and_ignores_expired_prices() -> None:
-    from p2p.sourcing.pricing import net_price
-
-    tiers = [(Decimal(1), Decimal(100)), (Decimal(100), Decimal(90)), (Decimal(500), Decimal(80))]
-    # given quantity breaks at 1, 100 and 500, when 100 are ordered, then the second tier applies at its boundary
-    assert net_price(tiers, quantity=Decimal(100)) == Decimal(90)
-    assert net_price(tiers, quantity=Decimal(99)) == Decimal(100)
-    assert net_price(tiers, quantity=Decimal(500)) == Decimal(80)
-
-
-# 5. RFQ and comparison -----------------------------------------------------------------------
-
-
-@not_built("P1", "landed cost and quote comparison (FR13)")
-def test_scenario_09_quotes_are_compared_on_landed_cost_not_unit_price() -> None:
-    from p2p.sourcing.landed_cost import landed_cost_per_unit
-
-    # given supplier A at 100 a unit with 800 freight for 40 units, and supplier B at 105 with freight included
-    a = landed_cost_per_unit(price=Decimal(100), qty=Decimal(40), freight=Decimal(800))
-    b = landed_cost_per_unit(price=Decimal(105), qty=Decimal(40), freight=Decimal(0))
-    # when compared, then B is cheaper even though its unit price is higher
-    assert a == Decimal(120) and b == Decimal(105) and b < a
-
-
-@not_built("P2", "minimum quotes (FR31)")
-def test_scenario_10_an_award_above_the_threshold_needs_three_quotes_or_a_reason() -> None:
-    from p2p.sourcing.policy import award_allowed
-
-    # given a threshold of 2 lakh and a minimum of 3 quotes
-    # when two quotes exist for an estimate of 3 lakh, then award is blocked unless a justification is recorded
-    assert not award_allowed(
-        estimate=Decimal(300000), quotes=2, threshold=Decimal(200000), minimum=3, justification=None
-    )
-    assert award_allowed(
-        estimate=Decimal(300000), quotes=2, threshold=Decimal(200000), minimum=3, justification="sole source"
-    )
-    assert award_allowed(estimate=Decimal(150000), quotes=1, threshold=Decimal(200000), minimum=3, justification=None)
-
-
-# 6. Create PO --------------------------------------------------------------------------------
-
-
-@not_built("P1", "PO consolidation (FR43)")
-def test_scenario_11_approved_lines_are_grouped_into_one_po_per_vendor_and_ship_to() -> None:
-    from p2p.orders.consolidation import consolidate
-
-    lines = [
-        {
-            "vendor": "V1",
-            "ship_to": "PLT-VAD",
-            "currency": "INR",
-            "terms": "NET30",
-            "need_by": "2026-11-20",
-            "item": "A",
-        },
-        {
-            "vendor": "V1",
-            "ship_to": "PLT-VAD",
-            "currency": "INR",
-            "terms": "NET30",
-            "need_by": "2026-11-22",
-            "item": "B",
-        },
-        {
-            "vendor": "V1",
-            "ship_to": "WH-BLR",
-            "currency": "INR",
-            "terms": "NET30",
-            "need_by": "2026-11-20",
-            "item": "C",
-        },
-    ]
-    # when consolidated, then lines for the same vendor and ship-to share a PO, and a different ship-to gets its own
-    groups = consolidate(lines, window_days=7)
-    assert sorted(len(g) for g in groups) == [1, 2]
-
-
-# 7. Confirmation and changes -----------------------------------------------------------------
-
-
-@not_built("P1", "supplier change tolerance (FR19)")
-def test_scenario_12_a_supplier_change_inside_the_tolerance_is_accepted_automatically() -> None:
-    from p2p.orders.changes import within_tolerance
-
-    tolerance = dict(price_pct=Decimal(2), qty_pct=Decimal(5), slip_days=3)
-    # given tolerances of 2% price, 5% quantity and 3 days, when a supplier asks for exactly those limits, then it is accepted
-    assert within_tolerance(
-        price_change_pct=Decimal(2), qty_change_pct=Decimal(5), slip_days=3, new_date_before_need_by=True, **tolerance
-    )
-    # and one step beyond any limit goes to the buyer
-    assert not within_tolerance(
-        price_change_pct=Decimal("2.01"),
-        qty_change_pct=Decimal(0),
-        slip_days=0,
-        new_date_before_need_by=True,
-        **tolerance,
-    )
-    assert not within_tolerance(
-        price_change_pct=Decimal(0), qty_change_pct=Decimal(0), slip_days=3, new_date_before_need_by=False, **tolerance
-    )
-
-
 # 8. Receipt ----------------------------------------------------------------------------------
 
 
@@ -289,38 +143,3 @@ def test_scenario_13_receiving_more_than_ordered_beyond_the_tolerance_is_blocked
     # when 105 have been received in total, then it is accepted; one more unit beyond is blocked
     assert receipt_status(100, 105, over_pct=5) is ReceiptStatus.COMPLETE
     assert receipt_status(100, 106, over_pct=5) is ReceiptStatus.OVER_BLOCKED
-
-
-# 9. Invoice and match ------------------------------------------------------------------------
-
-
-@not_built("P1", "three-way match (FR21)")
-def test_scenario_14_an_invoice_price_outside_the_tolerance_blocks_payment() -> None:
-    from p2p.invoices.matching import three_way_match
-
-    # given a PO price of 100 with a 2% price tolerance and 40 received
-    # when the invoice says 103 for 40, then it is blocked; at 102 it is within tolerance; at 100 it matches
-    line = dict(
-        po_price=Decimal(100), received_qty=Decimal(40), invoiced_before=Decimal(0), price_tolerance_pct=Decimal(2)
-    )
-    assert three_way_match(invoice_price=Decimal(103), invoice_qty=Decimal(40), **line).result == "blocked"
-    assert three_way_match(invoice_price=Decimal(102), invoice_qty=Decimal(40), **line).result == "within_tolerance"
-    assert three_way_match(invoice_price=Decimal(100), invoice_qty=Decimal(40), **line).result == "matched"
-
-
-# 10. Payment ---------------------------------------------------------------------------------
-
-
-@not_built("P1", "due date with the MSME cap (FR23)")
-def test_scenario_15_a_micro_or_small_supplier_is_paid_within_45_days_of_acceptance() -> None:
-    from datetime import date
-
-    from p2p.payments.due_date import due_date
-
-    # given net 90 terms with a written agreement of 60 days for a small supplier, accepted on 1 Oct 2026
-    # when the due date is worked out, then the 45-day statutory cap wins over both
-    assert due_date(accepted_on=date(2026, 10, 1), term_days=90, msme=True, agreed_days=60) == date(2026, 11, 15)
-    # and without a written agreement the due date is 15 days after acceptance
-    assert due_date(accepted_on=date(2026, 10, 1), term_days=90, msme=True, agreed_days=None) == date(2026, 10, 16)
-    # while a large supplier keeps its terms
-    assert due_date(accepted_on=date(2026, 10, 1), term_days=90, msme=False, agreed_days=None) == date(2026, 12, 30)
