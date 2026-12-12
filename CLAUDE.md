@@ -6,7 +6,7 @@ An India-first, domain-neutral, multi-tenant procure-to-pay platform (request, a
 
 | Folder | What |
 |---|---|
-| `backend/p2p/` | FastAPI app. One package per area: `masters`, `requests`, `approvals`, `sourcing`, `orders`, `receiving`, `invoices`, `suppliers` (scoring), `agents`, `ai_steps`, `rules`, `formulas`, `platform` (API routers, auth, audit, jobs, setup) |
+| `backend/p2p/` | FastAPI app. One package per area: `masters`, `requests`, `approvals`, `sourcing`, `orders`, `receiving`, `invoices`, `suppliers` (scoring), `mrp`, `erp` (the ERP link), `agents`, `ai_steps`, `rules`, `formulas`, `platform` (API routers, auth, audit, jobs, setup) |
 | `ui/` | The main app people work in (Procure-OS): plain HTML, JS and CSS, no build step, served at `/` by the backend. One ordered sidebar for every role (Home, Plan, Stores, Buy, Approvals, Pay, Masters, Admin; no "More" drawer; a role sees fewer items, never a different order); **Data** (Admin group) holds the ERP link and master data. Helpers in `docs/ui-guide.md` |
 | `frontend/` | The admin app (React + Vite + TypeScript + Tailwind, Biome): Home, Approvals, Company setup (14 tabs in four groups), Automation (with the always-visible emergency stop), Audit, Agent runs, Rule decisions, Model calls, and under Advanced Rules and Users. Built to `frontend/dist`, served at `/admin` |
 | `datagen/`, `data/` | Synthetic data generators and reference tables. Generated datasets go to `data/datasets/` (git-ignored) |
