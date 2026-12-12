@@ -241,7 +241,7 @@ Only a row with evidence may be `verified` or `fixed`.
 - P0-17: File storage: Files on local disk in a per-tenant folder behind a small storage interface (put, get, delete); download only through an authenticated endpoint; d
 - P0-18: Document parsing: Docling with RapidOCR (or Tesseract) wrapped as a backend function: PDF, scans, Excel, Word into text and tables with page positions. Original
 - P0-19: Email in and out: Send with smtplib (Mailpit locally). Read mail behind a mailbox interface: from Mailpit's REST API in development (Mailpit has no IMAP) and th
-- P0-20: Web shell and admin pages: React + Vite + TypeScript, shadcn/ui, TanStack Router and Query. Login, tenant name, navigation by role, light theme, Indian number f
+- P0-20 (React admin retired 10-12 Dec 2026; its pages live in the main app `ui/`): Web shell and admin pages: React + Vite + TypeScript, shadcn/ui, TanStack Router and Query. Login, tenant name, navigation by role, light theme, Indian number f
 - P0-21: Data generator v0: Generator (datagen/) with seed and version, grown with each P1 schema step: org units, departments, cost centres, GL accounts, users with rol
 - P0-22: Scenario test harness: pytest tests named after scenarios, with given, when and then in the test body. The first 15 describe SAP and Dynamics 365 behaviour we c
 - P0-23: Logs and run viewer: Structured logs. Admin viewer of agent runs (steps, tool calls, waits), model calls (tokens, cost) and rule evaluations.

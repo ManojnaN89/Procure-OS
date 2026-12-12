@@ -269,8 +269,7 @@ the Finance dashboard reads the card whose link is the held tab; E351's old beha
 ## Demo runs (E30)
 
 `python evals/run.py --only E30` serves the web app inside the eval process (port 18290, or `P2P_DEMO_PORT`) and drives it
-with Playwright (headless Chromium, needs `playwright install chromium`; the admin console must be built:
-`cd frontend && npm run build`). Each person of Apex Pumps (buyer, storekeeper, AP executive, finance manager, plant head,
+with Playwright (headless Chromium, needs `playwright install chromium`). Each person of Apex Pumps (buyer, storekeeper, AP executive, finance manager, plant head,
 purchase manager, director) signs in on the login screen in their own browser window, finds their work on the dashboard and
 does it; the job worker is run by hand between steps; mail goes to a fake outbox; no real model is
 called (one scripted model answers what a careful reader would write for the document in front of it, and the platform still

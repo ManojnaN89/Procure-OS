@@ -34,7 +34,7 @@ Development only (`requirements-dev.in`): pytest (MIT), ruff (MIT), mypy (MIT), 
 | Chart.js 4.4.4 | MIT |
 | Tabler Icons 2.47.0 | MIT |
 
-Text uses the system font of each device (Segoe UI, San Francisco, Roboto), so no web font is shipped.
+The main app ships two web fonts in `ui/vendor`: Inter (OFL, licence file included) and Geist Mono (OFL), plus the Tabler icon font (MIT).
 
 ## Services (`docker-compose.yml`)
 
