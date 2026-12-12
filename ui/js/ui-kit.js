@@ -62,6 +62,7 @@
  *     With `groups` it is the grouped layout of every new panel: UI.sidePanel({id, title, subtitle, amount, amountNote, status, ai, groups: [{label, html}],
  *     change: {label, html, open}, form, novalidate, footer, modal}); build the groups with UI.panelRows, UI.panelValue and UI.panelChoices and the buttons with UI.panelButtons.
  *     UI.bindPanel(panel, {opener, onClose, focus}) mounts it and returns a close function. modal uses a native dialog.
+ *     UI.closeOnLeave(close) closes a panel put on document.body when the page changes; returns what drops the listener.
  *     UI.openPreview(host, options, binding) opens a modal side panel and returns its element.
  *   UI.objectHeader({title, number, status, facets, actions})  document title and key facts.
  *     facets are [label, escaped HTML] pairs. status, actions, body and footer are escaped HTML.
@@ -1637,6 +1638,20 @@ const UI = {
     }
     if (focus && (dialog || opener)) panel.querySelector("h2").focus({ preventScroll: true });
     return () => close();
+  },
+
+  /**
+   * A panel put on document.body outlives the page under it: close it (with `close`, the one bindPanel returns, so no
+   * "Discard changes?" is asked of a page already gone) when the person goes to another page. Returns what drops the
+   * listener, for when the panel closes by itself.
+   */
+  closeOnLeave(close) {
+    const leaving = new AbortController();
+    window.addEventListener("hashchange", () => {
+      leaving.abort();
+      close();
+    }, { signal: leaving.signal });
+    return () => leaving.abort();
   },
 
   openPreview(host, options, binding) {

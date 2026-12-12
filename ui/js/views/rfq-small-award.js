@@ -65,8 +65,10 @@ export function askSmallAward({ preview, title, sub, reasons }) {
     document.body.insertAdjacentHTML("beforeend", html);
     const panel = document.body.lastElementChild;
     let done = false;
-    const finish = (value) => { if (!done) { done = true; resolve(value); } };
+    let stay = () => {};
+    const finish = (value) => { if (!done) { done = true; stay(); resolve(value); } };
     const close = UI.bindPanel(panel, { opener, onClose: () => { finish(null); } });
+    stay = UI.closeOnLeave(close); // another page: closed as cancelled
     panel.querySelector(`#${form}`).addEventListener("submit", (event) => {
       event.preventDefault();
       const code = panel.querySelector("[name=code]").value;

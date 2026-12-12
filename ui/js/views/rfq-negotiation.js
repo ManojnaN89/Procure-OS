@@ -299,6 +299,7 @@ async function openPanel(view, host, r, line, supplier, opener, keep = null) {
   }
   close0();
   holder.remove();
+  if (!host.isConnected) return; // the person went to another page while it drafted
   if (!res.ok) { UI.toast(`${r.id} · ${view.failWords(res, "The draft could not be made.")}`, "error"); return; }
   mountPanel(view, host, r, res.data, opener);
 }

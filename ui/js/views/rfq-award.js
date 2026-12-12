@@ -90,7 +90,9 @@ function askAward({ r, title, kind, mine, recommended, warnings, failures, reaso
       <p class="field-error" role="alert" data-award-error></p>
       <div class="btn-row suite-confirm-actions"><button type="button" class="btn" data-cancel>Cancel</button>
         <button type="button" class="btn btn-primary" data-confirm>${esc(confirmLabel)}</button></div></div>`;
+    let leave = () => {};
     const finish = (value) => {
+      leave();
       if (dialog.open) dialog.close();
       dialog.remove();
       if (opener?.isConnected) opener.focus({ preventScroll: true });
@@ -112,6 +114,7 @@ function askAward({ r, title, kind, mine, recommended, warnings, failures, reaso
       finish({ code, note: noteText, regret: dialog.querySelector("[data-award-regret]:not(:disabled)")?.checked });
     };
     document.body.append(dialog);
+    leave = UI.closeOnLeave(() => finish(null)); // another page: closed as cancelled
     dialog.showModal();
     (dialog.querySelector("[data-award-code], [data-award-note-text]") || dialog.querySelector("[data-confirm]")).focus();
   });
