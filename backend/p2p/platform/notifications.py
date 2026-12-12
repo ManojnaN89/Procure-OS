@@ -125,12 +125,18 @@ def unread(db: Session, user_id: int) -> list[tuple[int, str, str]]:
     return [(int(r[0]), str(r[1]), str(r[2])) for r in rows]
 
 
-def mark_read(db: Session, user_id: int, notification_id: int) -> None:
-    db.execute(
-        text("update notification set read_at = now() where id = :i and user_id = :u and read_at is null"),
+def mark_read(db: Session, user_id: int, notification_id: int) -> bool:
+    """Mark a notice in the person's inbox (theirs or the whole company's) read; again changes nothing. False when the
+    person has no such notice."""
+    found = db.execute(
+        text(
+            "update notification set read_at = coalesce(read_at, now()) "
+            "where id = :i and (user_id = :u or user_id is null) returning id"
+        ),
         {"i": notification_id, "u": user_id},
-    )
+    ).first()
     db.commit()
+    return found is not None
 
 
 def dismiss(db: Session, user_id: int, notification_id: int) -> bool:

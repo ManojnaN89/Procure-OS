@@ -18,6 +18,7 @@ first work the figures out again: if anything changed the record is superseded a
 """
 
 import json
+import logging
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -41,6 +42,7 @@ from p2p.sourcing import price_review
 from p2p.sourcing.benchmarks import conversions
 from p2p.sourcing.service import contract_options
 
+log = logging.getLogger(__name__)
 ACTION = "forward_buy.approve"
 LIVE = ("open", "accepted")
 D = Decimal
@@ -738,7 +740,7 @@ def _queue_explanation(tenant: str | None, fid: int) -> None:
     try:
         worker.enqueue(tenant, "forward_buy_explain", {"id": fid})
     except Exception:  # noqa: BLE001 - the template stands without the job
-        return
+        log.warning("could not queue the explanation of forward buy %s for %s", fid, tenant, exc_info=True)
 
 
 def candidates(db: Session, item: str | None = None, location: str | None = None) -> list[tuple[str, str]]:

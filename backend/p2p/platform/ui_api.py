@@ -329,14 +329,11 @@ def unread_count(db: Db, ctx: Ctx) -> dict[str, int]:
     return {"count": int(n)}
 
 
-@router.post("/notifications/{notification_id}/read")
-def mark_read(notification_id: int, db: Db, ctx: Ctx) -> dict[str, Any]:
-    updated = db.execute(
-        text(f"update notification set read_at = now() where id = :i and {_NOTIFICATION_RECIPIENT} returning id"),  # noqa: S608
-        {"i": notification_id, "u": ctx.user_id},
-    ).first()
-    db.commit()
-    return {"id": notification_id, "read": True} if updated else {"error": "Notification not found"}
+@router.post("/notifications/{notification_id}/read", response_model=None)
+def mark_read(notification_id: int, db: Db, ctx: Ctx) -> dict[str, Any] | JSONResponse:
+    if notifications.mark_read(db, ctx.user_id, notification_id):
+        return {"id": notification_id, "read": True}
+    return JSONResponse({"error": "Notification not found"}, status_code=404)  # the screens read `error`
 
 
 @router.post("/notifications/{notification_id}/resolve")

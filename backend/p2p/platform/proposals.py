@@ -18,6 +18,7 @@ from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from p2p.platform import audit, permissions, sod
@@ -76,6 +77,9 @@ def closer(action: str) -> Callable[[Closer], Closer]:
 
 Guard = Callable[[Session, dict[str, Any], Actor], None]
 GUARDS: dict[str, Guard] = {}
+# What a guard may raise that is not the action's refusal. Guards raise their own area's error class (many of them), so
+# the faults are named here rather than each area's refusals.
+FAULTS = (DBAPIError, TypeError, AttributeError, NameError, LookupError, AssertionError, ArithmeticError)
 
 # After a decision: what to tell the asker (a release's outcome, block 11). Runs in the same transaction as the result.
 AfterExecution = Callable[[Session, "ProposalRef", str, dict[str, Any] | None, Actor], None]
@@ -298,6 +302,9 @@ def _guard(db: Session, p: Any, approver: Actor) -> None:
         db.rollback()
         raise
     except StaleError:
+        db.rollback()
+        raise
+    except FAULTS:  # a database error or a bug is not a refusal: it surfaces as itself
         db.rollback()
         raise
     except Exception as exc:  # the action's own refusal (segregation of duties, not the named person): a 403

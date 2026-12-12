@@ -6,7 +6,6 @@ Admin, and a role or a limit applies at once and is logged (D60), as on the setu
 """
 
 from datetime import date, datetime
-from decimal import Decimal
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -19,6 +18,7 @@ from p2p.formulas.calendar import business_now, business_today
 from p2p.formulas.words import job_name
 from p2p.masters import suppliers
 from p2p.platform import permissions, proposals, routing, setting_changes, setup_api, tenants, users
+from p2p.platform.api_types import Money
 from p2p.platform.permissions import require
 from p2p.platform.rows import rows as _rows
 from p2p.platform.sod import Actor
@@ -434,7 +434,7 @@ class NewRole(BaseModel):
 
 class NewLimit(BaseModel):
     document: str
-    max_value: Decimal
+    max_value: Money
     category: str | None = None
     location: str | None = None
     reason: str | None = None

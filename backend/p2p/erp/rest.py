@@ -216,7 +216,7 @@ class RestErp(ErpConnector):
         )
         try:
             with urlopen(request, timeout=TIMEOUT) as answer:  # noqa: S310
-                return json.loads(answer.read().decode("utf-8"))
+                return json.loads(answer.read().decode("utf-8"), parse_float=Decimal)
         except HTTPError as exc:
             raise ValueError(f"the ERP answered {exc.code} {exc.reason} for {url}") from None
         except URLError as exc:
