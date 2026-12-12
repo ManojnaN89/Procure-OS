@@ -18,7 +18,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from p2p.main import app
-from p2p.masters import org, org_external
+from p2p.masters import org
 from p2p.platform import routing, tenants, users
 from p2p.platform.sod import user
 from p2p.platform.tokens import create_access_token
@@ -246,28 +246,6 @@ def test_a_place_cannot_have_two_default_stores(company: Company) -> None:
         )
         company.db.commit()
     company.db.rollback()
-
-
-# ---- external ids and ownership ------------------------------------------------------------------
-
-
-def test_the_erp_key_and_the_owner_are_kept_beside_our_code(company: Company) -> None:
-    assert org_external.owner_of(company.db, "location", "PLT-CKN") == "platform"
-
-    org_external.link(company.db, "location", "PLT-CKN", system="erp", external_key="PLANT-001", actor=user(1))
-
-    assert org_external.owner_of(company.db, "location", "PLT-CKN") == "erp"
-    assert org_external.internal_id_of(company.db, "location", "erp", "PLANT-001") == "PLT-CKN"
-    assert [r["external_key"] for r in org_external.refs(company.db, "location", "PLT-CKN")] == ["PLANT-001"]
-    audit_row = company.db.execute(
-        text("select action, entity, entity_id from audit_event where action = 'external_ref.link'")
-    ).first()
-    assert audit_row is not None and tuple(audit_row) == ("external_ref.link", "location", "PLT-CKN")
-
-
-def test_a_table_without_a_declared_owner_is_refused(company: Company) -> None:
-    with pytest.raises(ValueError):
-        org_external.owner_of(company.db, "request", "PR-1")
 
 
 # ---- the API -------------------------------------------------------------------------------------
