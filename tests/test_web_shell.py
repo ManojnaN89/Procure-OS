@@ -234,8 +234,10 @@ def test_the_menu_follows_the_role(company: Company, browser: Any) -> None:
 
     admin = open_page(browser, LAPTOP)
     sign_in(admin, company.emails["Admin"])
-    # 7-8 Dec menu redesign (nav.js): pages list flat under a heading, so Master Data's first page carries its route and the big Administration areas are disclosure buttons, not links.
-    expect(_nav(admin)).to_have_text(["Dashboard", "Items", "Exceptions", "Company onboarding", "Integrations"])
+    # 7-8 Dec menu redesign (nav.js): pages list flat under a heading, so Master Data's first page carries its route and the big Administration areas are disclosure buttons, not links. The Admin also reviews the Manager's small decisions each month (Monthly review).
+    expect(_nav(admin)).to_have_text(
+        ["Dashboard", "Items", "Monthly review", "Exceptions", "Company onboarding", "Integrations"]
+    )
     shot(admin, "laptop_home_admin")
 
 
