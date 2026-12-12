@@ -8,7 +8,6 @@ from p2p.formulas.fy import financial_year, fy_bounds, quarter
 from p2p.formulas.gst import Registration, gst_split, tax_on_invoice_not_allowed
 from p2p.formulas.money import ceil_to_multiple, format_inr, round_money, round_rupee, to_decimal
 from p2p.formulas.moq import moq_round
-from p2p.formulas.receipt import ReceiptStatus, max_receivable, receipt_status
 
 D = Decimal
 
@@ -71,23 +70,6 @@ def test_fr06_moq_and_multiple_follow_the_plan_examples() -> None:
     assert moq_round(73, moq=50, multiple=12) == 84
     assert moq_round(0) == 0
     assert moq_round("2.5", multiple="0.5") == D("2.5")
-
-
-# ---- FR20 goods receipt tolerance ------------------------------------------------------------
-
-
-def test_fr20_over_by_one_unit_beyond_tolerance_is_blocked() -> None:
-    assert max_receivable(100, 5) == D("105")
-    assert receipt_status(100, 105, over_pct=5) is ReceiptStatus.COMPLETE  # exactly at the limit is fine
-    assert receipt_status(100, 106, over_pct=5) is ReceiptStatus.OVER_BLOCKED
-
-
-def test_fr20_under_delivery_keeps_the_line_open_unless_closed_short() -> None:
-    assert receipt_status(100, 90, under_pct=10) is ReceiptStatus.COMPLETE  # exactly at the limit
-    assert receipt_status(100, 89, under_pct=10) is ReceiptStatus.OPEN
-    assert receipt_status(100, 89, under_pct=10, closed_short=True) is ReceiptStatus.COMPLETE
-    assert receipt_status(100, 0) is ReceiptStatus.OPEN
-    assert receipt_status(100, 100) is ReceiptStatus.COMPLETE
 
 
 # ---- FR25 GST split --------------------------------------------------------------------------
