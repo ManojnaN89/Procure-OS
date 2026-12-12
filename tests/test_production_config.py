@@ -5,10 +5,13 @@ whatever the database host; when the API or the worker starts without real secre
 warns). Given the default (dev), everything works as before. No database is needed.
 """
 
+import json
 import logging
 from collections.abc import Iterator
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from p2p import cli
 from p2p.config import check_startup, extra_modules, get_settings, is_production, startup_problems
@@ -180,3 +183,34 @@ def test_the_worker_logs_info_as_json_lines_like_the_api(env: pytest.MonkeyPatch
             logger.addHandler(handler)
         logger.setLevel(before[1])
         logger.propagate = before[2]
+
+
+# ---- the request line of a request that fails ------------------------------------------------------------------------
+
+
+def test_a_request_that_raises_is_still_logged_with_its_id_and_status_500() -> None:
+    app = FastAPI()
+    logs.install(app)
+
+    @app.get("/boom")
+    def boom() -> None:
+        raise RuntimeError("broken")
+
+    @app.get("/fine")
+    def fine() -> dict[str, str]:
+        return {"ok": "yes"}
+
+    lines: list[dict[str, object]] = []
+    handler = logging.Handler()
+    handler.emit = lambda record: lines.append(json.loads(logs.JsonFormatter().format(record)))  # type: ignore[method-assign]
+    logger = logging.getLogger("p2p")
+    logger.addHandler(handler)
+    try:
+        client = TestClient(app, raise_server_exceptions=False)
+        assert client.get("/boom", headers={"X-Request-ID": "failing-1"}).status_code == 500
+        assert client.get("/fine", headers={"X-Request-ID": "fine-1"}).headers["X-Request-ID"] == "fine-1"
+    finally:
+        logger.removeHandler(handler)
+    requests = {line["request_id"]: line for line in lines if line["msg"] == "request"}
+    assert requests["failing-1"]["status"] == 500 and requests["failing-1"]["path"] == "/boom"
+    assert requests["fine-1"]["status"] == 200
