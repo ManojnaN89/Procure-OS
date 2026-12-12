@@ -881,7 +881,8 @@ const PurchaseOrdersView = {
     const names = new Map((po.receipts || []).map((r) => [r.id, r.name]));
     const state = {
       received: ["Received", "done"], short: ["Received short", "waiting"], part: ["Part received", "waiting"],
-      late: ["Late", "blocked"],
+      // past the date with no working day since: the words of Expected deliveries and the PO's delivery page
+      late: po.delivery_days_late ? ["Late", "blocked"] : ["Due date passed", "blocked"],
     };
     const rows = slots.map(({ line, slot }) => {
       const dispatched = (slot.dispatched || []).map((d) => `${this.esc(d.ref)}<small class="po-sub">${UI.date(d.on)}</small>`).join("") || '<span class="cell-muted">Not dispatched</span>';

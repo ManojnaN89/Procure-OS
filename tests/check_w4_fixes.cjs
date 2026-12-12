@@ -1,7 +1,7 @@
 // Wave-4 review fixes (12 Dec): the Monthly review opens on the month the server picks, the open month "so far", and its
 // Period picker shows the month on screen; the award and price-rise panels close when the page changes; a
-// delivery past its date with no working day since says "Due date passed" on both the store's Expected deliveries and the
-// PO's delivery page.
+// delivery past its date with no working day since says "Due date passed" on the store's Expected deliveries, the PO's
+// delivery page and the buyer's Delivery tab.
 // Run: node --test tests/check_w4_fixes.cjs
 const assert = require("node:assert/strict");
 const test = require("node:test");
@@ -154,4 +154,13 @@ test("every panel the award and the price rise put on document.body asks to clos
     const onBody = (source.match(/document\.body\.(insertAdjacentHTML|append)\(/g) || []).length;
     assert.equal((source.match(/UI\.closeOnLeave\(/g) || []).length, onBody, `${file}: each panel on the body closes on another page`);
   }
+});
+
+test("the buyer's Delivery tab: a promised day gone with no working day since reads Due date passed, else Late", () => {
+  const globals = world({ extra: { Router: { register() {}, context: {} }, Nav: {}, statusBadge: String, PoDeliveryView: {}, Terms: { plain: String } } });
+  const orders = load("views/purchase-orders.js", "PurchaseOrdersView", globals);
+  Object.assign(orders, { orderFacets: () => [], monitoringCard: () => "", finishedCard: () => "", canReadSupplier: () => false });
+  const po = { supplier: "Shree", receipts: [], lines: [{ status: "open", name: "Copper wire", uom: "kg", schedule: [{ on: "2026-12-11", qty: "6", state: "late" }] }] };
+  assert.match(orders.deliveryTab({ ...po, delivery_days_late: 0 }, {}), />Due date passed</);
+  assert.match(orders.deliveryTab({ ...po, delivery_days_late: 2 }, {}), />Late</);
 });
