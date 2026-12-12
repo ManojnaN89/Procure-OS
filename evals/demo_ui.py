@@ -40,7 +40,7 @@ FLOW = {  # the plan's 13 steps (planning/P2P-13-Step-Plan.md)
 
 
 class Site:
-    """The whole web app (API, main interface and admin console) on a local port, for the length of the with block."""
+    """The whole web app (the API and the main interface) on a local port, for the length of the with block."""
 
     def __enter__(self) -> Self:
         import uvicorn
@@ -139,12 +139,6 @@ class Demo:
             page.reload()
         else:
             page.goto(target)
-        page.wait_for_load_state("networkidle")
-        return page
-
-    def go_admin(self, key: str, route: str) -> Any:
-        page = self.pages[key]
-        page.goto(f"{URL}/admin/{route}")
         page.wait_for_load_state("networkidle")
         return page
 

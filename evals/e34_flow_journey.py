@@ -228,12 +228,8 @@ def _run(ctx: Any) -> Outcome:
     logging.getLogger("asyncio").setLevel(logging.CRITICAL)
     expect.set_options(timeout=20_000)
     out = Outcome(True)
-    if not (lib.ROOT / "frontend" / "dist" / "index.html").is_file():
-        out.skipped = True  # type: ignore[attr-defined]
-        out.notes.append("skipped: the admin console is not built (cd frontend && npm run build)")
-        return out
 
-    from e30_demo_runs import MODEL, RoundedSpec, invoice_answer, model_gateway
+    from e30_demo_runs import MODEL, RoundedSpec, decide_in_approvals, invoice_answer, model_gateway
 
     from p2p.platform import tenants
 
@@ -1238,18 +1234,12 @@ def _run(ctx: Any) -> Outcome:
                 demo_ui.api("POST", f"/api/admin/proposals/{pid}/approve", token("ap"), json={}).status_code,
                 403,
             )
-            with d.step("purchasemanager", "opens My work: Price variances to accept; clicks Approve") as page:
+            with d.step("purchasemanager", "opens My work: Price variances to accept") as page:
                 d.go("purchasemanager", "my-work")
                 expect(page.locator("#myWorkPane")).to_contain_text("Price variances to accept")
-                page.locator("#myWorkPane a", has_text=seal_inv).first.click()
-                page.wait_for_load_state("networkidle")
-                if "/admin/approvals" not in page.url:
-                    d.go_admin("purchasemanager", "approvals")
-                card = page.locator(".space-y-3", has_text=seal_inv).first
-                expect(card).to_be_visible()
-                card.get_by_role("button", name="Approve", exact=True).click()
-                expect(page.locator(".space-y-3", has_text=seal_inv)).to_have_count(0)
-            d.sync()
+                expect(page.locator("#myWorkPane a", has_text=seal_inv).first).to_be_visible()
+            what = f"opens {seal_inv}'s release and clicks Approve"
+            decide_in_approvals(d, "purchasemanager", "Price variances to accept", seal_inv, what=what)
             now = tower()
             c.same(
                 "control tower after the release: nothing blocked, every invoice waits for payment",
@@ -1417,60 +1407,31 @@ def _run(ctx: Any) -> Outcome:
             # ---------------------------------------------------------------- 12. the admin changes a policy with a reason; the audit shows it
             reason_text = "Suppliers asked for a day more to quote"
             with d.step(
-                "admin", "opens Admin, Company setup, Policies; saves 'Days suppliers get to quote' with a reason"
+                "admin", "opens Configuration, Policies; changes 'Days suppliers get to quote' with a reason"
             ) as page:
-                d.go("admin", "my-work")
-                page.get_by_role("link", name="Admin").click()  # the Admin link in the menu opens the admin area
-                page.wait_for_load_state("networkidle")
-                page.get_by_role("link", name="Company setup").click()
-                page.get_by_role("tab", name="Policies").click()
+                d.go("admin", "configuration/policies")
                 row = page.get_by_role("row").filter(has_text="Days suppliers get to quote")
-                row.get_by_role("textbox").fill("6")
-                page.get_by_label("Reason for the change you are about to make (needed for every change)").fill(
-                    reason_text
-                )
-                row.get_by_role("button", name="Save").click()
-                expect(page.get_by_text("Changes waiting for a second administrator")).to_be_visible()
-            with d.step("admin", "a second administrator approves the change (D-22); it applies") as page:
-                from p2p.platform import users
-                from p2p.platform.tokens import create_access_token
-
-                # Apex has one administrator: the checker is a login made for this walk-through
-                checker_id = users.create_user(
-                    slug, f"checker-{slug}@apexpumps.example", demo.DEV_PASSWORD, "C", "Admin"
-                )
-                checker = {"Authorization": f"Bearer {create_access_token(checker_id, slug, 'Admin')}"}
-                email = f"checker-{slug}@apexpumps.example"
-                d.sign_in("checker", email, "A second administrator (checker@)")
-                with d.step(
-                    "checker", "opens Admin, Company setup: the change waits for them; they press Approve"
-                ) as other:
-                    d.go_admin("checker", "setup")
-                    waiting = other.locator("#changes-waiting")
-                    expect(waiting).to_contain_text("Changes waiting for a second administrator")
-                    expect(waiting.get_by_role("button", name="Reject")).to_be_visible()
-                    waiting.get_by_role("button", name="Approve").first.click()
-                    expect(waiting).to_have_count(0)
-                c.same(
-                    "the second administrator's approval applies the change: nothing waits any more",
-                    demo_ui.api("GET", "/api/setup/pending", checker).json(),
-                    [],
-                )
-                page.get_by_role("tab", name="History").click()
-                page.get_by_role("tab", name="Policies").click()
-                row = page.get_by_role("row").filter(has_text="Days suppliers get to quote")
-                expect(row).to_contain_text(reason_text)
-            with d.step("admin", "opens Audit: the change is there with its reason") as page:
-                page.get_by_role("link", name="Audit").click()
-                page.get_by_label("Action").fill("setup.policy")
-                page.get_by_role("button", name="Search").click()
-                expect(page.get_by_role("cell", name="setup.policy").first).to_be_visible()
-            with d.step("admin", "opens Company setup, History: the same change is listed with its reason") as page:
-                page.get_by_role("link", name="Company setup").click()
-                page.get_by_role("tab", name="History").click()
-                expect(page.get_by_role("row").filter(has_text="default_rfq_response_days").first).to_contain_text(
-                    reason_text
-                )
+                row.get_by_role("button", name="Change", exact=True).click()
+                editor = page.locator("#configuration-editor")
+                editor.locator('[name="value"]').fill("6")
+                editor.get_by_label("Reason", exact=True).fill(reason_text)
+                editor.get_by_role("button", name="Save change", exact=True).click()
+                expect(row).to_contain_text("6 working days")  # a change applies at once (D60)
+                expect(page.get_by_text("Changes waiting for a second administrator")).to_have_count(0)
+            c.same(
+                "nothing waits for a second administrator (D60)",
+                demo_ui.api("GET", "/api/setup/pending", token("admin")).json(),
+                [],
+            )
+            with d.step("admin", "opens the policy's History: the change is there with its reason") as page:
+                row.get_by_role("button", name="History", exact=True).click()
+                expect(page.locator("#policyHistory")).to_contain_text(reason_text)
+                page.locator("#policyHistory").get_by_role("button", name="Close panel", exact=True).click()
+            with d.step("admin", "opens Audit log for policy changes: the change is there") as page:
+                d.go("admin", "audit-jobs/audit?action=setup.policy")
+                expect(page.get_by_role("combobox", name="Action", exact=True)).to_have_value("setup.policy")
+                events = page.get_by_role("table", name="Audit events", exact=True).locator("tbody tr[data-row-key]")
+                expect(events.first).to_be_visible()
             for who in ("production", "buyer", "store", "ap", "finance"):
                 refused(who, "PUT", "/api/setup/policies/default_rfq_response_days", {"value": "9", "reason": "no"})
 
@@ -2053,33 +2014,25 @@ def sweep(d: Journey, c: Any, out: Outcome, emails: dict[str, str], expect: Any)
             "els => els.filter(e => e.offsetParent !== null).map(e => [e.dataset.route, e.textContent.trim()])"
         )
         routes = [(r, t) for r, t in links]
-        admin_links: list[tuple[str, str]] = []
-        if page.locator("#adminLink").is_visible():
-            d.go_admin(key, "")
-            page.wait_for_selector("nav[aria-label='Main'] a")
-            admin_links = page.locator("nav[aria-label='Main'] a").evaluate_all(
-                "els => els.map(e => [e.getAttribute('href'), e.textContent.trim()])"
-            )
+        # the pages of Configuration and Audit & jobs sit under their area in the menu, shown or folded away
+        pages = page.locator(
+            "#navList a.nav-item[href^='#/configuration'], #navList a.nav-item[href^='#/audit-jobs']"
+        ).evaluate_all("els => els.map(e => [e.getAttribute('href').slice(2), e.textContent.trim()])")
+        routes += [(r, t) for r, t in dict(pages).items() if r not in dict(routes)]
         for label, size in viewports:
             page.set_viewport_size(size)
             for route, title in routes:
                 d.go(key, route)
                 page.wait_for_timeout(250)
-                judge(d, c, f"{NAMES[key]}: {title} at {label}", page, "#appContent")
-                d.collect(key)
-                visited += 1
-            for href, title in admin_links:
-                page.goto(f"{demo_ui.URL}{href}" if href.startswith("/") else f"{demo_ui.URL}/admin/{href}")
-                page.wait_for_load_state("networkidle")
-                page.wait_for_timeout(250)
-                judge(d, c, f"{NAMES[key]}: admin {title} at {label}", page, "main")
+                technical = route.startswith("audit-jobs")  # the logs name actions by their codes, on purpose
+                judge(d, c, f"{NAMES[key]}: {title} at {label}", page, "#appContent", technical=technical)
                 d.collect(key)
                 visited += 1
         page.set_viewport_size(demo_ui.LAPTOP)
     out.metrics["screens swept (role x screen x width)"] = visited
 
 
-def judge(d: Journey, c: Any, what: str, page: Any, area: str) -> None:
+def judge(d: Journey, c: Any, what: str, page: Any, area: str, *, technical: bool = False) -> None:
     box = page.locator(area).first
     try:  # a screen that is still loading is not blank: give it a few seconds on a busy machine
         page.wait_for_function(
@@ -2096,8 +2049,7 @@ def judge(d: Journey, c: Any, what: str, page: Any, area: str) -> None:
         problems.append("blank")
     if BAD_WORDS.search(shown):
         problems.append(f"error or raw text: {BAD_WORDS.search(shown).group(0)!r}")  # type: ignore[union-attr]
-    technical = any(w in what for w in ("admin Audit", "admin Agent runs", "admin Rule decisions", "admin Model calls"))
-    if CODE_LIKE.search(shown) and not technical:  # the logs name actions by their codes, on purpose
+    if CODE_LIKE.search(shown) and not technical:
         problems.append(f"a raw code: {CODE_LIKE.search(shown).group(0)!r}")  # type: ignore[union-attr]
     if wide > 2:
         problems.append(f"the page scrolls sideways by {wide}px")
@@ -2113,8 +2065,6 @@ def guide_walk(d: Journey, c: Any, out: Outcome) -> None:
     for key, (slug, hint) in GUIDE_OF.items():
         heading, labels = guide_labels(slug, hint)
         pool = d.seen_words.get(key, set())
-        if key == "admin":  # the guide is for administrators: the second one is the checker's window
-            pool = pool | d.seen_words.get("checker", set())
         # approvers' first task is in two parts: the manager follows the request steps, the plant head the order steps
         missing = [lb for lb in labels if not any(lb.lower().replace("…", "") in w for w in pool)]
         c.true(

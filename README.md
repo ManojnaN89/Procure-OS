@@ -5,14 +5,14 @@ An India-first, domain-neutral, multi-tenant procure-to-pay platform: request, a
 ## Run it
 
 1. Copy `.env.example` to `.env` and fill it in (API keys are entered by you, never committed).
-2. `cd backend && python -m venv .venv && .venv\Scripts\python -m pip install -r requirements-dev.in`, then `cd ../frontend && npm install && npm run build`.
+2. `cd backend && python -m venv .venv && .venv\Scripts\python -m pip install -r requirements-dev.in`.
 3. `cd backend && .venv\Scripts\python -m p2p.cli control migrate`, then make the demo company: `.venv\Scripts\python -m p2p.cli demo reset apex` (and `brightwave` for the second one).
-4. From the project folder: `python scripts/dev.py` (it refuses to start if ports 8000 or 5173 are still taken by an earlier run).
+4. From the project folder: `python scripts/dev.py` (it refuses to start if port 8000 is still taken by an earlier run).
 
 | What | Address |
 |---|---|
 | The app people work in | http://127.0.0.1:8000/ |
-| Admin (approvals, company setup, automation, audit) | http://127.0.0.1:8000/admin (also http://127.0.0.1:5173 while developing) |
+| Configuration and audit (administrators) | http://127.0.0.1:8000/#/configuration |
 | Test mailbox (supplier and approval emails land here) | http://127.0.0.1:8025 |
 
 ## Log in (the demo company Apex Pumps, `apex`)
@@ -47,8 +47,8 @@ The second demo company, Brightwave Technologies (`brightwave`, `@brightwave.exa
 
 ## Check it
 
-`python scripts/check.py` runs ruff, mypy, pytest, the browser tests, biome and tsc. `python evals/run.py` runs the evals (`--live` uses the real models; keys in `.env`). Never run two test runs at once: they share one test database.
+`python scripts/check.py` runs ruff, mypy, pytest and the browser tests. `python evals/run.py` runs the evals (`--live` uses the real models; keys in `.env`). Never run two test runs at once: they share one test database.
 
 ## Repository
 
-The platform is `backend/`, `ui/`, `frontend/`, `datagen/`, `docs/`, `tests/`, `evals/`. Work happens on branches and reaches `main` by pull request; nothing is pushed unless the owner does it.
+The platform is `backend/`, `ui/`, `datagen/`, `docs/`, `tests/`, `evals/`. Work happens on branches and reaches `main` by pull request; nothing is pushed unless the owner does it.

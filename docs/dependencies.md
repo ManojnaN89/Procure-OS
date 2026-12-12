@@ -27,17 +27,7 @@ this repository becomes LGPL. Everything else is MIT, BSD, Apache-2.0 or a permi
 
 Development only (`requirements-dev.in`): pytest (MIT), ruff (MIT), mypy (MIT), playwright (Apache-2.0), python-docx (MIT, test documents), numpy (BSD-3, test and generator documents), PyYAML (MIT, evals).
 
-## Admin app (`frontend/package.json`)
-
-| Package | Licence | Why |
-|---|---|---|
-| react, react-dom | MIT | The interface |
-| @tanstack/react-query, @tanstack/react-router | MIT | Data fetching and routing |
-| @gorules/jdm-editor | MIT | The visual editor for decision tables |
-| tailwind-merge, clsx, class-variance-authority | MIT, MIT, Apache-2.0 | Class names for the components |
-| Build and check tools: vite, @vitejs/plugin-react, tailwindcss, @tailwindcss/vite, typescript (Apache-2.0), @biomejs/biome (MIT or Apache-2.0), @types/* | MIT | Build, styling, types, lint and format |
-
-## Main app (`ui/vendor/`, copied in, no build step)
+## Web app (`ui/vendor/`, copied in, no build step)
 
 | Asset | Licence |
 |---|---|
