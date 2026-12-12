@@ -16,7 +16,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.formulas.calendar import IST
-from p2p.formulas.receipt import ReceiptStatus, receipt_status
+from p2p.formulas.receiving import max_receivable
 from p2p.platform import permissions, routing, sod, tasks, tenants, users, worker
 from p2p.platform.sod import Actor
 from p2p.rules import engine as rules
@@ -287,8 +287,8 @@ def test_scenario_12_a_supplier_change_inside_the_tolerance_is_accepted_automati
 def test_scenario_13_receiving_more_than_ordered_beyond_the_tolerance_is_blocked() -> None:
     # given an order of 100 with a 5% over-delivery tolerance
     # when 105 have been received in total, then it is accepted; one more unit beyond is blocked
-    assert receipt_status(100, 105, over_pct=5) is ReceiptStatus.COMPLETE
-    assert receipt_status(100, 106, over_pct=5) is ReceiptStatus.OVER_BLOCKED
+    limit = max_receivable(Decimal(100), Decimal(5))
+    assert Decimal(105) <= limit < Decimal(106)
 
 
 # 9. Invoice and match ------------------------------------------------------------------------

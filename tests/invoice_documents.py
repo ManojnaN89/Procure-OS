@@ -1,7 +1,9 @@
 """Synthetic supplier invoices as documents: a text PDF (optionally with the e-invoice QR code drawn on it), a scanned
-PDF, or a picture. Used by the invoice reading tests and by evals/e27. Everything here is made up; GSTINs carry 0000."""
+PDF, or a picture. Used by the invoice reading tests and by evals e27 and e158. Everything here is made up; GSTINs carry 0000."""
 
+import base64
 import io
+import json
 import zlib
 from dataclasses import dataclass, field
 from datetime import date
@@ -120,13 +122,34 @@ def qr_array(text: str) -> np.ndarray:
     )
 
 
+def make_qr_text(
+    *, irn: str, seller_gstin: str, buyer_gstin: str, doc_no: str, doc_type: str, doc_date: date, total: Decimal,
+    item_count: int, hsn: str = "", signed: bool = True,
+) -> str:  # fmt: skip
+    """A QR payload in the portal's shape, for tests and evals. The signature is a placeholder."""
+    claims = {
+        "SellerGstin": seller_gstin, "BuyerGstin": buyer_gstin, "DocNo": doc_no, "DocTyp": doc_type,
+        "DocDt": doc_date.strftime("%d/%m/%Y"), "TotInvVal": float(total), "ItemCnt": item_count, "MainHsnCode": hsn,
+        "Irn": irn, "IrnDt": f"{doc_date:%Y-%m-%d} 10:00:00",
+    }  # fmt: skip
+    if not signed:
+        return json.dumps(claims)
+
+    def b64(raw: bytes) -> str:
+        return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+    header = b64(json.dumps({"alg": "RS256", "typ": "JWT"}).encode())
+    payload = b64(json.dumps({"data": json.dumps(claims), "iss": "NIC"}).encode())
+    return f"{header}.{payload}.{b64(b'placeholder-signature')}"
+
+
 def qr_text(spec: Spec, *, irn: str | None = None, **over: object) -> str:
     kw: dict[str, object] = {
         "irn": irn or spec.irn_value, "seller_gstin": spec.gstin, "buyer_gstin": spec.buyer_gstin, "doc_no": spec.number,
         "doc_type": spec.doc_type, "doc_date": spec.on, "total": spec.total, "item_count": len(spec.rows), "hsn": "8482",
     }  # fmt: skip
     kw.update(over)
-    return einvoice.make_qr_text(**kw)  # type: ignore[arg-type]
+    return make_qr_text(**kw)  # type: ignore[arg-type]
 
 
 def pdf(lines: list[str], qr: np.ndarray | None = None) -> bytes:

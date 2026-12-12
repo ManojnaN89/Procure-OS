@@ -133,27 +133,6 @@ def parse_qr_text(text: str) -> EInvoice | None:
     )
 
 
-def make_qr_text(
-    *, irn: str, seller_gstin: str, buyer_gstin: str, doc_no: str, doc_type: str, doc_date: date, total: Decimal,
-    item_count: int, hsn: str = "", signed: bool = True,
-) -> str:  # fmt: skip
-    """A QR payload in the portal's shape. The signature is a placeholder: only tests and evals build these."""
-    claims = {
-        "SellerGstin": seller_gstin, "BuyerGstin": buyer_gstin, "DocNo": doc_no, "DocTyp": doc_type,
-        "DocDt": doc_date.strftime("%d/%m/%Y"), "TotInvVal": float(total), "ItemCnt": item_count, "MainHsnCode": hsn,
-        "Irn": irn, "IrnDt": f"{doc_date:%Y-%m-%d} 10:00:00",
-    }  # fmt: skip
-    if not signed:
-        return json.dumps(claims)
-
-    def b64(raw: bytes) -> str:
-        return base64.urlsafe_b64encode(raw).decode().rstrip("=")
-
-    header = b64(json.dumps({"alg": "RS256", "typ": "JWT"}).encode())
-    payload = b64(json.dumps({"data": json.dumps(claims), "iss": "NIC"}).encode())
-    return f"{header}.{payload}.{b64(b'placeholder-signature')}"
-
-
 # ---- finding the code in a document -----------------------------------------------------------
 
 

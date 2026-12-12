@@ -38,7 +38,6 @@ def run(ctx) -> Outcome:
     import invoice_documents as docs  # noqa: E402
     from fastapi.testclient import TestClient
 
-    from p2p.invoices import einvoice
     from p2p.main import app
 
     b.at(lib.TODAY)
@@ -76,7 +75,7 @@ def run(ctx) -> Outcome:
     on = lib.TODAY
     printed_on = date.fromisoformat(pick["invoice_date"])
     qr = docs.qr_array(
-        einvoice.make_qr_text(
+        docs.make_qr_text(
             irn=pick["irn"],
             seller_gstin=pick["supplier_gstin"],
             buyer_gstin=pick["buyer_gstin"],
