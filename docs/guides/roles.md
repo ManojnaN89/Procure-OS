@@ -5,7 +5,7 @@ Use **Dashboard** to see the work for your role. Open **Exceptions** when a case
 | Role | Work | Where to start |
 |---|---|---|
 | Requester | Ask for goods or services and confirm completed work | **Purchase Requisitions**, **Service confirmations** |
-| Planner | Load ERP demand, run MRP, release shortages to Stores and follow the plan | **Material Planning**, **Demand Imports**, **Master Data** |
+| Planner | Load ERP demand, run MRP, release shortages to Stores and follow the plan | **Planning**, **Demand Imports**, **Master Data** |
 | Store | Receive goods, confirm stock checks, issue and count stock. Can also load ERP demand | **Goods receipts**, **Inventory**, **Material requests** |
 | Quality | Inspect receipts and decide stock holds | **Quality**, **On hold** |
 | Buyer | Source requests, compare quotes, send orders and manage suppliers | **Purchasing Workbench**, **Supplier Management** |

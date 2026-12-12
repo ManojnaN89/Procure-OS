@@ -112,12 +112,25 @@ def rows(folder: str, name: str) -> list[dict[str, str]]:
     return lib.rows(folder, name, scenario())
 
 
-def po_route(taxable: Decimal, on: date = TODAY) -> str:
-    """The approval chain the rule table gives an order of this value ('auto' needs no person)."""
+def rule_chain(document: str, value: Decimal, on: date = TODAY) -> str:
+    """The approval chain the rule table gives a document of this value on the date ('auto' needs no person)."""
     for r in rows("master", "approval_rule"):
-        if r["document"] == "po" and D(r["min_value"]) <= taxable <= D(r["max_value"]):
+        if r["document"] != document:
+            continue
+        end = date.fromisoformat(r["effective_to"]) if r["effective_to"] else None
+        if (
+            D(r["min_value"]) <= value <= D(r["max_value"])
+            and date.fromisoformat(r["effective_from"]) <= on
+            and (end is None or on <= end)
+        ):
             return r["approver_chain"]
-    raise AssertionError(f"no approval rule for an order of {taxable}")
+    raise AssertionError(f"no {document} approval rule for {value}")
+
+
+def po_route(taxable: Decimal, on: date = TODAY) -> str:
+    """The chain for an order of this value before GST. The buyer who made an order never approves it (C1), so an
+    order in the buyer's band goes up to the next rule's approver."""
+    return rule_chain("po", taxable, on)
 
 
 def person(key: str) -> str:
@@ -170,18 +183,12 @@ def item_rate(item: str, on: date = TODAY) -> Decimal:
 
 
 def request_route(value: Decimal, on: date = TODAY) -> str:
-    """The approval chain the rule table gives a request of this value (the rule in force on the date)."""
-    for r in rows("master", "approval_rule"):
-        if r["document"] != "request":
-            continue
-        end = date.fromisoformat(r["effective_to"]) if r["effective_to"] else None
-        if (
-            D(r["min_value"]) <= value <= D(r["max_value"])
-            and date.fromisoformat(r["effective_from"]) <= on
-            and (end is None or on <= end)
-        ):
-            return r["approver_chain"]
-    raise AssertionError(f"no approval rule for a request of {value}")
+    """How a request the system makes at a reorder point is approved: by no one when the company's setting says its own
+    requests need none (Apex, owner 9 Dec), else the chain the rule table gives its value on the date."""
+    setting = {r["key"]: r["value"] for r in rows("master", "setting")}
+    if setting.get("system_requests_need_approval") == "false":
+        return "auto"
+    return rule_chain("request", value, on)
 
 
 def due_date(supplier: dict[str, str], invoice_date: date, accepted_on: date) -> date:
@@ -233,16 +240,13 @@ def supplier_mails(d: Demo, **where: str) -> list[dict[str, Any]]:
 
 # ---- a company whose people are the dataset's people ----------------------------------------------
 
-PEOPLE = {  # key -> (organisation code, what to call them on the transcript)
+PEOPLE = {  # key -> (organisation code, what to call them on the transcript): Apex's four working roles (3 Dec)
     "buyer": ("U03", "Neha Kulkarni, Buyer"),
-    "store": ("U02", "Sunil Pawar, Storekeeper"),
-    "ap": ("U04", "Priya Shah, AP Executive"),
-    "finance": ("U05", "Anil Mehta, Finance Manager"),
-    "stores_head": ("U07", "Vikram Joshi, Plant Head (approves requests up to Rs 1,00,000)"),
-    "proc_head": ("U08", "Sanjay Rao, Purchase Manager"),
-    "owner": ("U09", "Meera Iyer, Director"),
-    "plant_head": ("U07", "Vikram Joshi, Plant Head"),
+    "operations": ("U01", "Rahul Deshmukh, Operations (stores)"),
+    "finance": ("U05", "Anil Mehta, Finance (enters invoices and pays)"),
+    "manager": ("U07", "Vikram Joshi, Manager (approves above the buyer's limits)"),
 }
+LOGIN_ROLE = {"buyer": "Buyer", "operations": "Store", "finance": "Finance"}  # the manager signs in as an approver
 
 
 @dataclass
@@ -254,20 +258,19 @@ class Company:
 
 
 def company(prefix: str) -> Company:
-    """The dataset's masters, no stock history, and a login for each person the runs need: the buyer, storekeeper and
-    accounts clerk take over the generic logins; the approvers already have logins; the finance manager also gets the
-    finance role."""
-    from p2p.platform import users
+    """The dataset's masters, no stock history, and one login for each of Apex's people: the buyer, Operations and
+    Finance take over the generic logins of their roles (Finance also enters invoices, so it gets the AP role); the
+    Manager already has a login as an approver."""
+    from p2p.platform import audit, company_state, users
 
     w = lib.build_world(prefix, with_stock=False, dataset=scenario())
     db = w.db
     ids: dict[str, int] = {}
     emails: dict[str, str] = {}
     for key, (code, label) in PEOPLE.items():
-        generic = {"buyer": "Buyer", "store": "Store", "ap": "AP", "finance": "Finance"}.get(key)
-        if generic:
-            emails[key] = w.emails[generic]
-            ids[key] = w.logins[generic]
+        if key in LOGIN_ROLE:
+            emails[key] = w.emails[LOGIN_ROLE[key]]
+            ids[key] = w.logins[LOGIN_ROLE[key]]
             db.execute(
                 text("update org_user set email = :e where code = :c"),
                 {"e": emails[key], "c": code},
@@ -287,7 +290,11 @@ def company(prefix: str) -> Company:
         )
     )
     db.commit()
-    users.grant_role(w.slug, ids["finance"], "Finance")
+    users.grant_role(w.slug, ids["finance"], "AP")
+    # a running company: in setup the screens lock their actions (only loading and administering work then)
+    company_state.move(
+        w.slug, "live", actor=audit.SYSTEM, reason="eval: the demo runs work in a live company", path="demo"
+    )
     return Company(w, ids, emails, {k: v[0] for k, v in PEOPLE.items()})
 
 
@@ -382,7 +389,7 @@ def pick_for(kind: str) -> Pick:
         if p.item == DEAR[0]:
             continue  # kept for the held run
         if kind == "quotation":
-            if not prices and request_route(p.value) == "plant_head":
+            if not prices:
                 return p
             continue
         if not prices:
@@ -485,26 +492,57 @@ def nothing_in_work(d: Demo, key: str, section: str, *, what: str) -> None:
 
 
 def decide_in_approvals(d: Demo, key: str, section: str, fragment: str, *, what: str) -> None:
-    """The person finds the decision in the Approvals inbox, then approves the proposal on its own screen."""
+    """The person finds the decision in the Approvals inbox, opens it as its own page and approves it there."""
     from playwright.sync_api import expect
 
     with d.step(key, f"finds '{fragment}' among the decisions waiting for them") as page:
         d.go(key, "decisions")
-        expect(page.locator(".apr-list")).to_contain_text(fragment)
+        row = page.locator(".apr-list [data-row-key]", has_text=fragment).first
+        expect(row).to_be_visible()
+        href = str(row.get_attribute("data-row-key"))
     with d.step(key, what) as page:
-        if "/admin/approvals" not in page.url:  # a proposal is decided on the admin approvals screen
-            d.go_admin(key, "approvals")
-        card = page.locator(".space-y-3", has_text=fragment).first
-        expect(card).to_be_visible()
-        card.get_by_role("button", name="Approve", exact=True).click()
-        expect(page.locator(".space-y-3", has_text=fragment)).to_have_count(0)
+        d.go(key, href.removeprefix("#/"))
+        page.locator("#appContent [data-decide=approve]").click()
+        dialog = page.locator("dialog.dec-dialog")
+        expect(dialog.locator("[data-code-box]")).to_have_count(0)  # a proposal is decided without an emailed code
+        note = dialog.locator("textarea")
+        if note.count() and note.get_attribute("required") is not None:
+            note.fill("Checked against the order and the supplier's papers")
+        click_post(page, dialog.locator("button[type=submit]"), "/approve")
+        d.go(key, "decisions")  # the page moves on to the next decision; the inbox no longer lists this one
+        expect(page.locator(".apr-list")).to_be_visible()
+        expect(page.locator(".apr-list [data-row-key]", has_text=fragment)).to_have_count(0)
     d.sync()
+
+
+def choose_buying_route(d: Demo, req: str) -> None:
+    """Apex's buyer chooses when an approved request is bought (setting auto_source_requests off): from the request's
+    page, the buying rules decide each line's route and prepare any quotation request."""
+    with d.step("buyer", "opens the request and chooses how to buy it with the buying rules") as page:
+        d.go("buyer", f"requisitions/{req}")
+        page.locator("#appContent [data-line-step=source]").first.click()
+        dialog = page.get_by_role("dialog", name=f"Choose how to buy {req}?")
+        click_post(page, dialog.locator(".btn-primary"), f"/api/requisitions/{req}/source")
+    d.sync()
+
+
+def send_rfq(d: Demo, rfq: str, *, what: str) -> None:
+    """The buyer finds the quotation request waiting to be sent and confirms sending it from its page (D42)."""
+
+    my_work(d, "buyer", "RFQs waiting to be sent", rfq, what=f"finds {rfq} in the work waiting for them")
+    with d.step("buyer", what) as page:
+        d.go("buyer", f"rfqs/{rfq}")
+        page.locator("#confirmOne").click()
+        dialog = page.get_by_role("dialog", name=f"Send {rfq}?")
+        click_post(page, dialog.get_by_role("button", name="Confirm and send", exact=True), "/api/rfqs/confirm-send")
+    d.sync()
+    d.work()  # the worker sends the mails
 
 
 def token(co: Company, key: str) -> dict[str, str]:
     from p2p.platform.tokens import create_access_token
 
-    role = {"finance": "Finance", "ap": "AP", "buyer": "Buyer", "store": "Store"}.get(key, "Approver")
+    role = LOGIN_ROLE.get(key, "Approver")
     return {"Authorization": f"Bearer {create_access_token(co.ids[key], co.world.slug, role)}"}
 
 
@@ -619,19 +657,19 @@ def approve_order(d: Demo, c: Checks, po: str, taxable: Decimal, total: Decimal,
     c.true("the buyer cannot approve an order (refused)", refused.status_code in (403, 409), str(refused.status_code))
     my_work(
         d,
-        "proc_head",
+        "manager",
         "Orders waiting for my approval",
         po,
         what="finds the order in the work waiting for them",
     )
-    with d.step("proc_head", "checks the order's figures and approves it") as page:
+    with d.step("manager", "checks the order's figures and approves it") as page:
         expect_text(page, "#appContent", money(taxable), money(total))
         expect(page.locator("#appContent")).to_contain_text("IGST" if igst else "CGST")
         if igst:
             expect(page.locator("#appContent")).not_to_contain_text("CGST")
         page.locator("#poApprove").click()
-        page.locator("#poApproveYes").click()  # the inline "Are you sure?" answer
-        expect(page.locator("#appContent")).to_contain_text(f"Approved by {person('proc_head')} under rule")
+        dialog = page.get_by_role("dialog").filter(has_text="Approve the order to")
+        click_post(page, dialog.get_by_role("button", name="Confirm", exact=True), f"/api/purchase-orders/{po}/approve")
     d.sync()
     c.same(
         "order status after approval",
@@ -654,18 +692,12 @@ def send_and_acknowledge(d: Demo, c: Checks, po: str, supplier: str, total: Deci
         for r in rows("master", "supplier_contact")
         if r["supplier_code"] == supplier and r["is_primary"] == "true"
     )
-    my_work(
-        d,
-        "buyer",
-        "Approved orders to send to the supplier",
-        po,
-        what="finds the approved order to send",
-    )
-    with d.step("buyer", "sends the order to the supplier") as page:
-        page.locator("#poSend").click()
-        page.locator("#poSendYes").click()  # the inline "Are you sure?" answer
-        expect(page.locator("#appContent")).to_contain_text("Sent to")
-    d.sync()
+    # an approved order goes to the supplier by itself (the send job); the buyer sees it on its way
+    with d.step("buyer", "opens the approved order: it is being sent to the supplier") as page:
+        d.go("buyer", f"purchase-orders/{po}")
+        expect(page.locator("#appContent")).to_contain_text(re.compile("Sending to supplier|Sent"))
+    d.work()
+    c.same("order status once the send job ran", one(d.db, "select status from po where no = :n", n=po), "sent")
     mails = supplier_mails(d, subject=po)
     c.same(
         "the order mail goes to the supplier's main contact, once",
@@ -680,12 +712,14 @@ def send_and_acknowledge(d: Demo, c: Checks, po: str, supplier: str, total: Deci
     )
     promised = TODAY + timedelta(days=5)
     with d.step("buyer", f"records the supplier's acknowledgement, delivery promised {promised} on each line") as page:
-        page.locator("#poTabs-tab-delivery").click()  # the confirmation is recorded with the delivery
-        for box in page.locator(".po-ack-date").all():  # a date per line (block 8)
-            box.fill(promised.isoformat())
+        d.go("buyer", f"purchase-orders/{po}")
+        page.locator("#poAckOpen").click()  # the header's Confirm opens the supplier confirmation
+        for box in page.locator("#poAckCard [data-filter-date]").all():  # a date per line (block 8)
+            box.fill(f"{promised.day} {promised:%b %Y}")
         page.locator("#poAckNote").fill("Confirmed by phone")
         page.locator("#poAck").click()
-        expect(page.locator("#appContent")).to_contain_text("Acknowledged version")
+        dialog = page.get_by_role("dialog", name="Record the supplier confirmation?")
+        click_post(page, dialog.locator(".btn-primary"), f"/api/purchase-orders/{po}/acknowledge")
     d.sync()
     c.same(
         "order status after the acknowledgement",
@@ -694,24 +728,33 @@ def send_and_acknowledge(d: Demo, c: Checks, po: str, supplier: str, total: Deci
     )
 
 
-def receive_goods(d: Demo, c: Checks, co: Company, po: str, pick: Pick) -> None:
+def post_receipt(d: Demo, page: Any, po: str, qty: Decimal, challan: str) -> None:
+    """Operations finds the order with goods to come, opens its Receive page and posts what came, with the challan."""
     from playwright.sync_api import expect
 
+    d.go("operations", "my-work")
+    expect(page.locator("#myWorkPane")).to_contain_text("Orders with goods to come")
+    d.go("operations", "goods-receipt/inbound")
+    row = page.locator("#waitingWrap").get_by_role("row").filter(has_text=po)
+    expect(row).to_have_count(1)
+    row.get_by_role("link", name="Receive", exact=True).click()
+    entry = page.locator("[data-receive-entry]")
+    entry.get_by_label(re.compile(r"^Received now:")).first.fill(f"{qty:f}")
+    entry.get_by_role("tab", name="Delivery details", exact=True).click()  # the references are on their own tab
+    entry.get_by_label("Delivery challan", exact=True).fill(challan)
+    entry.locator("#recvPost").click()
+    confirm = page.locator("dialog.suite-confirm")
+    click_post(page, confirm.get_by_role("button", name="Confirm", exact=True), f"/api/purchase-orders/{po}/receive")
+    expect(page.locator("#appContent")).to_contain_text("GRN-")
+
+
+def receive_goods(d: Demo, c: Checks, co: Company, po: str, pick: Pick) -> None:
+
     with d.step(
-        "store",
+        "operations",
         "sees the order in the work waiting for them and posts the goods receipt",
     ) as page:
-        d.go("store", "my-work")
-        expect(page.locator("#myWorkPane")).to_contain_text("Orders with goods to come")
-        d.go("store", "receiving")
-        card = page.locator("#waitingWrap .panel", has_text=po)
-        expect(card).to_be_visible()
-        card.locator(".recv-open").click()
-        card.locator(".recv-qty").first.fill(str(pick.qty))
-        card.locator(".recv-challan").fill("DC/2611/0412")
-        card.locator(".recv-send").click()
-        card.locator("#recvPost").click()
-        expect(page.locator("#appContent")).to_contain_text("GRN-")
+        post_receipt(d, page, po, pick.qty, "DC/2611/0412")
     d.sync()
     db = d.db
     c.same(
@@ -745,7 +788,7 @@ def receive_goods(d: Demo, c: Checks, co: Company, po: str, pick: Pick) -> None:
     )
     c.true(
         "the store person is not the buyer, an approver or the requester",
-        co.ids["store"] not in (co.ids["buyer"], co.ids["proc_head"], co.ids["stores_head"]),
+        co.ids["operations"] not in (co.ids["buyer"], co.ids["manager"]),
     )
 
 
@@ -757,7 +800,7 @@ def enter_invoice(
     price: Decimal | None,
     on: date = TODAY,
 ) -> None:
-    """The accounts clerk sees the goods waiting for an invoice and types in what the supplier's invoice says."""
+    """Finance sees the goods waiting for an invoice and types in what the supplier's invoice says."""
     from playwright.sync_api import expect
 
     sup = csv_suppliers()[supplier]
@@ -766,12 +809,12 @@ def enter_invoice(
     )
     what = "sees the goods waiting for an invoice and enters the supplier's invoice"
     with d.step(
-        "ap",
+        "finance",
         what + ("" if price is None else f", with a higher price ({money(price)})"),
     ) as page:
-        d.go("ap", "my-work")
+        d.go("finance", "my-work")
         expect(page.locator("#myWorkPane")).to_contain_text("Goods received, waiting for an invoice")
-        d.go("ap", "invoices/new")
+        d.go("finance", "invoices/new")
         page.locator("#invSupplierPick").fill(supplier)  # the supplier is a type-ahead over the hidden select
         page.locator("#invNo").fill(number)
         page.locator("#invDate").fill(on.isoformat())
@@ -808,8 +851,9 @@ def pay_many(
     supplier: str,
     po: str,
 ) -> None:
-    """Finance plans a payment run, the owner approves it, finance makes the bank file and records the payment. Each
-    invoice is (number, amount owed, price before tax, due date); a supplier is paid once, with all that is due to it."""
+    """Finance plans a payment run and, as Apex's single signer (setting payment_run_single_signer), signs it with an
+    emailed code, makes the bank file and imports the bank statement. Each invoice is (number, amount owed, price before
+    tax, due date); a supplier is paid once, with all that is due to it."""
     from p2p.formulas.calendar import business_today, pin_today
     from p2p.platform import reference
     from playwright.sync_api import expect
@@ -817,36 +861,27 @@ def pay_many(
     db = d.db
     invoices = sorted(invoices, key=lambda i: i[3])
     several = len(invoices) > 1
-    nos = [i[0] for i in invoices]
     owed = sum((i[1] for i in invoices), Decimal(0))
-    first_due, last_due = min(i[3] for i in invoices), max(i[3] for i in invoices)
+    first_due = min(i[3] for i in invoices)
     calendar = reference.calendar_for(db)
     run_date = max(calendar.on_or_before(first_due - timedelta(days=7)), business_today())
     if not calendar.is_working_day(run_date):
         run_date = calendar.next_working_day(run_date)
     assert run_date <= calendar.on_or_before(first_due), "the run must pay by the earliest invoice's deadline"
-    window = max(7, (last_due - run_date).days)
     pin_today(run_date)
     d.sync()
-    my_work(
-        d,
-        "finance",
-        "Invoices due: plan a payment run",
-        nos[0],
-        what=f"on {run_date:%d %b %Y} finds the invoice that falls due in the work waiting for them",
-    )
     with d.step(
         "finance",
-        "previews what is due and sends a payment run for the owner's approval",
+        f"on {run_date:%d %b %Y} opens Payments, previews what is due and proposes a payment run",
     ) as page:
-        page.locator("#runDate").fill(run_date.isoformat())
-        page.locator("#runWindow").fill(str(window))
-        page.locator("#previewRun").click()
+        d.go("finance", "payments")  # To pay: each invoice with its amount and one Add to run
         for no, amount, _, _ in invoices:
-            expect(page.locator("#duePreview")).to_contain_text(no)
-            expect(page.locator("#duePreview")).to_contain_text(money(amount))
-        click_post(page, page.locator("#planRun"), "/api/payment-runs")
-        expect(page.locator("#appContent")).to_contain_text("Waiting for the approver")
+            row = page.get_by_role("table", name="Invoices to pay").locator("tbody tr").filter(has_text=no)
+            expect(row).to_contain_text(money(amount))
+            row.get_by_role("button", name="Add to run", exact=True).click()  # ticks the row
+        page.locator("[data-propose-run]").click()
+        dialog = page.get_by_role("dialog", name="Propose payment run")
+        click_post(page, dialog.get_by_role("button", name="Propose run", exact=True), "/api/payment-runs")
     d.sync()
     run = str(one(db, "select no from payment_run"))
     c.same(
@@ -870,39 +905,36 @@ def pay_many(
         1,
     )
     c.same(
-        "the person who proposed the run cannot approve it (refused)",
+        "the run is not signed without the emailed code (refused)",
         api(
             "POST",
             f"/api/payment-runs/{run}/approve",
             token(co, "finance"),
             json={},
         ).status_code,
-        403,
+        409,
     )
     c.same(
-        "no bank file before the owner approves (refused)",
+        "no bank file before the run is signed (refused)",
         api("POST", f"/api/payment-runs/{run}/file", token(co, "finance"), json={}).status_code,
         409,
     )
 
-    with d.step("owner", "emails itself a code and approves the run on its page") as page:
-        d.go("owner", "my-work")
-        expect(page.locator("#myWorkPane")).to_contain_text("Payment runs to approve")
-        page.locator(f'#myWorkPane a[href="#/payments/{run}"]').first.click()
-        page.wait_for_load_state("networkidle")
+    with d.step("finance", "emails itself a code and signs the run on its page") as page:
+        d.go("finance", f"payments/{run}")  # the run opens from the toast and from Payment runs
         first_mail = len(d.outbox.sent)
         click_post(page, page.locator("#sendCode"), f"/api/payment-runs/{run}/code")
         expect(page.locator("#runNote")).to_contain_text("The code went to")
         mail = next(
             m
             for m in d.outbox.sent[first_mail:]
-            if m["subject"] == f"Your code to approve payment run {run}" and m["to"] == co.emails["owner"]
+            if m["subject"] == f"Your code to approve payment run {run}" and m["to"] == co.emails["finance"]
         )
         found = re.search(r"Your one-time code is (\d{6})", str(mail["body"]))
         assert found, "no code was mailed to the run's approver"
         page.locator("#code").fill(found.group(1))
         click_post(page, page.locator("#approveRun"), f"/api/payment-runs/{run}/approve")
-        expect(page.locator("#appContent .page-header")).to_contain_text("Approved")
+        expect(page.locator("#appContent .rec-std-status")).to_contain_text("Approved")
     d.sync()
     c.same(
         "payment run status after its approver approves",
@@ -910,14 +942,8 @@ def pay_many(
         "approved",
     )
 
-    my_work(
-        d,
-        "finance",
-        "Approved runs: make the bank file",
-        run,
-        what="sees the approved run waiting for its bank file",
-    )
     with d.step("finance", "makes the bank file for the approved run") as page:
+        d.go("finance", f"payments/{run}")
         page.locator("#makeFile").click()
         page.locator("#showFile").click()
         expect(page.locator("#fileText")).to_contain_text("payment_no")
@@ -931,13 +957,15 @@ def pay_many(
         (f[2], f[3], D(f[4])),
         (bank["account_no"], bank["ifsc"], owed),
     )
-    paid_rows = db.execute(
-        text("select no, amount from payment where run_no = :r order by no"), {"r": run}
-    ).all()
-    statement = "date,utr,narration,debit,credit\n" + "\n".join(
-        f"{run_date.isoformat()},UTR{run_date:%y%m%d}{n:04d},NEFT {p[0]} SUPPLIER,{p[1]},0.00"
-        for n, p in enumerate(paid_rows, start=1)
-    ) + "\n"
+    paid_rows = db.execute(text("select no, amount from payment where run_no = :r order by no"), {"r": run}).all()
+    statement = (
+        "date,utr,narration,debit,credit\n"
+        + "\n".join(
+            f"{run_date.isoformat()},UTR{run_date:%y%m%d}{n:04d},NEFT {p[0]} SUPPLIER,{p[1]},0.00"
+            for n, p in enumerate(paid_rows, start=1)
+        )
+        + "\n"
+    )
     with d.step("finance", f"imports the bank statement that settles the run on {run_date}") as page:
         page.locator("#stmtFile").set_input_files(
             {"name": "statement.csv", "mimeType": "text/csv", "buffer": statement.encode()}
@@ -1023,7 +1051,7 @@ def audit_trail(d: Demo, c: Checks, actions: tuple[str, ...]) -> None:
 def order_approver(d: Demo) -> dict[str, str]:
     """The audit action of the order's approval and who did it, when the rule named a person for it."""
     taxable = D(one(d.db, "select taxable from po"))
-    return {} if po_route(taxable) == "auto" else {"po.approve": "proc_head"}
+    return {} if po_route(taxable) == "auto" else {"po.approve": "manager"}
 
 
 def actors_of(d: Demo, action: str) -> set[str]:
@@ -1036,6 +1064,31 @@ def actors_of(d: Demo, action: str) -> set[str]:
     }
 
 
+# Each duty of these runs, as the duties of the company's segregation rules (`sod_rules` in company.yaml) name it
+SOD_DUTIES = {
+    "requester": {"requester"},
+    "approver": {"request_approver", "po_approver"},
+    "receiver": {"receiver"},
+    "invoice approver": {"invoice_approver"},
+    "payer": {"payer"},
+}
+
+
+def held_apart(on: date = TODAY) -> set[frozenset[str]]:
+    """The pairs of duties the company's rules in force on the day never give one person without more (every mode but
+    'allowed_logged': 'block' and 'needs_independent'), read from the company profile, not from the platform."""
+    import csv as csv_
+
+    rules = csv_.DictReader(str(lib.demo_company(scenario()).data["sod_rules"]).strip().splitlines())
+    return {
+        frozenset((r["duty_a"], r["duty_b"]))
+        for r in rules
+        if r["mode"] != "allowed_logged"
+        and date.fromisoformat(r["effective_from"]) <= on
+        and (not r["effective_to"] or on <= date.fromisoformat(r["effective_to"]))
+    }
+
+
 def separation_of_duties(
     d: Demo,
     c: Checks,
@@ -1043,9 +1096,10 @@ def separation_of_duties(
     duties: dict[str, dict[str, str]],
     also: dict[str, str] | None = None,
 ) -> None:
-    """The audit log names the person who did each thing, and it is the one who was at the screen. For one case the
-    requester, approver, receiver, invoice approver and payer must be different people (`duties` lists the audit actions
-    of each duty and who should have done them; `also` lists other actions to check but not to hold apart)."""
+    """The audit log names the person who did each thing, and it is the one who was at the screen. For one case no
+    person holds two duties the company's segregation rules hold apart (Apex has four working roles, so the Manager
+    approves both the request and a price release; neither pair is held apart). `duties` lists the audit actions of
+    each duty and who should have done them; `also` lists other actions to check but not to hold apart."""
     d.sync()
     held: dict[str, set[str]] = {}
     for duty, actions in duties.items():
@@ -1064,12 +1118,20 @@ def separation_of_duties(
             actors_of(d, action),
             {f"user:{co.ids[key]}"},
         )
+    pairs = held_apart()
     names = list(held)
-    clash = [
-        (a, b, sorted(held[a] & held[b])) for i, a in enumerate(names) for b in names[i + 1 :] if held[a] & held[b]
+    apart = [
+        (a, b)
+        for i, a in enumerate(names)
+        for b in names[i + 1 :]
+        if any(frozenset((x, y)) in pairs for x in SOD_DUTIES[a] for y in SOD_DUTIES[b])
     ]
+    clash = [(a, b, sorted(held[a] & held[b])) for a, b in apart if held[a] & held[b]]
+    if not apart:
+        c.facts.append("separation of duties: no two duties of this case are held apart by the company's rules")
+        return
     c.true(
-        "separation of duties: " + ", ".join(names) + " are different people in this case",
+        "separation of duties: " + "; ".join(f"{a} and {b}" for a, b in apart) + " are different people in this case",
         not clash,
         str(clash),
     )
@@ -1350,8 +1412,8 @@ def upload_invoice(
     *,
     qr: bool,
 ) -> None:
-    """The accounts clerk sees the goods waiting for an invoice and uploads the supplier's invoice as a PDF. It is read into
-    a draft (by code from its QR code, or by the scripted model checked against the page); the clerk checks it and
+    """Finance sees the goods waiting for an invoice and uploads the supplier's invoice as a PDF. It is read into
+    a draft (by code from its QR code, or by the scripted model checked against the page); Finance checks it and
     enters it, and from then on it is an invoice like any other."""
     from playwright.sync_api import expect
 
@@ -1372,12 +1434,12 @@ def upload_invoice(
     calls = MODEL.calls
     shown = "" if price is None else f", with a higher price ({money(price)})"
     with d.step(
-        "ap",
+        "finance",
         f"sees the goods waiting for an invoice and uploads the supplier's invoice ({path.name}{shown})",
     ) as page:
-        d.go("ap", "my-work")
+        d.go("finance", "my-work")
         expect(page.locator("#myWorkPane")).to_contain_text("Goods received, waiting for an invoice")
-        d.go("ap", "invoices")
+        d.go("finance", "invoices")
         page.set_input_files("#invFile", str(path))
         expect(page.locator("#invDrafts")).to_contain_text("Invoices read from documents")
         expect(page.locator("#invDrafts")).to_contain_text("Read from its QR code" if qr else "Read by the assistant")
@@ -1398,7 +1460,7 @@ def upload_invoice(
         MODEL.calls - calls,
         0 if qr else 1,
     )
-    with d.step("ap", "checks what was read against the invoice and enters it") as page:
+    with d.step("finance", "checks what was read against the invoice and enters it") as page:
         page.locator(f"#invDrafts [data-review='{draft_id}']").click()
         expect(page.locator("#draftReviewForm #drNumber")).to_have_value(number)
         entered = click_post(page, page.locator("#draftConfirm"), f"/api/invoice-drafts/{draft_id}/confirm")
@@ -1406,7 +1468,7 @@ def upload_invoice(
         expect(page.locator("#appContent")).to_contain_text("Taxable")
     d.sync()
     c.same(
-        "the draft is applied once the clerk has entered the invoice",
+        "the draft is applied once Finance has entered the invoice",
         one(d.db, "select status from invoice_draft where id = :i", i=draft_id),
         "applied",
     )
@@ -1441,7 +1503,7 @@ def same_as_typed(d: Demo, c: Checks, scenario: str, typed: bool) -> None:
 
 # ---- run 1: straight through, by quotation --------------------------------------------------------
 
-BUYING_KEYS = ("buyer", "stores_head", "proc_head", "store", "ap", "finance", "owner")
+BUYING_KEYS = ("buyer", "manager", "operations", "finance")
 
 
 def type_quotes(d: Demo, pick: Pick, rfq: str, prices: dict[str, tuple[str, str | None]]) -> None:
@@ -1463,50 +1525,30 @@ def type_quotes(d: Demo, pick: Pick, rfq: str, prices: dict[str, tuple[str, str 
             row.locator(".qPrice").fill(price)
             row.locator(".qDisc").fill(discount or "0")
             row.locator(".qGst").fill(f"{item_rate(pick.item):f}")
-            row.locator(".qDays").fill("5")
+            row.locator(".qDays").fill((TODAY + timedelta(days=5)).isoformat())  # delivery in 5 days, as a date
             click_post(page, page.locator("#saveQuote"), f"/api/rfqs/{rfq}/quotes")
             expect(page.locator("#quoteForm")).to_be_hidden()
-            reply_count = page.locator("#appContent .card-sub").filter(has_text=re.compile("suppliers have replied"))
-            expect(reply_count).to_have_text(re.compile(rf"^{n} of \d+ suppliers have replied"))
+            expect(page.locator("#appContent")).to_contain_text(
+                re.compile(rf"\b{n} of \d+ quoted")
+            )  # the trail's RFQ step
 
 
 def quotation_to_order(
     d: Demo, c: Checks, co: Company, pick: Pick, by_documents: bool
 ) -> tuple[str, str, Decimal, Decimal, Decimal, Decimal]:
-    """From a request that a manager approves to an order the supplier has acknowledged: no contract covers the item, so
+    """From a request the system makes at the reorder point (no approval: Apex's own requests need none, owner 9 Dec)
+    to an order the supplier has acknowledged: no contract covers the item, so
     quotations are asked for, two suppliers quote (typed in by the buyer, or arriving as emails that are read into drafts
     the buyer confirms), the cheaper one after its discount is awarded, and the order is approved, sent and acknowledged.
     Returns the order, its supplier, the net unit price, the price before tax, the total and the IGST."""
     from playwright.sync_api import expect
 
     db = d.db
-    with d.step("buyer", "signs in: My work shows nothing waiting yet") as page:
+    with d.step("buyer", "signs in and opens My work: nothing waiting yet") as page:
+        d.go("buyer", "my-work")  # a person lands on their dashboard; My work is its own page
         expect(page.locator("#myWorkPane")).to_be_visible()
-    req = replenish(d, c, pick, "plant_head")
-
-    # the plant head (the rule's approver for a request of this value) approves
-    my_work(
-        d,
-        "stores_head",
-        "Requests waiting for my approval",
-        req,
-        what="finds the request in the work waiting for them",
-    )
-    with d.step("stores_head", "approves the request") as page:
-        expect(page.locator("#appContent")).to_contain_text(req)
-        page.locator("#approveBtn").click()
-        page.locator("#approveBtnYes").click()  # the inline "Are you sure?" answer
-        expect(page.locator("#appContent")).to_contain_text(f"Approved by {person('stores_head')}")
-        page.get_by_text("How this was routed").click()  # the rule is kept with the request and shown on demand
-        expect(page.locator("#appContent")).to_contain_text("Approval rule REQ-02")
-    d.sync()
-    c.same(
-        "request status",
-        one(db, "select status from request where no = :n", n=req),
-        "approved",
-    )
-
-    # the worker decides how to buy it: no contract covers the item, so quotations are asked for
+    req = replenish(d, c, pick, request_route(pick.value))
+    choose_buying_route(d, req)  # no contract covers the item, so quotations are asked for
     d.work()
     c.same(
         "nothing was sent to a supplier yet: sending needs a buyer's approval",
@@ -1535,13 +1577,7 @@ def quotation_to_order(
             suppliers[s]["status"] == "active" and (s, pick.category) in approved_for and s in contacts for s in invited
         ),
     )
-    decide_in_approvals(
-        d,
-        "buyer",
-        "RFQs waiting to be sent",
-        rfq,
-        what="approves sending the quotation request to the suppliers",
-    )
+    send_rfq(d, rfq, what="confirms sending the quotation request to the suppliers")
     sent = supplier_mails(d, subject=rfq)
     c.same(
         "one quotation request mail per supplier asked",
@@ -1579,12 +1615,17 @@ def quotation_to_order(
         "compares the quotes: the cheaper one after discount is recommended; awards it",
     ) as page:
         expect(page.locator("#appContent")).to_contain_text("2 of")
-        expect(page.locator("#appContent tr", has_text="recommended")).to_contain_text(suppliers[winner]["trade_name"])
+        expect(page.locator("#appContent")).to_contain_text(f"Recommended: {suppliers[winner]['trade_name']}")
         page.locator("#awardSelected").click()  # the header's Award as selected: the recommended supplier is picked
         page.locator(".rfq-award-dialog [data-confirm]").click()
-        expect(page.locator("#appContent")).to_contain_text(f"Supplier selected: {suppliers[winner]['trade_name']}")
+        expect(page.locator("#appContent")).to_contain_text("Awarded")
     d.sync()
     c.same("RFQ status", one(db, "select status from rfq where no = :n", n=rfq), "awarded")
+    c.same(
+        "the award went to the recommended supplier",
+        [r[0] for r in db.execute(text("select supplier_code from award where rfq_no = :n"), {"n": rfq})],
+        [winner],
+    )
 
     d.work()  # the worker makes the order from the award
     po = str(one(db, "select no from po"))
@@ -1608,7 +1649,7 @@ def check_booked_invoice(
     *,
     what: str = "invoice",
 ) -> tuple[str, Decimal, Decimal, date]:
-    """The invoice the clerk entered, against what the dataset's rules give: status, price before tax, GST, the total rounded to
+    """The invoice Finance entered, against what the dataset's rules give: status, price before tax, GST, the total rounded to
     the rupee, the due date from the supplier's terms, and who entered it. Returns (number, owed, price before tax, due)."""
     db = d.db
     sup = csv_suppliers()[supplier]
@@ -1648,7 +1689,7 @@ def check_booked_invoice(
         D(inv[8]),
         Decimal(0),
     )
-    c.same(f"{what} was entered by the accounts clerk", inv[9], str(co.ids["ap"]))
+    c.same(f"{what} was entered by Finance", inv[9], str(co.ids["finance"]))
     return str(inv[0]), owed, t, due
 
 
@@ -1669,7 +1710,7 @@ def run_straight_through(d: Demo, c: Checks, co: Company, pick: Pick, by_documen
     pay(d, c, co, inv_no, winner, owed, taxable, due, po)
     audit_trail(
         d, c,
-        ("request.create", "request.approve", "rfq.create", "rfq.send", "po.create", "po.approve", "po.send",
+        ("request.create", "request.auto_approve", "rfq.create", "rfq.send", "po.create", "po.approve", "po.send",
          "payment_run.propose", "payment_run.approve", "payment_run.file", "payment.settle", "payment.remit", "po.close",
          *(("email.receive", "quote_draft.create", "invoice_draft.create") if by_documents else ())),
     )  # fmt: skip
@@ -1677,11 +1718,11 @@ def run_straight_through(d: Demo, c: Checks, co: Company, pick: Pick, by_documen
         d, c, co,
         {
             "requester": {"request.submit": "buyer"},
-            "approver": {"request.approve": "stores_head", **order_approver(d), "payment_run.approve": "owner"},
-            "receiver": {"grn.post": "store"},
-            "payer": {"payment_run.propose": "finance", "payment.settle": "finance"},
+            "approver": order_approver(d),  # the request approved itself (a reorder point: no approval at Apex)
+            "receiver": {"grn.post": "operations"},
+            "payer": {"payment_run.propose": "finance", "payment_run.approve": "finance", "payment.settle": "finance"},
         },
-        also={"rfq.send": "buyer", "quote.enter": "buyer", "rfq.award": "buyer", "po.send": "buyer", "invoice.enter": "ap", "invoice.match": "ap", "payment_run.file": "finance"},
+        also={"rfq.send": "buyer", "quote.enter": "buyer", "rfq.award": "buyer", "invoice.enter": "finance", "invoice.match": "finance", "payment_run.file": "finance"},
     )  # fmt: skip
 
 
@@ -1697,25 +1738,14 @@ def receive_part(
     received: Decimal,
     challan: str,
 ) -> None:
-    """The storekeeper posts a receipt for what has come so far; `received` is the total on the order line afterwards."""
-    from playwright.sync_api import expect
+    """Operations posts a receipt for what has come so far; `received` is the total on the order line afterwards."""
 
     complete = received >= pick.qty
     with d.step(
-        "store",
+        "operations",
         f"sees the order in the work waiting for them and posts the receipt for {qty:f} of {pick.qty:f}",
     ) as page:
-        d.go("store", "my-work")
-        expect(page.locator("#myWorkPane")).to_contain_text("Orders with goods to come")
-        d.go("store", "receiving")
-        card = page.locator("#waitingWrap .panel", has_text=po)
-        expect(card).to_be_visible()
-        card.locator(".recv-open").click()
-        card.locator(".recv-qty").first.fill(f"{qty:f}")
-        card.locator(".recv-challan").fill(challan)
-        card.locator(".recv-send").click()
-        card.locator("#recvPost").click()
-        expect(page.locator("#appContent")).to_contain_text("GRN-")
+        post_receipt(d, page, po, qty, challan)
     d.sync()
     db = d.db
     c.same(
@@ -1770,8 +1800,8 @@ def run_part_delivery(d: Demo, c: Checks, co: Company, pick: Pick, by_documents:
         one(db, "select status from po_line where po_no = :n and line_no = 1", n=po),
         "part_received",
     )
-    with d.step("store", "sees the order still waiting for its balance") as page:
-        d.go("store", "my-work")
+    with d.step("operations", "sees the order still waiting for its balance") as page:
+        d.go("operations", "my-work")
         expect(page.locator("#myWorkPane")).to_contain_text("Orders with goods to come")
         expect(page.locator("#myWorkPane")).to_contain_text(po)
 
@@ -1897,7 +1927,7 @@ def run_part_delivery(d: Demo, c: Checks, co: Company, pick: Pick, by_documents:
     )
     audit_trail(
         d, c,
-        ("request.create", "request.approve", "po.create", "po.approve", "po.send", "grn.post", "invoice.enter",
+        ("request.create", "request.auto_approve", "po.create", "po.approve", "po.send", "grn.post", "invoice.enter",
          "supplier.chase", "payment_run.propose", "payment_run.approve", "payment.settle", "payment.remit", "po.close",
          *(("email.receive", "quote_draft.create", "invoice_draft.create") if by_documents else ())),
     )  # fmt: skip
@@ -1905,11 +1935,11 @@ def run_part_delivery(d: Demo, c: Checks, co: Company, pick: Pick, by_documents:
         d, c, co,
         {
             "requester": {"request.submit": "buyer"},
-            "approver": {"request.approve": "stores_head", **order_approver(d), "payment_run.approve": "owner"},
-            "receiver": {"grn.post": "store"},
-            "payer": {"payment_run.propose": "finance", "payment.settle": "finance"},
+            "approver": order_approver(d),  # the request approved itself (a reorder point: no approval at Apex)
+            "receiver": {"grn.post": "operations"},
+            "payer": {"payment_run.propose": "finance", "payment_run.approve": "finance", "payment.settle": "finance"},
         },
-        also={"po.send": "buyer", "invoice.enter": "ap", "payment_run.file": "finance"},
+        also={"invoice.enter": "finance", "payment_run.file": "finance"},
     )  # fmt: skip
     c.true(
         f"the winning supplier is {sup_name['trade_name']}, paid once for the whole order",
@@ -1940,7 +1970,7 @@ def sourced_from_contract(d: Demo, c: Checks, pick: Pick) -> tuple[str, Decimal]
     return best["supplier_code"], D(best["price"])
 
 
-def script_the_explainer(d: Demo, inv_no: str, po: str, supplier: str) -> None:
+def script_the_explainer(d: Demo, inv_no: str, po: str, supplier: str) -> str:
     """The invoice-exceptions agent investigates with a scripted model (never a real one): it looks at the invoice, the order,
     the receipts and the supplier, then repeats the rules' own explanation in words. The platform checks the cause and
     every number against what the tools returned before it shows the explanation."""
@@ -1958,21 +1988,17 @@ def script_the_explainer(d: Demo, inv_no: str, po: str, supplier: str) -> None:
     routes = {k: [("fake", "m")] for k in ("agent_invoice_exceptions", "agent", "default")}
     ui_api.use_gateway(Gateway({"fake": fake}, routes, sleep=lambda s: None))
     d.db.commit()
+    return str(base.explanation)
 
 
 def run_blocked_invoice(d: Demo, c: Checks, co: Company, pick: Pick, by_documents: bool = False) -> None:
     from playwright.sync_api import expect
 
     db = d.db
-    # The purchase manager approves the PO; this scratch company's price release names a different approver.
-    db.execute(
-        text("insert into approver_role (role, source, value) values ('invoice_releaser', 'designation', 'Plant Head')")
-    )
-    db.execute(text("update approval_rule set approver_chain = 'invoice_releaser' where document = 'price_variance'"))
-    db.commit()
-    sign_in_all(d, co, ("buyer", "proc_head", "store", "ap", "plant_head", "finance", "owner"))
+    sign_in_all(d, co, BUYING_KEYS)
     req = replenish(d, c, pick, "auto")
-    d.work()  # the request approved itself: the worker finds the contract price and makes the order
+    choose_buying_route(d, req)  # the request approved itself; the contract price is the line's route
+    d.work()  # the worker makes the order at the contract price
     supplier, price = sourced_from_contract(d, c, pick)
     po = str(one(db, "select no from po"))
     taxable, total, igst = check_order(d, c, po, supplier, pick, price)
@@ -2024,22 +2050,22 @@ def run_blocked_invoice(d: Demo, c: Checks, co: Company, pick: Pick, by_document
         [tuple(r) for r in unit_price_matched],
         [("blocked", "price_variance")],
     )
-    with d.step("ap", "sees the invoice is blocked and why, and what to do about it") as page:
+    with d.step("finance", "sees the invoice is blocked and why, and what to do about it") as page:
         expect(page.locator("#appContent")).to_contain_text("Blocked")
         expect(page.locator("#appContent")).to_contain_text("Price above the order price")
-        script_the_explainer(d, inv_no, po, supplier)
+        explanation = script_the_explainer(d, inv_no, po, supplier)
         click_post(page, page.locator("#invExplain"), f"/api/invoices/{inv_no}/explain")
-        expect(page.locator("#invAdvice")).to_contain_text("What to do")
-        expect(page.locator("#invAdvice")).to_contain_text("Only a person can release")
+        # the one AI line: the first sentence of the checked explanation, and the drafted query for the supplier
+        expect(page.locator("#invAiLine")).to_contain_text(re.split(r"(?<=[.!?])\s", explanation.strip())[0])
     d.sync()
     diagnosis = db.execute(
         text("select cause, fix, source, created_by from invoice_diagnosis where invoice_no = :n"),
         {"n": inv_no},
     ).all()
     c.same(
-        "the explanation: cause, advice, written by the agent and kept for the audit, asked for by the clerk",
+        "the explanation: cause, advice, written by the agent and kept for the audit, asked for by Finance",
         [tuple(r) for r in diagnosis],
-        [("price_mismatch", "corrected_invoice", "agent", co.ids["ap"])],
+        [("price_mismatch", "corrected_invoice", "agent", co.ids["finance"])],
     )
     c.same(
         "the explaining changed nothing: the invoice is still blocked",
@@ -2052,9 +2078,9 @@ def run_blocked_invoice(d: Demo, c: Checks, co: Company, pick: Pick, by_document
     )
 
     reason = "The supplier raised its price from 1 November; the plant needs these parts for the shutdown."
-    with d.step("ap", "asks for the invoice to be paid anyway, giving a reason") as page:
+    with d.step("finance", "asks for the invoice to be paid anyway, giving a reason") as page:
         page.locator("#invRelease").click()
-        expect(page.locator("#invWhyConfirm")).to_contain_text(f"{person('plant_head')} decides it")
+        expect(page.locator("#invWhyConfirm")).to_contain_text(f"{person('manager')} decides it")
         page.locator("#invReason").fill(reason)
         asked = click_post(page, page.locator("#invWhyOk"), f"/api/invoices/{inv_no}/release")
         expect(page.locator("#appContent")).to_contain_text("Waiting for approval")
@@ -2068,7 +2094,7 @@ def run_blocked_invoice(d: Demo, c: Checks, co: Company, pick: Pick, by_document
     c.same(
         "the price release is assigned to the named invoice approver",
         (asked.json()["proposal_id"], asked.json()["approver"]),
-        (pid, co.org["plant_head"]),
+        (pid, co.org["manager"]),
     )
     c.same(
         "the invoice is still blocked until someone else decides",
@@ -2076,19 +2102,19 @@ def run_blocked_invoice(d: Demo, c: Checks, co: Company, pick: Pick, by_document
         "blocked",
     )
     c.same(
-        "the clerk who entered the invoice cannot release it (refused)",
-        api("POST", f"/api/admin/proposals/{pid}/approve", token(co, "ap"), json={}).status_code,
+        "Finance, who entered the invoice, cannot release it (refused)",
+        api("POST", f"/api/admin/proposals/{pid}/approve", token(co, "finance"), json={}).status_code,
         403,
     )
     c.same(
         "and has no such decision in the approvals list",
-        api("GET", "/api/admin/proposals", token(co, "ap")).json(),
+        api("GET", "/api/admin/proposals", token(co, "finance")).json(),
         [],
     )
 
     decide_in_approvals(
         d,
-        "plant_head",
+        "manager",
         "Blocked invoices to release",
         inv_no,
         what="reads the reason and approves paying the invoice",
@@ -2127,7 +2153,7 @@ def run_blocked_invoice(d: Demo, c: Checks, co: Company, pick: Pick, by_document
             "select resolved_by from match_result where invoice_no = :n and result = 'blocked'",
             n=inv_no,
         ),
-        str(co.ids["plant_head"]),
+        str(co.ids["manager"]),
     )
     c.true(
         "the release is in the audit log with its reason",
@@ -2152,12 +2178,12 @@ def run_blocked_invoice(d: Demo, c: Checks, co: Company, pick: Pick, by_document
         d, c, co,
         {
             "requester": {"request.submit": "buyer"},
-            "approver": {"po.approve": "proc_head", "payment_run.approve": "owner"},
-            "receiver": {"grn.post": "store"},
-            "invoice approver": {"invoice.release_block": "plant_head"},
-            "payer": {"payment_run.propose": "finance", "payment.settle": "finance"},
+            "approver": {"po.approve": "manager"},
+            "receiver": {"grn.post": "operations"},
+            "invoice approver": {"invoice.release_block": "manager"},
+            "payer": {"payment_run.propose": "finance", "payment_run.approve": "finance", "payment.settle": "finance"},
         },
-        also={"po.send": "buyer", "invoice.enter": "ap", "payment_run.file": "finance"},
+        also={"invoice.enter": "finance", "payment_run.file": "finance"},
     )  # fmt: skip
     c.same(
         "the request was approved by the rule, not by a person",
@@ -2173,9 +2199,9 @@ def run_held_order(d: Demo, c: Checks, co: Company, pick: Pick) -> None:
     from playwright.sync_api import expect
 
     db = d.db
-    sign_in_all(d, co, ("buyer", "proc_head"))
-    replenish(d, c, pick, request_route(pick.value))
-    d.work()
+    sign_in_all(d, co, ("buyer", "manager"))
+    req = replenish(d, c, pick, request_route(pick.value))
+    choose_buying_route(d, req)
     c.true(
         "no contract price is in force for the item, so quotations are asked for",
         not contract_prices(pick.item, pick.qty),
@@ -2185,17 +2211,15 @@ def run_held_order(d: Demo, c: Checks, co: Company, pick: Pick) -> None:
         r[0]
         for r in db.execute(text("select supplier_code from rfq_supplier where rfq_no = :n order by 1"), {"n": rfq})
     ]
-    decide_in_approvals(d, "buyer", "RFQs waiting to be sent", rfq, what="approves sending the quotation request")
+    send_rfq(d, rfq, what="confirms sending the quotation request")
     supplier, price = invited[0], D(DEAR[1])
     # two quotes, as in the quotation runs: the cheapest, 25% above the estimate, and a dearer one
     type_quotes(d, pick, rfq, {s: (DEAR[1] if s == supplier else DEAR[2], None) for s in invited[:2]})
     with d.step("buyer", "compares the quotes and awards the cheapest") as page:
-        expect(page.locator("#appContent tr", has_text="recommended")).to_contain_text(
-            csv_suppliers()[supplier]["trade_name"]
-        )
+        expect(page.locator("#appContent")).to_contain_text(f"Recommended: {csv_suppliers()[supplier]['trade_name']}")
         page.locator("#awardSelected").click()  # the header's Award as selected: the recommended supplier is picked
         page.locator(".rfq-award-dialog [data-confirm]").click()
-        expect(page.locator("#appContent")).to_contain_text("Supplier selected")
+        expect(page.locator("#appContent")).to_contain_text("Awarded")
     d.sync()
     d.work()  # the worker makes the order from the award
     po = str(one(db, "select no from po"))
@@ -2216,27 +2240,27 @@ def run_held_order(d: Demo, c: Checks, co: Company, pick: Pick) -> None:
     with d.step("buyer", "sees the new order in the list, held: the price is above the estimate") as page:
         d.go("buyer", "purchase-orders")
         status = page.locator(f"#tableWrap tr[data-id='{po}']").get_by_role("cell").last
-        expect(status).to_contain_text("Held: price above the estimate")
+        expect(status).to_contain_text("On hold")
     with d.step(
         "buyer",
         "opens the order: it says why it is on hold, and offers nothing to send",
     ) as page:
         page.locator(f"#tableWrap tr[data-id='{po}']").click()
-        expect(page.locator("#appContent")).to_contain_text("On hold until a person accepts the price")
+        expect(page.locator("#appContent")).to_contain_text("On hold")
         expect(page.locator("#appContent")).to_contain_text("Price above the estimate by more than")
         expect(page.locator("#poSend")).to_have_count(0)
     nothing_in_work(
         d,
-        "proc_head",
+        "manager",
         "Orders waiting for my approval",
         what="has no such order to approve: it is not yet up for approval",
     )
     c.same(
-        "the procurement head cannot approve it while it is held (refused)",
+        "the Manager cannot approve it while it is held (refused)",
         api(
             "POST",
             f"/api/purchase-orders/{po}/approve",
-            token(co, "proc_head"),
+            token(co, "manager"),
             json={},
         ).status_code,
         409,
@@ -2250,7 +2274,7 @@ def run_held_order(d: Demo, c: Checks, co: Company, pick: Pick) -> None:
 
     decide_in_approvals(
         d,
-        "proc_head",
+        "manager",
         "Orders held for a price or ceiling",
         po,
         what="reads the reason and accepts the price",
@@ -2266,9 +2290,9 @@ def run_held_order(d: Demo, c: Checks, co: Company, pick: Pick) -> None:
         None,
     )
     c.same(
-        "the proposal was decided by the purchase manager (the rule for price variances)",
+        "the proposal was decided by the Manager (the rule for price variances)",
         first(db, "select decided_by from proposal where id = :i", i=held[1]),
-        co.ids["proc_head"],
+        co.ids["manager"],
     )
     c.true(
         "the acceptance is in the audit log",
@@ -2309,9 +2333,9 @@ def run_held_order(d: Demo, c: Checks, co: Company, pick: Pick) -> None:
         d, c, co,
         {
             "requester": {"request.submit": "buyer"},
-            "approver": {"po.variance_accepted": "proc_head"},
+            "approver": {"po.variance_accepted": "manager"},
         },
-        also={"po.send": "buyer", "po.acknowledge": "buyer"},
+        also={"po.acknowledge": "buyer"},
     )  # fmt: skip
 
 

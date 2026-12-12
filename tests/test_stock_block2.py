@@ -421,7 +421,8 @@ def test_unknown_documents_and_dates_are_not_trusted() -> None:
 def test_requester_cannot_ask_for_an_explanation_and_another_company_cannot_see_it(world: Any) -> None:
     r = world("T1-late")
     mr = r.mr_of("PRO-CKN-2627-00001")
-    assert client.post(f"/api/material-requests/{mr}/explain", headers=_headers(r, "U01")).status_code == 403
+    # Finance may not see stock; Apex's requester is Operations, who also plans and keeps the store (3 Dec), so may ask
+    assert client.post(f"/api/material-requests/{mr}/explain", headers=_headers(r, "U05")).status_code == 403
     assert client.post(f"/api/material-requests/{mr}/explain", headers=_headers(r, "U02")).json()["status"] == "off"
     b = world("B0", name="brightwave")
     h = _headers(b, "U02")
@@ -455,7 +456,8 @@ def test_earlier_erp_date_raises_the_late_supply_case_not_a_demand_case(world: A
     r = world("T1b-on-time")
     assert r.s.execute(text("select count(*) from supply_risk")).scalar_one() == 0
     (tmp_path / "production_order.csv").write_text(
-        "order_no,product_code,qty,need_by,reason,location_code,status\nMO-1,FG-01,50,2026-12-03,SO-1001,PLT-CKN,\n",
+        "order_no,product_code,qty,need_by,reason,location_code,status\n"
+        "PRO-CKN-2627-00001,FG-01,50,2026-12-03,SO-1001,PLT-CKN,\n",  # the ERP's order number, two days earlier
         encoding="utf-8",
     )
     report = demand.import_demand(r.s, tmp_path, actor=user(r.uid("U02")), tenant=r.slug)

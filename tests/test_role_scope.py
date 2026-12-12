@@ -44,7 +44,9 @@ def test_a_scoped_role_counts_only_where_it_is_scoped(control_db: str) -> None:
             with pytest.raises(HTTPException) as refused:
                 permissions.need(db, uid, "grn.create", location="PLT-SND")
             assert refused.value.status_code == 403
-            assert "receive goods" in str(refused.value.detail) and "PLT-SND" in str(refused.value.detail)  # the permission in words
+            assert "receive goods" in str(refused.value.detail) and "PLT-SND" in str(
+                refused.value.detail
+            )  # the permission in words
             with pytest.raises(HTTPException):
                 permissions.need(db, uid, "grn.create", location="PLT-SND", department="PRD")
     finally:

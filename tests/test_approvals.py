@@ -607,6 +607,26 @@ def test_replenishment_previews_how_each_request_will_be_approved_and_then_does_
     assert db.execute(text("select count(*) from request")).scalar_one() == 0  # a preview writes nothing
 
 
+def test_with_system_requests_needing_no_approval_the_preview_says_so_and_the_run_does_it(
+    stock_company: tuple[str, Session, Logins],
+) -> None:
+    # Given a company whose own requests need no approval (Apex, owner 9 Dec) and a packaging request above the band
+    slug, db, _ = stock_company
+    db.execute(text("update item set standard_price = 3000 where code = 'B'"))  # 8 cartons x 3,000 = 24,000
+    db.execute(text("insert into org_setting (key, value) values ('system_requests_need_approval', 'false')"))
+    db.commit()
+
+    # When the stock levels are previewed, then the requests are made
+    preview = replenishment.run(db, as_of=TODAY, dry_run=True)
+    result = replenishment.run(db, as_of=TODAY, tenant=slug, submit=True)
+
+    # Then the preview already says both approve themselves, and both do
+    assert {r.route_kind for r in preview.requests} == {"auto"}
+    assert all(r.route == "No approval needed: made by the system from a reorder point" for r in preview.requests)
+    assert replenishment.summary(preview)["needs_approval"] == 0
+    assert sorted(r.outcome or "" for r in result.requests) == ["approved", "approved"]
+
+
 def test_a_run_that_submits_approves_the_small_and_hands_the_rest_to_the_right_person(
     stock_company: tuple[str, Session, Logins],
 ) -> None:

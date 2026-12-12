@@ -39,8 +39,9 @@ def _code(sent: list[dict[str, Any]]) -> str:
     return sent[-1]["body"].split("code is ")[1][:6]
 
 
-def _big(db: Session, no: str = "R-C1", qty: str = "700") -> str:
-    """700 castings at 650 = 4,55,000.00 + IGST 18% 81,900.00 = 5,36,900.00: the director's band, above the limit."""
+def _big(db: Session, no: str = "R-C1", qty: str = "800") -> str:
+    """800 castings at 650 = 5,20,000.00 + IGST 18% 93,600.00 = 6,13,600.00: the director's band (the band is read
+    before GST, owner 11 Dec), and above the code limit (read with GST)."""
     _gate(db, "propose")
     return _order(db, no, "RM-01", qty, "650")
 
@@ -66,7 +67,7 @@ def test_an_order_above_the_limit_needs_the_approvers_code_and_it_works_once(
     po = _big(tiers)
     tiers.rollback()
     assert tiers.execute(text("select total, rule_code from po where no = :n"), {"n": po}).one() == (
-        D("536900.00"),
+        D("613600.00"),
         "PO-03",
     )
     page = client.get(
@@ -110,11 +111,11 @@ def test_a_code_for_one_version_does_not_approve_the_next(
     codes: list[dict[str, Any]],
 ) -> None:
     logins = _logins(tiers)
-    po = _big(tiers, "R-C2", "720")
+    po = _big(tiers, "R-C2", "820")
     assert _ask(tiers, po, logins["director"]).status_code == 200
     old = _code(codes)
-    # the buyer cuts it to 700 while it waits: version 2, still the director's band
-    changes.revise(tiers, tiers.info["slug"], po, logins["buyer"], "Fewer", [changes.LineChange(1, qty=D("700"))])
+    # the buyer cuts it to 800 while it waits: version 2, still the director's band
+    changes.revise(tiers, tiers.info["slug"], po, logins["buyer"], "Fewer", [changes.LineChange(1, qty=D("800"))])
 
     refused = _ask(tiers, po, logins["director"], version=1)
     assert refused.status_code == 409 and "now version 2" in refused.json()["detail"]
@@ -203,3 +204,25 @@ def test_another_company_cannot_ask_a_code_for_this_companys_order(
     finally:
         routing.clear_engine_cache()
         tenants.drop_tenant(other)
+
+
+def test_an_order_in_the_procurement_heads_band_above_the_limit_with_gst_needs_their_code(
+    tiers: Session,  # noqa: F811
+    outbox: Outbox,  # noqa: F811
+    codes: list[dict[str, Any]],
+) -> None:
+    # Given 700 castings at 650: 4,55,000.00 before GST (the procurement head's band), 5,36,900.00 with GST
+    logins = _logins(tiers)
+    po = _big(tiers, "R-C4", "700")
+    tiers.rollback()
+    assert tiers.execute(text("select total, rule_code from po where no = :n"), {"n": po}).one() == (
+        D("536900.00"),
+        "PO-02",
+    )
+    # When the procurement head approves without a code, then asks for one
+    missing = _approve(tiers, po, logins["procurement"], version=1)
+    assert missing.status_code == 409 and "needs a one-time code" in missing.json()["detail"]
+    assert _ask(tiers, po, logins["director"]).status_code == 409  # not their turn
+    assert _ask(tiers, po, logins["procurement"]).status_code == 200
+    # Then their code approves it
+    assert _approve(tiers, po, logins["procurement"], version=1, code=_code(codes)).json()["status"] == "approved"

@@ -201,15 +201,16 @@ def test_t1b_on_the_day_is_in_time(apex: Truth) -> None:
     assert "open_cases" not in apex.expect("T1b-on-time", "after_ack")
 
 
-def test_t2_count_goes_to_the_line_at_risk_and_the_late_lot_frees_the_mrp(apex: Truth) -> None:
+def test_t2_count_goes_to_the_line_at_risk_and_the_late_lot_leaves_the_ordered_mrp_request(apex: Truth) -> None:
     assert apex.figures("T2-count-and-arrival", "after_count", "PRO-CKN-2627-00001", "RM-01")[:4] == (20, 0, 50, 30)
     mrp = apex.figures("T2-count-and-arrival", "after_count", "MRP-2027-01/PLT-CKN", "RM-01")
     assert (mrp[0], mrp[5]) == (0, 120)
     assert apex.figures("T2-count-and-arrival", "after_receipt", "PRO-CKN-2627-00001", "RM-01")[0] == 50
+    # the plan's request was approved when it was made (system requests need no approval, owner 9 Dec) and is with the
+    # buyer, so the lot's 20 extra is not set aside for it and its request is not cut
     mrp = apex.figures("T2-count-and-arrival", "after_receipt", "MRP-2027-01/PLT-CKN", "RM-01")
-    assert (mrp[0], mrp[5]) == (20, 100)
-    made = apex.made("T2-count-and-arrival", "after_receipt")
-    assert _value(made, "MRP-2027-01/PLT-CKN") == D("356490.00")
+    assert (mrp[0], mrp[5]) == (0, 120)
+    assert apex.made("T2-count-and-arrival", "after_receipt") == []
     exp = apex.expect("T2-count-and-arrival", "after_receipt")
     assert exp["open_cases"] == [] and [c["outcome"] for c in exp["resolved_cases"]] == ["resolved"]
 

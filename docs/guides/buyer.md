@@ -33,7 +33,7 @@ For period prices, choose **New RFQ**, fill in the period and items, then choose
 ## Delivery exceptions
 
 - Open the linked receipt without an order from its task. Once approved, enter the agreed price and choose **Raise the after-the-fact order**, then send the order.
-- For excess goods, open the case and choose **Accept by revision** or **Return to supplier**. For a dispatched return, open it from the order's **Receipts** tab and use **Decide replacement** → **Save replacement decision**.
+- For excess goods, open the case and choose **Accept and revise order** or **Return to supplier**. For a dispatched return, open it from the order's **Receipts** tab and use **Decide replacement** → **Save replacement decision**.
 
 ## Small decisions below the Manager
 

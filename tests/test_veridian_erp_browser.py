@@ -98,8 +98,8 @@ def assert_plan(db: Session, sync_id: int, mrp: str) -> None:
         ),
         {"sync": sync_id},
     )
-    assert {
-        no: (sku, qty, day.isoformat()) for no, sku, qty, day, source in record if source == "ERP (simulated)"
+    assert {  # the import is named by the connection's system (erp:simulated)
+        no: (sku, qty, day.isoformat()) for no, sku, qty, day, source in record if source == "ERP:erp:simulated"
     } == orders
     plan = db.execute(text("select parameters from mrp_run where no = :no"), {"no": mrp}).scalar_one()
     assert {o["order_no"]: (o["product_code"], Decimal(o["qty"]), o["need_by"]) for o in plan["orders"]} == orders
@@ -127,10 +127,16 @@ def assert_maida_order(db: Session, mrp: str, mr: str, check: str, pr: str) -> s
             {"mrp": mrp, "mr": mr, "sc": check, "pr": pr, "item": MAIDA},
         )
         .mappings()
-        .one()
+        .all()
     )
+    # one order line for the request line of 1,000; the material request now has more than one maida line set
+    # against it (156 and 844 today), so the figures are summed over them
+    assert len({row["no"] for row in order}) == 1
+    pegged = sum((row["pegged"] for row in order), Decimal(0))
+    uncovered = sum((row["uncovered"] for row in order), Decimal(0))
+    order = order[0]
     assert (order["supplier_code"], order["source"], order["contract_code"]) == ("SUP-001", "contract", "CNT-0003")
-    assert (order["qty"], order["pr_qty"], order["pegged"], order["uncovered"]) == (Decimal(1000),) * 4
+    assert (order["qty"], order["pr_qty"], pegged, uncovered) == (Decimal(1000),) * 4
     assert (order["basis"], order["from_stock"]) == ("net", Decimal(0))
     assert (order["unit_price"], order["total"]) == (Decimal("38.50"), Decimal("40425.00"))
     assert (order["status"], order["touchless"], order["rule_code"]) == ("sent", True, "PO-01")
@@ -174,8 +180,9 @@ def test_veridian_erp_plan_reaches_purchase_order(browser: Browser, veridian: Se
     admin.get_by_role("link", name=re.compile(r"^ERP connection verified\b")).click()
     admin.get_by_role("button", name="SAP S/4HANA: Working", exact=True).click()
     sync = click_post(admin, "Sync now", "/api/erp/sync")
-    assert sync["status"] == "done", (
-        f"The simulated ERP sync must complete after a successful connection test. "
+    # the two planted stock rows are refused, so the run is partial (30 Nov, e0f5fcd); every other row loads
+    assert sync["status"] == "partial", (
+        f"The simulated ERP sync must load all but the planted rows after a successful connection test. "
         f"Run {sync['run_id']} was {sync['status']}. {sync.get('note') or ''} "
         f"{ {k: (v.get('status'), v.get('reason'), v.get('counts')) for k, v in (sync.get('entities') or {}).items()} }"
     )
@@ -194,7 +201,8 @@ def test_veridian_erp_plan_reaches_purchase_order(browser: Browser, veridian: Se
 
     planner = sign_in(browser, "planner", writes)
     planner.goto(f"{URL}/#/mrp")
-    run = click_post(planner, "Run MRP", "/api/mrp/run")
+    planner.get_by_role("button", name="Run MRP", exact=True).click()  # asks what to plan: the place by default
+    run = click_post(planner, planner.locator("#mrpRunDialog button[type=submit]"), "/api/mrp/run")
     no = run["no"]
     assert_plan(db, sync["run_id"], no)
     maida = next(line for line in run["lines"] if line["item_code"] == MAIDA)
@@ -206,34 +214,36 @@ def test_veridian_erp_plan_reaches_purchase_order(browser: Browser, veridian: Se
         Decimal(156),
         Decimal(1000),
     )
-    planner.get_by_role("button", name=re.compile(r"^Release \d+ buy items?$")).click()
-    release = planner.get_by_role("button", name=re.compile(r"^Yes, release \d+ buy items?$"))
+    planner.get_by_role("button", name=re.compile(r"^Release \d+ parts? to buy$")).click()
+    release = planner.locator("#mrpReleaseGo")  # the release dialog's confirm button
     released = click_post(planner, release, f"/api/mrp/runs/{no}/release")
     (mr,) = released["material_requests"]
     (store_check,) = released["checks"]
 
     store = sign_in(browser, "store", writes)
     store.goto(f"{URL}/#/store-check/{store_check}")
-    expect(store.get_by_role("heading", name=re.compile(r"^SC-.*Stock check"), level=1)).to_be_visible()
-    expect(store.locator("#scBody")).to_contain_text(mr)
-    store.get_by_role("button", name="Confirm and set aside", exact=True).click()
-    confirm = store.locator(".suite-confirm").get_by_role("button", name="Confirm and set aside", exact=True)
+    expect(store.locator("#scBody")).to_contain_text(mr)  # the page is titled by the product (728e52d)
+    store.locator("#scBody").get_by_role("button", name="Confirm and set aside", exact=True).click()
+    dialog = store.get_by_role("dialog", name=f"Confirm stock check {store_check}?", exact=True)
+    confirm = dialog.get_by_role("button", name="Confirm and set aside", exact=True)
     confirmed = click_post(store, confirm, f"/api/store-checks/{store_check}/confirm")
     (pr,) = confirmed["requests"]
     assert confirmed["status"] == "confirmed" and not confirmed["set_aside"] and not confirmed["incoming_pegged"]
     request = store.locator("#scNote").get_by_role("link", name=pr, exact=True)
     expect(request).to_be_visible()
     expect(request).to_have_attribute("href", f"#/requisitions/{pr}")
-    expect(store.locator("#toastHost")).to_contain_text("Ready to submit")
+    expect(store.locator("#toastHost")).to_contain_text(f"Request {pr} created as a draft")
 
-    planner.goto(f"{URL}/#/requisitions/{pr}")
-    submitted = click_post(planner, "Submit for approval", f"/api/requisitions/{pr}/submit")
+    # the draft is the Plant Head's, who handles requests for Production and Planning, so the Plant Head submits it
+    head = sign_in(browser, "planthead", writes)
+    head.goto(f"{URL}/#/requisitions/{pr}")
+    submitted = click_post(head, head.locator("#submitBtn"), f"/api/requisitions/{pr}/submit")
     assert submitted["status"] == "submitted"
     cfo = sign_in(browser, "cfo", writes)
     cfo.goto(f"{URL}/#/requisitions/{pr}")
     cfo.get_by_role("button", name="Approve", exact=True).click()  # asks "Are you sure?" in place
     approve = cfo.get_by_role("group", name=re.compile(rf"^Approve {re.escape(pr)}\b")).get_by_role(
-        "button", name="Yes"
+        "button", name="Confirm"
     )
     approved = click_post(cfo, approve, f"/api/requisitions/{pr}/approve")
     assert approved["status"] == "approved"
@@ -248,14 +258,17 @@ def test_veridian_erp_plan_reaches_purchase_order(browser: Browser, veridian: Se
     po = assert_maida_order(db, no, mr, store_check, pr)
     buyer = sign_in(browser, "rmbuyer", writes)
     buyer.goto(f"{URL}/#/purchase-orders/{po}")
-    heading = buyer.get_by_role("heading", name=re.compile(rf"^Purchase order {re.escape(po)}\b"), level=1)
+    heading = buyer.get_by_role(
+        "heading", name=re.compile(rf"^{re.escape(po)}\b"), level=1
+    )  # the number heads the record
     expect(heading).to_be_visible()
-    order_header = buyer.locator(".rec-head.po-head").filter(has=heading)
-    issued_by = order_header.locator("dl > div").filter(has=buyer.get_by_text("Issued by", exact=True))
-    expect(issued_by.get_by_text("Autopilot", exact=True)).to_be_visible()
-    totals = buyer.get_by_role("tabpanel", name="Items", exact=True).locator(".totals")
+    order_header = buyer.locator(".po-head")
+    expect(order_header.get_by_text("Issued by", exact=True)).to_be_visible()  # a term, then the system that issued it
+    expect(order_header.get_by_role("link", name="Autopilot", exact=True)).to_be_visible()
+    totals = buyer.get_by_role("tabpanel", name=re.compile(r"^Items\b")).locator(".totals")  # the tab counts its lines
     expect(totals.locator("dd.grand")).to_have_text("₹40,425.00")
-    assert [path for path, _ in writes] == [
+    # the screens' AI cards refresh themselves by POST (fc89274): that writes no business record
+    assert [path for path, _ in writes if not path.startswith("/api/ai/cards/")] == [
         "/api/erp/connections/1/test",
         "/api/erp/sync",
         "/api/mrp/run",

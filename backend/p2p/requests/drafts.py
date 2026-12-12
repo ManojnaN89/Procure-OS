@@ -173,6 +173,7 @@ class DraftRequest:
     submit_error: str | None = None
     owner_code: str | None = None  # who answers for a request the platform raised
     requester: str | None = None
+    system_source: str | None = None  # the system's source of the request (system_requests.SOURCE_WORDS), if any
 
     @property
     def total_value(self) -> Decimal:
@@ -236,7 +237,12 @@ def cost_centre(db: Session, department: str | None, location: str | None) -> st
 
 
 def route(db: Session, req: DraftRequest, as_of: date) -> None:
-    """Say, without writing anything, what the approval rules will do with this request."""
+    """Say, without writing anything, what the approval rules will do with this request. A request the system makes
+    needs no approval when the company says so (system_requests), as submitting it then decides."""
+    if req.system_source and not system_requests.need_approval(db) and req.system_source in system_requests.listed(db):
+        words = system_requests.SOURCE_WORDS.get(req.system_source, req.system_source)
+        req.route_kind, req.route = "auto", f"No approval needed: made by the system from {words}"
+        return
     try:
         rule = approval_rules.find_rule(
             db,

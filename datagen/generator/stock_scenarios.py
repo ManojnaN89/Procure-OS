@@ -215,6 +215,8 @@ class World:
         self.buyer = next(u["code"] for u in profile["people"] if "buyer" in u["roles"])
         self.today = date(2026, 11, 23)
         self.buffer = 0
+        # off: a request the system makes is approved when it is submitted, at any value (owner, 9 Dec)
+        self.system_approval = self.setting("system_requests_need_approval", "true") == "true"
         self.reqs: list[Req] = []
         self.lines: list[MLine] = []
         self.usable: dict[Place, Decimal] = {}
@@ -229,6 +231,9 @@ class World:
         self.primed = False
 
     # -- reference data ---------------------------------------------------------------------------------
+
+    def setting(self, key: str, default: str) -> str:
+        return next((str(row[1]) for row in self.p.get("settings") or [] if row[0] == key), default)
 
     def contract(self, item: str, place: str) -> tuple[str, Decimal] | None:
         regions = {r["code"]: set(r["locations"]) for r in self.p.get("regions") or []}
@@ -400,7 +405,8 @@ class World:
         req = Req(len(self.reqs) + 1, kind, order, place, dept, priority, "draft", lines, "")
         req.approver = self.approver(req.value, [ln.item for ln in lines], dept, place)
         if submit:
-            req.status = "approved" if req.approver == "auto" else "submitted"
+            waived = kind in ("shortfall", "restock") and not self.system_approval  # both are made by the system
+            req.status = "approved" if req.approver == "auto" or waived else "submitted"
         self.reqs.append(req)
         return req
 
@@ -554,11 +560,18 @@ class World:
         """The buyer issues the contract order and sends it: nothing the stock check counts changes."""
 
     def _po_line(self, item: str) -> tuple[Req, ReqLine]:
-        for req in reversed(self.reqs):
-            for b in req.lines:
-                if b.item == item and b.state == "po" and b.qty > 0:
-                    return req, b
-        raise KeyError(item)
+        """The ordered line of the item with the earliest need (the production order's before the MRP plan's), the
+        newest first on the same day: as the platform's scenario steps pick the order."""
+        found = [
+            (b.mr.need_by if b.mr is not None else date.max, -n, req, b)
+            for n, req in enumerate(self.reqs)
+            for b in req.lines
+            if b.item == item and b.state == "po" and b.qty > 0
+        ]
+        if not found:
+            raise KeyError(item)
+        *_, req, line = min(found, key=lambda f: (f[0], f[1]))
+        return req, line
 
     def step_acknowledge(self, args: dict[str, Any]) -> None:
         req, line = self._po_line(args["item_code"])
@@ -622,6 +635,8 @@ class World:
             self.check({place}, automatic=True, submit=False)
 
     def step_set_setting(self, args: dict[str, Any]) -> None:
+        if args["key"] == "system_requests_need_approval":
+            self.system_approval = args["value"] == "true"
         if args["key"] == "receiving_buffer_days":
             self.buffer = int(args["value"])
             self.check(None, automatic=True, submit=False)

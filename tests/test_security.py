@@ -34,6 +34,8 @@ PASSWORD = "correct horse battery"
 FORBIDDEN_STEMS = (
     "pay", "release", "approve", "activate", "verify", "award", "send", "delete", "update", "create", "bank", "block", "set_",
 )  # fmt: skip
+# the assistant's reading tools whose names hold a stem (ad2cc00): both still pass the `writes` check above
+READ_TOOLS_NAMED_LIKE_ACTIONS = frozenset({"invoice_blocks", "payments_due"})
 
 
 # ---- tools: each agent has its own short list, and none writes --------------------------------
@@ -57,7 +59,8 @@ def test_each_agent_has_exactly_the_tools_it_was_meant_to_have_and_all_of_them_o
     for registry in (helper, accounts):
         for name in registry.names():
             assert not registry.get(name).writes, name  # type: ignore[union-attr]
-            assert not any(stem in name for stem in FORBIDDEN_STEMS), name
+            if name not in READ_TOOLS_NAMED_LIKE_ACTIONS:
+                assert not any(stem in name for stem in FORBIDDEN_STEMS), name
 
 
 def test_the_intake_and_supplier_agents_are_not_tool_loops_so_there_is_nothing_to_call() -> None:

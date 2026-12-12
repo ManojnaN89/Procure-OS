@@ -14,7 +14,7 @@ If you decide from a request email, open the link, choose **Email me a code** an
 
 - For an award for period prices, review the suppliers, value and evidence. Choose **Approve award** or **Reject with reason**. Approval prepares draft contracts. A different person activates each contract once the supplier accepts it. The award recommends one supplier by default; a split is suggested only when the best supplier cannot cover the quantity or date, or the split saves at least 2% (the company's setting), and to at most three suppliers, and the buyer picks the final plan.
 - For a payment run, check the totals and what is included. Choose **Email me a code**, enter the code and choose **Approve run**. Give a reason if rejecting.
-- On a receipt without an order, use **Review decision**, then choose **Approve exception** or **Reject**. On a requested advance, choose **Approve advance** or **Reject** after checking the amount and reason.
+- On a receipt without an order, use **Review decision**, then choose **Approve receipt** or **Reject**. On a requested advance, choose **Approve advance** or **Reject** after checking the amount and reason.
 - For a forward buy, check the extra quantity and expected saving, then choose **Approve extra purchase** or **Decline**. Approval creates a separate request.
 - For a bill without an order, check the supply and evidence. Use **Authorise** if it belongs to your cost centre, or **Approve** when it reaches your approval band. Give a reason if rejecting.
 
