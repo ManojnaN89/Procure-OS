@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 
 from p2p import cli
 from p2p.config import check_startup, extra_modules, get_settings, is_production, startup_problems
-from p2p.platform import demo, dev_switch, logs, signing, tokens, worker
+from p2p.platform import demo, dev_switch, logs, ratelimit, signing, tokens, worker
 
 LOCAL_URL = "postgresql+psycopg://p2p:local-only@127.0.0.1:5440/p2p_control"
 
@@ -214,3 +214,36 @@ def test_a_request_that_raises_is_still_logged_with_its_id_and_status_500() -> N
     requests = {line["request_id"]: line for line in lines if line["msg"] == "request"}
     assert requests["failing-1"]["status"] == 500 and requests["failing-1"]["path"] == "/boom"
     assert requests["fine-1"]["status"] == 200
+
+
+# ---- rate limits keep no key whose window is empty -------------------------------------------------------------------
+
+
+def test_rate_limit_keys_made_of_what_callers_send_do_not_pile_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    ratelimit.reset()
+    now = [1000.0]
+    monkeypatch.setattr(ratelimit, "clock", lambda: now[0])
+    window = float(get_settings().login_ip_window_seconds)
+    for n in range(500):  # one address guessing a different email each time: a new key every time
+        ratelimit.login_failed("203.0.113.9", f"guess{n}@example.com")
+    ratelimit.check_login("198.51.100.7")  # only asking about an address keeps nothing
+    assert len(ratelimit._hits) == 501
+    assert ratelimit.count("login-fail:203.0.113.9", window) == 500  # counting still works while in the window
+
+    now[0] += window + ratelimit.SWEEP_SECONDS  # every hit has left the longest window
+    ratelimit.add("upload:t1:1")
+    assert list(ratelimit._hits) == ["upload:t1:1"]
+    ratelimit.reset()
+
+
+def test_a_key_read_after_its_window_is_dropped_and_counting_starts_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    ratelimit.reset()
+    now = [1000.0]
+    monkeypatch.setattr(ratelimit, "clock", lambda: now[0])
+    ratelimit.take("upload", "t1:1")
+    assert ratelimit.count("upload:t1:1", 60) == 1
+    now[0] += 61
+    assert ratelimit.count("upload:t1:1", 60) == 0 and "upload:t1:1" not in ratelimit._hits
+    ratelimit.take_portal_discovery("203.0.113.9")  # counted in the store, not in a deque that was let go
+    assert ratelimit.count("portal-discovery:203.0.113.9", 60) == 1
+    ratelimit.reset()
