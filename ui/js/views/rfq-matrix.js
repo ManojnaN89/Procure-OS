@@ -111,7 +111,6 @@ function deliveryOf(view, r, c) {
 }
 
 const dueOf = (r) => lines(r).map((line) => line.need_by).filter(Boolean).sort()[0] || null;
-const num2 = (value) => (Number(value) || 0).toFixed(2);
 
 /** A basis line under the validity date, only when some supplier quoted a price linked to a metal. */
 function basisWords(quote, anyLinked) {
