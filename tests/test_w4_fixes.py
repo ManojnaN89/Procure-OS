@@ -111,12 +111,10 @@ def test_two_orders_each_within_the_autopilot_limit_but_over_it_together_go_to_a
 # ---- 5. delivery lateness in working days of the place the goods go to ------------------------------------------------
 
 
-def _place_works_saturdays(shop: Session, po_no: str) -> None:
+def _place_works_saturdays(shop: Session, po_no: str, days: str = "Mon-Sat") -> None:
     shop.execute(
-        text(
-            "update location set working_days = 'Mon-Sat' where code = (select ship_to_location from po where no = :n)"
-        ),
-        {"n": po_no},
+        text("update location set working_days = :d where code = (select ship_to_location from po where no = :n)"),
+        {"n": po_no, "d": days},
     )
     shop.commit()
 
@@ -138,6 +136,7 @@ def test_the_late_delivery_alert_counts_the_working_days_of_the_place(shop: Sess
 def test_a_date_passed_with_no_working_day_since_says_so_in_the_alert(shop: Session, outbox: Outbox) -> None:  # noqa: F811
     # Given an order whose lines were needed by Friday 11 Dec, at a plant closed on Saturdays
     po_no, _, _ = send_p(shop, outbox)
+    _place_works_saturdays(shop, po_no, "Mon-Fri")  # the shop's place may have been given Saturdays by an earlier test
     shop.execute(text("update po_line set need_by = '2026-12-11', promised_date = null where po_no = :n"), {"n": po_no})
     shop.commit()
 
