@@ -60,7 +60,13 @@ def test_the_purchase_order_tab_exposes_each_risky_line_and_its_cause(env: Env) 
     # Given an overdue line, a future promised-late line, and two lines that do not count
     needed = TODAY + timedelta(days=2)
     base: dict[str, Any] = dict(
-        name="Bearing", qty=Decimal(10), received_qty=Decimal(0), short_closed_qty=Decimal(0), status="open", uom="nos"
+        name="Bearing",
+        item_code="BRG",
+        qty=Decimal(10),
+        received_qty=Decimal(0),
+        short_closed_qty=Decimal(0),
+        status="open",
+        uom="nos",
     )
     lines = [
         dict(base, line_no=1, need_by=TODAY - timedelta(days=1), promised_date=None),
@@ -75,7 +81,7 @@ def test_the_purchase_order_tab_exposes_each_risky_line_and_its_cause(env: Env) 
     risky = supply.at_risk(env, open_lines)
     now = datetime(2026, 11, 6, 12, tzinfo=IST)
     order = {"status": "acknowledged", "sent_at": now, "acknowledged_version": 1, "version": 1}
-    listed = ui_api._po_register_facts(order, now, lines, None, False)["delivery"]["risk"]
+    listed = ui_api._po_register_facts(order, now, lines, None, False, env.calendar)["delivery"]["risk"]
     # Then both identify the same lines, with separate overdue and promised-late reasons
     assert [row["line_no"] for row in risky] == [row["line_no"] for row in listed] == [1, 2]
     assert [row["reason"] for row in listed] == ["Overdue", "Delayed delivery"]
