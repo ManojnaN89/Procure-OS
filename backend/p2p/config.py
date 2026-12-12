@@ -117,3 +117,16 @@ def check_startup() -> None:
         raise RuntimeError("refusing to start in production: " + "; ".join(problems))
     for problem in problems:
         logging.getLogger("p2p.config").warning("not safe for production: %s", problem)
+
+
+DEV_TOOLSET = ("p2p", "agents", "demo")  # the development-only agent toolset (a fake payment release tool)
+
+
+def extra_modules(s: Settings) -> list[str]:
+    """The modules EXTRA_MODULES names. Production takes only the platform's own (p2p.*), never the development toolset."""
+    names = [m.strip() for m in s.extra_modules.split(",") if m.strip()]
+    if s.p2p_env == "production":
+        for name in names:
+            if not name.startswith("p2p.") or tuple(name.split(".")[:3]) == DEV_TOOLSET:
+                raise RuntimeError(f"refusing to start in production: EXTRA_MODULES may not load '{name}'")
+    return names

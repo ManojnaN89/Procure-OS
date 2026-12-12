@@ -11,7 +11,7 @@ from collections.abc import Iterator
 import pytest
 
 from p2p import cli
-from p2p.config import check_startup, get_settings, is_production, startup_problems
+from p2p.config import check_startup, extra_modules, get_settings, is_production, startup_problems
 from p2p.platform import demo, dev_switch, signing, tokens, worker
 
 LOCAL_URL = "postgresql+psycopg://p2p:local-only@127.0.0.1:5440/p2p_control"
@@ -135,3 +135,25 @@ def test_a_signed_link_needs_the_same_minimum_secret_as_a_token(env: pytest.Monk
     _set(env, "JWT_SECRET", "z" * tokens.MIN_SECRET_LENGTH)
     signer = signing.Signer("test")
     assert signer.read(signer.sign([1])) == [1]
+
+
+# ---- EXTRA_MODULES ---------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("module", ["p2p.agents.demo", "p2p.agents.demo.tools", "web_test_support", "os", "p2p"])
+def test_production_refuses_a_module_outside_the_platform_and_the_demo_toolset(
+    env: pytest.MonkeyPatch, module: str
+) -> None:
+    _set(env, "EXTRA_MODULES", f"p2p.agents.intake, {module}")
+    _set(env, "P2P_ENV", "production")
+    with pytest.raises(RuntimeError, match=module):
+        extra_modules(get_settings())
+
+
+def test_production_loads_the_platforms_own_modules_and_dev_loads_any(env: pytest.MonkeyPatch) -> None:
+    _set(env, "EXTRA_MODULES", "p2p.agents.intake , p2p.agents.demographics")
+    _set(env, "P2P_ENV", "production")
+    assert extra_modules(get_settings()) == ["p2p.agents.intake", "p2p.agents.demographics"]
+    _set(env, "EXTRA_MODULES", "web_test_support,p2p.agents.demo,")
+    _set(env, "P2P_ENV", "dev")
+    assert extra_modules(get_settings()) == ["web_test_support", "p2p.agents.demo"]  # as before in development
