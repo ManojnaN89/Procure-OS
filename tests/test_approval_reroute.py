@@ -81,6 +81,7 @@ def test_buyer_resubmits_an_unchanged_sent_back_order_using_todays_rules(monkeyp
     monkeypatch.setattr(rules, "find_rule", find_rule)
     monkeypatch.setattr(rules, "resolve_chain", resolve)
     monkeypatch.setattr(workflow.touchless, "decide", lambda *_: False)
+    monkeypatch.setattr(workflow.small_decisions, "split_judged", lambda _db, _po, value, _on: (value, [], None))
     monkeypatch.setattr(workflow, "_open_step", open_step)
     monkeypatch.setattr(audit, "record", record)
     buyer = TenantContext("test-company", 10, "buyer")
