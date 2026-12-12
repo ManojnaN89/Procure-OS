@@ -1,8 +1,8 @@
 """Development and demo only: one super admin who switches into any user of a local company. Remove before release.
 
-Off unless the setting DEV_SUPERADMIN is true, the control database is on this machine (the check demo reset uses) and
-the chosen company's database is too; otherwise every call here is refused (403). The login, SUPERADMIN_EMAIL and
-SUPERADMIN_PASSWORD, comes from .env only.
+Always off in production (P2P_ENV=production). Otherwise off unless the setting DEV_SUPERADMIN is true, the control
+database is on this machine (the check demo reset uses) and the chosen company's database is too; otherwise every call
+here is refused (403). The login, SUPERADMIN_EMAIL and SUPERADMIN_PASSWORD, comes from .env only.
 
 The super admin has no business rights. Its own token names no company, so it reaches no company's data; it can only
 list the companies and their users and switch. Switching issues the chosen user's normal access token with one extra
@@ -29,7 +29,7 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 from starlette.websockets import WebSocketClose
 
-from p2p.config import REPO_ROOT, get_settings
+from p2p.config import REPO_ROOT, get_settings, is_production
 from p2p.platform import audit, company_state, demo, ratelimit, routing, tenants, tokens, users
 from p2p.platform.auth import TokensOut, _role_of
 from p2p.platform.control_models import AppUser, Tenant
@@ -51,6 +51,8 @@ class SwitchIn(BaseModel):
 
 
 def enabled() -> bool:
+    if is_production():
+        return False
     s = get_settings()
     if not (s.dev_superadmin and s.superadmin_email and len(s.superadmin_password) >= users.MIN_PASSWORD_LENGTH):
         return False

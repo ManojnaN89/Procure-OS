@@ -1,5 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -9,6 +10,9 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=REPO_ROOT / ".env", extra="ignore")
 
+    # dev (the default: development and the demo companies) or production (P2P_ENV=production): production turns the
+    # development super admin and the demo commands off and refuses to start without real secrets (check_startup)
+    p2p_env: Literal["dev", "production"] = "dev"
     control_database_url: str = "postgresql+psycopg://p2p:change-me@127.0.0.1:5440/p2p_control"
     app_database_user: str = ""  # empty means <control database name>_app: the app's own restricted login
     app_database_password: str = ""  # required: in .env only
@@ -73,3 +77,7 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
+
+
+def is_production() -> bool:
+    return get_settings().p2p_env == "production"
