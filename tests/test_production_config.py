@@ -247,3 +247,16 @@ def test_a_key_read_after_its_window_is_dropped_and_counting_starts_again(monkey
     ratelimit.take_portal_discovery("203.0.113.9")  # counted in the store, not in a deque that was let go
     assert ratelimit.count("portal-discovery:203.0.113.9", 60) == 1
     ratelimit.reset()
+
+
+def test_a_key_counted_over_a_longer_window_than_sign_in_survives_the_sweep(monkeypatch: pytest.MonkeyPatch) -> None:
+    ratelimit.reset()
+    monkeypatch.setattr(get_settings(), "login_ip_window_seconds", 120, raising=False)  # shorter than a link's window
+    now = [1000.0]
+    monkeypatch.setattr(ratelimit, "clock", lambda: now[0])
+    assert ratelimit.count("link-bad:203.0.113.9", 600) == 0  # a link page counts bad tries over 10 minutes
+    ratelimit.add("link-bad:203.0.113.9")
+    now[0] += 300  # past the sign-in window, inside the link's
+    ratelimit.add("upload:t1:1")  # a sweep runs
+    assert ratelimit.count("link-bad:203.0.113.9", 600) == 1
+    ratelimit.reset()
