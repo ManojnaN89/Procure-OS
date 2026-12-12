@@ -2,6 +2,7 @@
 
 import json
 import logging
+import re
 import time
 import uuid
 from contextvars import ContextVar
@@ -46,20 +47,46 @@ def configure(level: int = logging.INFO) -> None:
 
 
 # paths whose next segment is a signed link that works without a login: the log keeps the route, never the key
-SECRET_PATHS = ("/supplier-registration/", "/api/supplier-registration/")
+SECRET_PATHS = (
+    "/approve/",
+    "/approve-order/",
+    "/supplier/",
+    "/contract/",
+    "/bank-details/",
+    "/confirm-service/",
+    "/supplier-registration/",
+    "/api/supplier-registration/",
+    "/api/supplier-portal/counter-offer/",
+)
+_SECRET_SEGMENT = re.compile("^(" + "|".join(map(re.escape, SECRET_PATHS)) + ")[^/?#]+")
+_SECRET_QUERY = re.compile(r"([?&]token=)[^&#]*")  # a WebSocket carries the sign-in token in its address
 
 
 def logged_path(path: str) -> str:
-    for prefix in SECRET_PATHS:
-        if path.startswith(prefix):
-            _token, slash, rest = path[len(prefix) :].partition("/")
-            return f"{prefix}…{slash}{rest}"
-    return path
+    """The path (with its query, if any) as a log may show it: link keys and tokens become ***."""
+    return _SECRET_QUERY.sub(r"\1***", _SECRET_SEGMENT.sub(r"\1***", path))
+
+
+class MaskLinkKeys(logging.Filter):
+    """Uvicorn's access and WebSocket lines print the full path and query; pass their arguments through logged_path."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(logged_path(a) if isinstance(a, str) else a for a in record.args)
+        return True
+
+
+def mask_server_logs() -> None:
+    for name in ("uvicorn.access", "uvicorn.error"):
+        logger = logging.getLogger(name)
+        if not any(isinstance(f, MaskLinkKeys) for f in logger.filters):
+            logger.addFilter(MaskLinkKeys())
 
 
 def install(app: FastAPI) -> None:
     """Give every request an id (also returned in X-Request-ID) and log one line when it finishes."""
     configure()
+    mask_server_logs()
 
     @app.middleware("http")
     async def _log_requests(request: Request, call_next: Any) -> Response:
