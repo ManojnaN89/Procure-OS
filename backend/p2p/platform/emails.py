@@ -89,16 +89,21 @@ def send_linked_email(
     button_label: str = "Open",
     company: str = "",
     send_with_session: bool = True,
+    secret: str = "",
+    record: str | None = None,
 ) -> str:
     """Queue an email whose replies will be linked back to the RFQ, PO or invoice. Does not commit: the caller commits it
     together with its own change, then calls `send_queued` (or `commit_and_send`) to send it at once; the `email` job
-    retries it if the mail server is down (platform/outbox.py). A rollback drops it. Returns the Message-ID."""
+    retries it if the mail server is down (platform/outbox.py). A rollback drops it. Returns the Message-ID.
+    A signed link goes in `secret` (sent after `body`) and the stored copy says `record` instead, as `outbox.queue_email`."""
     message_id = outbox.queue_email(
         db,
         to=to,
         subject=subject,
         body=body,
-        html=email_layout.text_email(subject, body, company=company, button_label=button_label),
+        secret=secret,
+        record=record,
+        html=email_layout.text_email(subject, body + secret, company=company, button_label=button_label),
         linked_type=linked_type,
         linked_ref=linked_ref,
         case_id=case_id,

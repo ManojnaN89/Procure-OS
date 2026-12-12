@@ -322,10 +322,9 @@ def _mail(
     body = (
         f"{opening}Open your counter-offer or reply from your registered email address. Keep the subject "
         f"line and start your reply with Accept, Decline or Revise followed by your prices, for example: Revise {example}.\n\n"
-        f"{url}"
     )
     emails.send_linked_email(
-        db, address, f"[Counter-offer round {number}] {no}", body,
+        db, address, f"[Counter-offer round {number}] {no}", body, secret=url, record=body + "(the link in the email)",
         linked_type="rfq", linked_ref=no, supplier_code=supplier, button_label="Open counter-offer",
     )  # fmt: skip
 
