@@ -211,8 +211,7 @@ def publish(db: Session, tenant: str, actor: Actor, edit: PolicyEdit, *, now: da
         from p2p.agents import autopilot
 
         task_ids = autopilot.handover(db, tenant, reason=edit.reason, now=now)["task_ids"]
-    # Step 3 provides this hook. The parallel worktree tests supply its documented test double.
-    change_id: int = getattr(setting_changes, "record_applied")(  # noqa: B009 - Step 3 supplies this hook
+    change_id = setting_changes.record_applied(
         db,
         actor,
         tenant=tenant,
