@@ -1,6 +1,9 @@
+import atexit
 import contextlib
 import os
 import secrets
+import shutil
+import tempfile
 import warnings
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
@@ -32,6 +35,11 @@ os.environ.setdefault("TENANT_SECRET_KEY", Fernet.generate_key().decode())
 # The run's own app login, named after its control database: a .env value never makes a test run change the dev login.
 os.environ["APP_DATABASE_USER"] = f"{TEST_CONTROL_DB}_app"
 os.environ.setdefault("APP_DATABASE_PASSWORD", secrets.token_urlsafe(24))
+# Files the tests store go to a folder of the run's own, never storage/ in the repository (a test may still set its own).
+if "STORAGE_DIR" not in os.environ:
+    os.environ["STORAGE_DIR"] = tempfile.mkdtemp(prefix="p2p-test-storage-")
+    atexit.register(shutil.rmtree, os.environ["STORAGE_DIR"], ignore_errors=True)
+get_settings.cache_clear()  # a module imported above may already have read the settings
 
 
 _scratch: ScratchControlDb | None = None
