@@ -87,12 +87,6 @@ def _run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
     # ---- the banners of the main app (4.1, 4.7) ------------------------------------------------------------------
     ui = "\n".join(p.read_text(encoding="utf-8") for p in (lib.ROOT / "ui" / "js").rglob("*.js"))
     check(BANNER_SETUP in ui and BANNER_CUTOVER in ui, "the main app (ui/js) does not carry both banner texts of 4.1")
-    admin_ui = "\n".join(p.read_text(encoding="utf-8") for p in (lib.ROOT / "frontend" / "src").rglob("*.tsx"))
-    check(
-        BANNER_SETUP in admin_ui and BANNER_CUTOVER in admin_ui,
-        "the admin app does not carry the banner texts ('Banner in both apps', 4.1; 4.7 names only ui/js)",
-        "low",
-    )
 
     matrix: dict[str, dict[str, int]] = {}
 

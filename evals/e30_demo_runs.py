@@ -2396,10 +2396,6 @@ def run(ctx: Any) -> Outcome:
     logging.getLogger("asyncio").setLevel(logging.CRITICAL)
     expect.set_options(timeout=20_000)  # a slow machine must not turn into a false failure
     out = Outcome(True)
-    if not (lib.ROOT / "frontend" / "dist" / "index.html").is_file():
-        out.skipped = True  # type: ignore[attr-defined]
-        out.notes.append("skipped: the admin console is not built (cd frontend && npm run build)")
-        return out
     # Jobs the evals that ran before this one left queued would be run by the worker this eval drives by hand.
     from sqlalchemy import text as _text
 

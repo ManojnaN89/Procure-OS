@@ -59,6 +59,7 @@ def run(ctx: Any) -> Outcome:
 
 def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
     import httpx
+    from e30_demo_runs import send_rfq
     from p2p.config import get_settings
     from p2p.formulas.calendar import pin_today
     from p2p.platform import demo, routing, tenants, worker
@@ -67,10 +68,6 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
 
     expect.set_options(timeout=20_000)
     out = Outcome(True)
-    if not (lib.ROOT / "frontend" / "dist" / "index.html").is_file():
-        out.skipped = True  # type: ignore[attr-defined]
-        out.notes.append("skipped: the admin console is not built (cd frontend && npm run build)")
-        return out
     with tenants.control_engine().begin() as conn:
         conn.execute(text("delete from job"))
     import os
@@ -377,14 +374,8 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
 
             # ---------------------------------------------------------------- 6. quotation: send, two quotes, select
             rfq_no = one("select no from rfq where request_no = :n", n=r_head)
-            with d.step("buyer", f"opens Admin, Approvals and clicks Approve to send {rfq_no}") as page:
-                d.go_admin("buyer", "approvals")
-                card = page.locator(".space-y-3", has_text=rfq_no).first
-                expect(card).to_be_visible()
-                expect(card).not_to_contain_text("rfq.send")
-                card.get_by_role("button", name="Approve", exact=True).click()
-                expect(page.locator(".space-y-3", has_text=rfq_no)).to_have_count(0)
-            d.sync()
+            send_rfq(d, rfq_no, what=f"opens {rfq_no} and confirms sending it")
+            expect(d.pages["buyer"].locator("#appContent")).not_to_contain_text("rfq.send")
             work()
             asked = sorted(r[0] for r in q("select supplier_code from rfq_supplier where rfq_no = :n", n=rfq_no))
             approved_ith = sorted(

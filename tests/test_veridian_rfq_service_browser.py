@@ -10,7 +10,6 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 from test_web_shell import URL, browser, serve  # noqa: F401
 
-from p2p.config import REPO_ROOT
 from p2p.platform import demo, mail, routing, tenants, users
 from p2p.platform.demo_cases_veridian import (
     CO_PACK,
@@ -21,9 +20,6 @@ from p2p.platform.demo_cases_veridian import (
 
 pytest.importorskip("playwright")
 from playwright.sync_api import Page, expect
-
-DIST = REPO_ROOT / "frontend" / "dist" / "index.html"
-pytestmark = pytest.mark.skipif(not DIST.is_file(), reason="frontend is not built (cd frontend && npm run build)")
 
 
 class Veridian:

@@ -14,10 +14,10 @@ import sys
 import time
 from pathlib import Path
 
-from playwright.sync_api import Page, sync_playwright
+from playwright.sync_api import Page, expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
-URL = "http://127.0.0.1:8000/admin"  # the admin app, served by the API itself
+URL = "http://127.0.0.1:8000"  # the web app, served by the API itself
 LAPTOP = {"width": 1366, "height": 768}
 PHONE = {"width": 390, "height": 844}
 
@@ -38,7 +38,7 @@ def watch(page: Page) -> dict[str, list[str]]:
     page.on(
         "response",
         lambda r: (
-            seen["failed_requests"].append(f"{r.status} {r.request.method} {r.url.split('localhost:5173')[-1]}")
+            seen["failed_requests"].append(f"{r.status} {r.request.method} {r.url.removeprefix(URL)}")
             if r.status >= 400 and "/api/auth/login" not in r.url
             else None
         ),
@@ -48,11 +48,13 @@ def watch(page: Page) -> dict[str, list[str]]:
 
 def sign_in(page: Page, email: str, password: str) -> float:
     started = time.time()
-    page.goto(f"{URL}/login")
-    page.get_by_label("Email").fill(email)
-    page.get_by_label("Password").fill(password)
-    page.get_by_role("button", name="Sign in").click()
-    page.get_by_text(re.compile(r"Welcome, \w+ Demo")).wait_for(timeout=20000)  # the name arrives with the profile
+    page.goto(URL)
+    page.locator("#loginEmail").fill(email)
+    page.locator("#loginPassword").fill(password)
+    page.locator("#loginButton").click()
+    # the name arrives with the profile
+    expect(page.locator(".user-badge .who")).to_have_text(re.compile(r"\S"), timeout=20000)
+    expect(page.locator("#loginOverlay")).to_be_hidden()
     return time.time() - started
 
 
@@ -79,30 +81,31 @@ def main() -> int:
                 row: dict = {"role": role, "size": size_name, "pages": {}}
                 try:
                     row["login_seconds"] = round(sign_in(page, email, password), 2)
-                    if size_name == "phone":
-                        page.get_by_role("button", name="Menu").click()
-                    links = page.get_by_label("Main").get_by_role("link")
-                    hrefs = [links.nth(i).get_attribute("href") for i in range(links.count())]
-                    if size_name == "phone":
-                        page.get_by_role("button", name="Menu").click()
-                    row["menu"] = [h for h in hrefs if h]
+                    # every page of the role's menu, including those folded under an area
+                    hrefs = page.locator("#navList a.nav-item[href^='#/']").evaluate_all(
+                        "els => els.map(e => e.getAttribute('href'))"
+                    )
+                    row["menu"] = list(dict.fromkeys(hrefs))
                     for href in row["menu"]:
                         t = time.time()
-                        page.goto(f"{URL}{href}")
-                        page.get_by_role("heading").first.wait_for()
+                        page.goto(f"{URL}/{href}")
+                        page.locator("#appContent h1").first.wait_for()
                         page.wait_for_load_state("networkidle")
                         sideways = not page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
                         row["pages"][href] = {"seconds": round(time.time() - t, 2), "sideways_scroll": sideways}
                         if shots:
                             page.screenshot(
-                                path=str(shots / f"{role}_{size_name}{href.replace('/', '_') or '_home'}.png")
+                                path=str(shots / f"{role}_{size_name}_{href.removeprefix('#/').replace('/', '_')}.png")
                             )
                     if role == "finance" and size_name == "laptop" and args.approve_first:
-                        page.goto(f"{URL}/approvals")
-                        page.get_by_text("Release payment for INV-9").wait_for()
-                        page.get_by_label("Note (optional)").fill("checked against the invoice")
-                        page.get_by_role("button", name="Approve", exact=True).click()
-                        page.get_by_text("Nothing is waiting for you.").wait_for()
+                        page.goto(f"{URL}/#/decisions")
+                        inbox = page.get_by_role("table", name="Approvals", exact=True)
+                        waiting = inbox.locator("tr[data-row-key]", has_text="INV-9")
+                        waiting.first.locator(".btn-next").click()  # Review: the decision opens as its own page
+                        page.locator(".rec-std-head").get_by_role("button", name="Approve", exact=True).click()
+                        dialog = page.locator("dialog.dec-dialog")
+                        dialog.get_by_role("button", name="Approve", exact=True).click()
+                        expect(dialog).to_be_hidden()
                         row["approved_first"] = True
                 except Exception as exc:  # noqa: BLE001 - the report must say what failed
                     row["exception"] = f"{type(exc).__name__}: {str(exc)[:300]}"

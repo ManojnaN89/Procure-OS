@@ -15,11 +15,10 @@ client = TestClient(app)
 GUIDES = REPO_ROOT / "docs" / "guides"
 GUIDE_FILES = sorted(p for p in GUIDES.glob("*.md") if p.stem != "README")
 INTEGRATION_GUIDES = {"dynamics365"}  # an administrator's set-up page, not the guide of a role
-# where the words on the screens are written: the main app, the admin app, and the lists the server sends to the screens
+# where the words on the screens are written: the web app and the lists the server sends to the screens
 SOURCES = [
     REPO_ROOT / "ui" / "index.html",
     *(REPO_ROOT / "ui" / "js").rglob("*.js"),
-    *(REPO_ROOT / "frontend" / "src").rglob("*.tsx"),
     REPO_ROOT / "backend" / "p2p" / "platform" / "workspace_api.py",
     REPO_ROOT / "backend" / "p2p" / "platform" / "setup_api.py",
     REPO_ROOT / "backend" / "p2p" / "platform" / "approval_link_api.py",  # the page behind an approval email
