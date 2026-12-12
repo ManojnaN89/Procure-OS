@@ -54,7 +54,7 @@ function tableBox() {
 /** The kit, OpsKit, DocTimeline and the globals views use. `can` lists the permissions the person has. */
 function world({ can = [], extra = {}, fin = false } = {}) {
   const base = {
-    escapeHtml, escapeText: badges("escapeText"), rupeeDigits, formatRupees: badges("formatRupees"), tidyMoney: badges("tidyMoney"), formatQty,
+    escapeHtml, escapeText: badges("escapeText"), percentText: badges("percentText"), rupeeDigits, formatRupees: badges("formatRupees"), tidyMoney: badges("tidyMoney"), formatQty,
     plural: (n, noun, many) => `${n} ${Number(n) === 1 ? noun : many || noun + "s"}`,
     Router: { mayReadAutopilotLog: () => true, context: {} }, businessToday: () => "2026-12-09",
     businessDate: (days = 0) => new Date(Date.parse("2026-12-09") + days * 86400000).toISOString().slice(0, 10),

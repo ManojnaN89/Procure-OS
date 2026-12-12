@@ -12,7 +12,6 @@ const SmallPrice = {
       const esc = escapeHtml;
       const opener = document.activeElement;
       const form = "smallPriceForm";
-      const pct = (value) => `${Number(value).toFixed(1)}%`;
       const options = ['<option value="">Choose a reason</option>', ...this.REASONS.map((x) => `<option>${esc(x)}</option>`)].join("");
       const unit = change.unit ? ` a ${esc(change.unit)}` : "";
       const html = UI.sidePanel({
@@ -21,9 +20,9 @@ const SmallPrice = {
         groups: [
           { label: "The change", html: UI.panelRows([["Old price", `${esc(UI.money(a.old_price, true))}${unit}`], ["New price", `${esc(UI.money(a.new_price, true))}${unit}`],
             ["This line", `${esc(UI.money(a.line_before, true))} to ${esc(UI.money(a.line_after, true))} before GST`],
-            ["Rise", `${esc(pct(a.rise_pct))} · ${esc(UI.money(a.rise, true))}`]]) },
+            ["Rise", `${esc(percentText(a.rise_pct))} · ${esc(UI.money(a.rise, true))}`]]) },
           { label: "Your limit", html: `<p class="sp-value ${a.within ? "is-ok" : "is-over"}">${a.within ? `Within your limit: ${esc(a.limit)}` : esc(a.words)}</p>
-            <p class="sp-note">This line ${esc(pct(a.rise_pct))}, ${esc(UI.money(a.rise, true))} · the order so far ${esc(pct(a.order_pct))} of the ${esc(pct(a.order_limit_pct))} allowed</p>
+            <p class="sp-note">This line ${esc(percentText(a.rise_pct))}, ${esc(UI.money(a.rise, true))} · the order so far ${esc(percentText(a.order_pct))} of the ${esc(percentText(a.order_limit_pct))} allowed</p>
             <span class="sp-bar${a.within ? "" : " is-over"}" role="img" aria-label="${esc(`${a.share}% of your limit`)}"><i style="inline-size:${Math.min(100, Number(a.share) || 0)}%"></i></span>` },
           { label: "Reason, required", html: `<div class="sp-fields"><select name="code" aria-label="Reason">${options}</select>
             <textarea name="note" placeholder="Add detail" aria-label="Detail"></textarea><p class="field-error" role="alert" data-small-error></p></div>` },

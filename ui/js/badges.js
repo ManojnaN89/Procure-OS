@@ -274,6 +274,13 @@ function businessDate(days = 0, from = businessToday()) {
   return dt.toISOString().slice(0, 10);
 }
 
+/** The financial year (April to March) of today's business date, as "2026-27". */
+function currentFy() {
+  const [y, m] = businessToday().split("-").map(Number);
+  const year = m >= 4 ? y : y - 1;
+  return `${year}-${String((year + 1) % 100).padStart(2, "0")}`;
+}
+
 /** Show the field error and return its message so actions can stop before review. */
 function quantityError(input, { unit = "", maxMessage = "", optional = false, field = "quantity" } = {}) {
   const v = input.validity;
@@ -295,6 +302,11 @@ function formatDate(iso) {
 }
 
 // Counted units are displayed whole. Other units retain stored precision unless a display scale is supplied.
+/** A server's percentage to one decimal, as "2.5%". */
+function percentText(value) {
+  return `${Number(value).toFixed(1)}%`;
+}
+
 function formatQty(value, unit, decimals) {
   const parts = /^([+-]?)(\d+)(?:\.(\d+))?$/.exec(String(value ?? "").trim().replaceAll(",", ""));
   if (!parts) return "—";

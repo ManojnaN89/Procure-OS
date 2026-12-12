@@ -331,12 +331,6 @@ const CloseView = {
 
   // ---------------------------------------------------------------- month-end close
 
-  currentFy() {
-    const [y, m] = businessToday().split("-").map(Number);
-    const year = m >= 4 ? y : y - 1;
-    return `${year}-${String((year + 1) % 100).padStart(2, "0")}`;
-  },
-
   /** A close period's state in words. */
   PERIOD_WORDS: { open: "Open", locked: "Locked", future: "Not started", closed: "Closed" },
 
@@ -346,7 +340,7 @@ const CloseView = {
     if (mayRead) {
       body.innerHTML = `${id ? UI.backLink("#/budgets-period-close/period-close", "Period close") : ""}<div id="closePreview" data-full-month></div>`;
       try {
-        const payload = await API.getJSON(`/api/close/periods?fy=${encodeURIComponent(Router.context?.params?.fy || this.currentFy())}`);
+        const payload = await API.getJSON(`/api/close/periods?fy=${encodeURIComponent(Router.context?.params?.fy || currentFy())}`);
         this.closePeriods = payload;
         const period = id || payload.can_lock || [...(payload.periods || [])].reverse().find((entry) => entry.status !== "future")?.period;
         if (!period) { body.querySelector("#closePreview").innerHTML = UI.recordEmpty("No month has ended yet."); return; }
@@ -358,7 +352,7 @@ const CloseView = {
       return;
     }
     body.innerHTML = `${mayRead ? `<form id="closeFilters" class="form-grid fin-narrow-filter">
-      <label>Financial year<input id="closeFy" name="fy" value="${this.esc(Router.context?.params?.fy || this.currentFy())}" autocomplete="off" pattern="[0-9]{4}-[0-9]{2}" required></label>
+      <label>Financial year<input id="closeFy" name="fy" value="${this.esc(Router.context?.params?.fy || currentFy())}" autocomplete="off" pattern="[0-9]{4}-[0-9]{2}" required></label>
       </form>` : this.withheld("Only Finance can view close periods.")}
       <div id="closePreview"></div><div id="closeBudget"></div><div id="closeMonths"></div>`;
     if (!mayRead) {
