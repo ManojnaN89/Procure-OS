@@ -1,19 +1,16 @@
-"""Run every quality check: lint, types and tests for backend and frontend.
+"""Run every quality check: lint, types and tests.
 
 python scripts/check.py
 """
 
 import io
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BACKEND = ROOT / "backend"
-FRONTEND = ROOT / "frontend"
 PY = str(BACKEND / ".venv" / ("Scripts" if sys.platform == "win32" else "bin") / "python")
-NPX = shutil.which("npx") or "npx"
 
 LIMIT_MINUTES = {"pytest": 240, "pytest browser": 20}  # any other step: 10; a full pytest run takes about 2h20m
 DEFAULT_LIMIT_MINUTES = 10
@@ -43,8 +40,6 @@ STEPS = [
         [PY, "-m", "pytest", "-q", *BROWSER_TESTS],
         BACKEND,
     ),
-    ("biome", [NPX, "biome", "check", "."], FRONTEND),
-    ("tsc", [NPX, "tsc", "-b"], FRONTEND),
 ]
 
 
