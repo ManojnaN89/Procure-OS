@@ -54,13 +54,27 @@ test("no screen of the main app carries its own copy of the escaper", () => {
   assert.deepEqual(copies.map((file) => path.basename(file)), []);
 });
 
-test("every page that calls escapeText loads badges.js first", () => {
+test("every page that calls escapeText, currentFy or percentText loads badges.js first", () => {
   for (const page of ["index.html", "portal.html"]) {
     const scripts = [...ui(page).matchAll(/<script[^>]*src="\/?([^"]+)"/g)].map((match) => match[1]);
     const badges = scripts.indexOf("js/badges.js");
     assert.ok(badges >= 0, `${page} loads badges.js`);
     for (const [index, src] of scripts.entries()) {
-      if (src.startsWith("js/") && src !== "js/badges.js" && /\bescapeText\(/.test(ui(src))) assert.ok(index > badges, `${src} after badges.js on ${page}`);
+      if (src.startsWith("js/") && src !== "js/badges.js" && /\b(escapeText|currentFy|percentText)\(/.test(ui(src))) assert.ok(index > badges, `${src} after badges.js on ${page}`);
     }
   }
+});
+
+test("the shared helpers moved into badges.js and DashKit answer as the copies they replace", () => {
+  const badges = vm.runInNewContext(`${ui("js/badges.js")}\n({ AppConfig, currentFy, percentText })`);
+  badges.AppConfig.asOf = "2027-03-31";
+  assert.equal(badges.currentFy(), "2026-27");
+  badges.AppConfig.asOf = "2027-04-01";
+  assert.equal(badges.currentFy(), "2027-28");
+  assert.equal(badges.percentText("3.8"), "3.8%");
+  assert.equal(badges.percentText(12), "12.0%");
+  const DashKit = load("dash-kit.js", "DashKit", { UI: {}, escapeHtml });
+  assert.equal(DashKit.shift("2027-03-29", 3), "2027-04-01");
+  assert.equal(DashKit.shift("2026-12-12", -6), "2026-12-06");
+  assert.deepEqual(["2026-12-09", null, "2026-11-30", ""].sort(DashKit.byDate), ["2026-11-30", "2026-12-09", null, ""]);
 });

@@ -1,7 +1,5 @@
 (() => {
-  const dayMissing = "9999-12-31";
   const byId = (a, b) => String(a ?? "").localeCompare(String(b ?? ""), "en", { numeric: true });
-  const byDate = (a, b) => (a || dayMissing).localeCompare(b || dayMissing);
   const words = (text) => String(text || "").replace(/_/g, " ").replace(/^./, (first) => first.toUpperCase());
   const join = (...parts) => parts.filter(Boolean).join(" · ");
   const dash = "—";
@@ -75,7 +73,7 @@
 
   function workQueues(env, queues) {
     const sorted = (rows) => rows.map((row) => datedRow(env, row)).sort((a, b) => a.urgency - b.urgency
-      || byDate(a.due, b.due) || (b.waited ?? -1) - (a.waited ?? -1) || byId(a.record, b.record));
+      || DashKit.byDate(a.due, b.due) || (b.waited ?? -1) - (a.waited ?? -1) || byId(a.record, b.record));
     const activeQueues = Object.fromEntries(Object.entries(queues).filter(([, value]) => value));
     const groups = Object.values(activeQueues);
     const seen = new Set();
@@ -484,7 +482,7 @@
   const planStage = (row, key) => row.stages.find((stage) => stage.key === key);
   const planRisk = (row) => row.state === "waiting" || row.state === "blocked";
   const planReady = (row) => planStage(row, "check")?.state === "waiting" || !planStage(row, "mrp")?.no;
-  const planSort = (a, b) => byDate(a.date, b.date) || byId(a.id, b.id);
+  const planSort = (a, b) => DashKit.byDate(a.date, b.date) || byId(a.id, b.id);
   const lowStock = (row) => ["stockout", "all_reserved", "below_safety", "reorder"].includes(row.status);
   const stockLink = (scope, row) => action("inventory", { ...scope, ...(row && { location: row.location_code, search: row.item_code }) });
 
@@ -656,7 +654,7 @@
       }
     }
     const firstByItem = new Map();
-    for (const row of datedShortages.sort((a, b) => byDate(a.due, b.due))) {
+    for (const row of datedShortages.sort((a, b) => DashKit.byDate(a.due, b.due))) {
       const key = `${row.location_code}/${row.item_code}`;
       if (firstByItem.has(key)) continue;
       const stock = positions.get(key);
@@ -729,7 +727,7 @@
     return orders.filter((order) => atLocation(env, order.ship_to)).flatMap((order) => order.lines.map((line) => ({
       po_no: order.id, line_no: line.line_no, item: line.name, supplier: order.supplier,
       date: line.due, ordered: line.ordered, received: line.received, uom: line.uom,
-    }))).sort((a, b) => byDate(a.date, b.date) || byId(a.po_no, b.po_no) || byId(a.line_no, b.line_no));
+    }))).sort((a, b) => DashKit.byDate(a.date, b.date) || byId(a.po_no, b.po_no) || byId(a.line_no, b.line_no));
   }
 
   function stockCheckCoverage(lines) {
@@ -760,13 +758,13 @@
     const waiting = canReceive && env.get("/api/receiving/waiting").then((orders) => openGoods(env, orders));
     const due = canReceive && env.get(read("/api/receiving/due-today", { on: env.today, include_overdue: true, ...scope }))
       .then(({ lines }) => lines.filter((line) => positive(line.remaining) && atLocation(env, line.location))
-        .sort((a, b) => byDate(a.due_on, b.due_on) || byId(a.po_no, b.po_no) || byId(a.line_no, b.line_no)));
+        .sort((a, b) => DashKit.byDate(a.due_on, b.due_on) || byId(a.po_no, b.po_no) || byId(a.line_no, b.line_no)));
     const requests = canStock && env.get("/api/material-requests")
       .then(({ requests }) => requests.filter((row) => atLocation(env, row.location_code)));
     const scopedRequests = canStock && env.locations.length ? requests.then((heads) => new Set(heads.map((row) => row.no))) : null;
     const inScope = (rows, scoped) => scoped ? rows.filter((row) => scoped.has(row.mr_no)) : rows;
     const checks = canCheck && Promise.all([env.get("/api/store-checks"), scopedRequests])
-      .then(([rows, scoped]) => inScope(rows, scoped).sort((a, b) => byDate(a.created_at, b.created_at) || byId(a.no, b.no)));
+      .then(([rows, scoped]) => inScope(rows, scoped).sort((a, b) => DashKit.byDate(a.created_at, b.created_at) || byId(a.no, b.no)));
     const shortages = canShortages && Promise.all([env.get("/api/shortages"), scopedRequests])
       .then(([rows, scoped]) => inScope(rows, scoped).filter((row) => positive(row.short_qty)));
     const unordered = canReceive && env.get("/api/unordered-receipts?open_only=true")
@@ -830,7 +828,7 @@
     const requestRows = (heads.data || []).filter((head) => head.status === "open")
       .flatMap((head) => head.lines.filter((line) => line.status === "open")
         .map((line) => ({ ...line, need: head.no, order: head.order_no, date: line.need_by || head.need_by })))
-      .sort((a, b) => byDate(a.date, b.date) || byId(a.need, b.need) || byId(a.line_no, b.line_no));
+      .sort((a, b) => DashKit.byDate(a.date, b.date) || byId(a.need, b.need) || byId(a.line_no, b.line_no));
     const materialList = queue("Open material requests", requestsTarget, { ...heads, data: requestRows }, (row) => ({
       record: row.need, item: row.item_name, badge: positive(row.reserved_qty) ? "Stock set aside" : "Open", tone: "info", due: row.date, dueLabel: "Need by",
       reason: join(row.order, qty(row.need_qty, row.uom) + " required", qty(row.reserved_qty, row.uom) + " reserved", qty(row.issued_qty, row.uom) + " issued"),
@@ -841,7 +839,7 @@
     const places = new Map((stock?.lines || []).filter((row) => atLocation(env, row.location_code))
       .map((row) => [JSON.stringify([row.item_code, row.location_code]), row]));
     const nearStockouts = (cover?.lines || []).filter((row) => row.runs_out_on > env.today)
-      .sort((a, b) => byDate(a.runs_out_on, b.runs_out_on))
+      .sort((a, b) => DashKit.byDate(a.runs_out_on, b.runs_out_on))
       .flatMap((row) => {
         const line = places.get(JSON.stringify([row.item_code, row.location_code]));
         if (!line) return [];
@@ -951,7 +949,7 @@
         ...row, age: working ? task.age_days : calendarAge(env.today, businessDay(row.received_at)),
         owner: DashKit.person(task?.case?.assignee_name) || DashKit.person(task?.owner) || "Quality",
       };
-    }).sort((a, b) => (b.age ?? -1) - (a.age ?? -1) || byDate(a.received_at, b.received_at) || byId(a.id, b.id));
+    }).sort((a, b) => (b.age ?? -1) - (a.age ?? -1) || DashKit.byDate(a.received_at, b.received_at) || byId(a.id, b.id));
     return { rows, days };
   }
 
