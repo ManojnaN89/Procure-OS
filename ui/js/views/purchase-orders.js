@@ -1,7 +1,7 @@
 /** Purchase order worklist, preview and record. Figures and available actions come from the server. */
 const PurchaseOrdersView = {
   esc(value) {
-    return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    return escapeText(value);
   },
 
   backLink() {

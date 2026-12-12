@@ -12,7 +12,7 @@ const VendorsView = {
   tabOf: null,
 
   esc(value) {
-    return String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+    return escapeHtml(value);
   },
 
   may(permission) {

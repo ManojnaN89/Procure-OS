@@ -48,7 +48,7 @@ const InventoryView = {
   NEAR_EXPIRY_DAYS: 30,
 
   esc(value) {
-    return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    return escapeText(value);
   },
 
   /** A stored quantity is shown exactly as the API sent it; "—" means the API sent none. */

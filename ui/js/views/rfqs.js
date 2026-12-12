@@ -4,7 +4,7 @@ const RfqsView = {
     return API.postJSON(`/api/rfqs/${encodeURIComponent(id)}/award/${verb}`, body);
   },
   esc(value) {
-    return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+    return escapeHtml(value);
   },
 
   /** The server's refusal in words: its `detail` (a sentence, or FastAPI's list of field errors), else the fallback. */

@@ -5,7 +5,7 @@ const DocTimeline = {
   TAB: "History",
 
   esc(value) {
-    return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    return escapeText(value);
   },
 
   /** The History tab for `UI.tabs`, filled from `path` once the page calls `mountIn(page)`. */

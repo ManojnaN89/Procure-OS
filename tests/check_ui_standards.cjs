@@ -10,6 +10,7 @@ const ui = (file) => fs.readFileSync(path.join(__dirname, "../ui", file), "utf8"
 const escapeHtml = (value) => String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const load = (file, name, globals = {}) => vm.runInNewContext(ui(`js/${file}`) + "\n" + name, globals, { filename: file });
 const rupeeDigits = load("badges.js", "rupeeDigits");
+const escapeText = load("badges.js", "escapeText");
 const kit = (globals = {}) => load("ui-kit.js", "UI", {
   escapeHtml, rupeeDigits, formatRupees: load("badges.js", "formatRupees", { rupeeDigits }), tidyMoney: load("badges.js", "tidyMoney", { rupeeDigits }),
   Router: { mayReadAutopilotLog: () => true }, businessToday: () => "2026-12-09", document: { readyState: "loading", addEventListener() {} }, ...globals,
@@ -107,7 +108,7 @@ test("work-list rows show clipped text in full on hover, and sorting swaps the o
 
 test("History: When, Who, What oldest first, and every system or Autopilot row carries the star", () => {
   const UI = kit();
-  const DocTimeline = load("doc-timeline.js", "DocTimeline", { UI });
+  const DocTimeline = load("doc-timeline.js", "DocTimeline", { UI, escapeText });
   const html = DocTimeline.table([
     { at: "2026-12-01T04:30:00Z", who: "Neha Kulkarni", what: "Raised for production order PR-4711" },
     { at: "2026-12-01T04:31:00Z", automated: true, who: "Automated action", what: "Sent RFQ-2627-00066 to 3 suppliers", detail: "Quotes due 5 Dec" },
@@ -193,7 +194,7 @@ test("Tracker tree: each step opens and closes as a button with aria-expanded; e
 test("approvals: one inbox for every approver; each row has one Review or View, money in full with paise, no Approve on a row", () => {
   const plural = load("badges.js", "plural");
   const UI = kit({ plural });
-  const DecisionsView = load("views/decisions.js", "DecisionsView", { UI, plural, Auth: { can: () => true }, DashKit: {}, Router: { resolve: () => ({}) } });
+  const DecisionsView = load("views/decisions.js", "DecisionsView", { UI, escapeText, plural, Auth: { can: () => true }, DashKit: {}, Router: { resolve: () => ({}) } });
   const rows = [
     { type: "requisition", type_label: "Requisition", ref: "PR-1", doc_no: "PR-1", what: "Pump shaft", requested_by: "Neha",
       value: "150000", due: "2026-12-23", waiting: 3, bulk: true, action: "Approve", why: "Above ₹1 L", rule: "REQ-02 v1", href: "#/decision/requisition/PR-1" },

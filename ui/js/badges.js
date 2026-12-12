@@ -3,6 +3,11 @@ function escapeHtml(value) {
   return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
 
+/** The same, leaving the apostrophe as it is: the older screens' escaper, kept so their markup stays byte for byte. */
+function escapeText(value) {
+  return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
 /**
  * Every document state has one of eight tones, so a status looks the same on every screen (colours in css/tokens.css).
  * A state not listed here shows as a draft (grey); the word is always shown, so colour is never the only signal.

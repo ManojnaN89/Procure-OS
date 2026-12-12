@@ -61,7 +61,7 @@ const ContractsView = {
   BASIS_WORDS: { delivered: "Delivered", ex_works: "Ex works" },
 
   esc(value) {
-    return String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+    return escapeHtml(value);
   },
 
   may(permission) {

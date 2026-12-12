@@ -11,7 +11,7 @@
  */
 const ControlTowerView = {
   esc(value) {
-    return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    return escapeText(value);
   },
 
   BUCKETS: ["0-2", "3-7", "8-14", "15+"],

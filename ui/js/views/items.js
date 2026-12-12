@@ -20,7 +20,7 @@ const Master = {
   INDENT: 16,
 
   esc(value) {
-    return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    return escapeText(value);
   },
 
   qty(value, unit) {

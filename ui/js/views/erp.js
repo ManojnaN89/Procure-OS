@@ -91,7 +91,7 @@ const ErpView = {
   retrying: false,
 
   esc(value) {
-    return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    return escapeText(value);
   },
 
   /** The whole screen is the ERP administrator's; without the permission the server refuses every call. */

@@ -5,7 +5,7 @@
 // The server sends every sentence; no figure is worked out here.
 const MessageThread = {
   esc(value) {
-    return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    return escapeText(value);
   },
 
   clip: '<i class="ti ti-paperclip" aria-hidden="true"></i>',

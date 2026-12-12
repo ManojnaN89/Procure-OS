@@ -34,3 +34,33 @@ test("the award decision's Total before GST is the paise sum of the chosen offer
   assert.deepEqual(JSON.parse(JSON.stringify(feet.Items)), [], "no foot when nothing is chosen");
   assert.doesNotMatch(ui("js/views/decision-page.js"), /Number\(o\.value\)|awarded\.toFixed/);
 });
+
+test("one escaper: escapeHtml, and escapeText that leaves the apostrophe, both in badges.js", () => {
+  const { escapeHtml: html, escapeText: text } = vm.runInNewContext(`${ui("js/badges.js")}\n({ escapeHtml, escapeText })`);
+  const sample = `<a title="x">O'Neil & Co</a>`;
+  assert.equal(html(sample), "&lt;a title=&quot;x&quot;&gt;O&#39;Neil &amp; Co&lt;/a&gt;");
+  assert.equal(text(sample), "&lt;a title=&quot;x&quot;&gt;O'Neil &amp; Co&lt;/a&gt;");
+  for (const empty of [null, undefined]) assert.equal(text(empty), "");
+  assert.equal(text(0), "0");
+});
+
+test("no screen of the main app carries its own copy of the escaper", () => {
+  // kept on purpose: the page without badges.js, the assistant's quote-keeping escaper and two that print a missing value
+  const own = new Set(["badges.js", "supplier-registration.js", "assistant.js", "focus-mode.js", "charts.js", "ui-kit.js"]);
+  const files = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
+    entry.isDirectory() ? files(path.join(dir, entry.name)) : entry.name.endsWith(".js") ? [path.join(dir, entry.name)] : []);
+  const copies = files(path.join(__dirname, "../ui/js")).filter((file) => !own.has(path.basename(file)))
+    .filter((file) => /"&amp;"/.test(fs.readFileSync(file, "utf8")));
+  assert.deepEqual(copies.map((file) => path.basename(file)), []);
+});
+
+test("every page that calls escapeText loads badges.js first", () => {
+  for (const page of ["index.html", "portal.html"]) {
+    const scripts = [...ui(page).matchAll(/<script[^>]*src="\/?([^"]+)"/g)].map((match) => match[1]);
+    const badges = scripts.indexOf("js/badges.js");
+    assert.ok(badges >= 0, `${page} loads badges.js`);
+    for (const [index, src] of scripts.entries()) {
+      if (src.startsWith("js/") && src !== "js/badges.js" && /\bescapeText\(/.test(ui(src))) assert.ok(index > badges, `${src} after badges.js on ${page}`);
+    }
+  }
+});

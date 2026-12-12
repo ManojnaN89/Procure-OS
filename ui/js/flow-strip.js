@@ -8,7 +8,7 @@ const FlowStrip = {
   STAGES: ["Request", "Approval", "Price", "Order", "Receipt", "Invoice", "Payment"],
 
   esc(value) {
-    return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    return escapeText(value);
   },
 
   /**
