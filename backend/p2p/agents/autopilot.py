@@ -485,8 +485,10 @@ def _checks(action: str, policy: Policy, facts: Facts, cap: Check | None) -> lis
         checks.append(_stock_safe(facts["stock"]))
     if action == "request.approve":
         checks.append(_request_limit(facts))
-    if action in RELEASE:
-        checks.append(_limit(policy.autopilot_limit, facts.get("po_taxable"), "over_limit_po"))
+    if action in RELEASE:  # a split purchase is checked on its added-up value (orders/small_decisions.split_judged)
+        checks.append(
+            _limit(policy.autopilot_limit, facts.get("limit_value", facts.get("po_taxable")), "over_limit_po")
+        )
     return checks
 
 

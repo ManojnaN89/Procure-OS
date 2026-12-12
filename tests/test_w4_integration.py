@@ -209,9 +209,12 @@ def test_the_order_list_record_and_delivery_tab_count_lateness_in_working_days(s
 # ---- 4. the split check before Autopilot releases an order -------------------------------------------------------------
 
 
-@pytest.mark.parametrize(("first_band_max", "crosses"), [("75000", True), ("150000", False)])
+@pytest.mark.parametrize(
+    ("first_band_max", "days_ago", "stopped"),
+    [("75000", 1, "split_check"), ("150000", 1, "over_limit_po"), ("150000", 10, None)],
+)
 def test_autopilot_does_not_release_a_split_purchase_whose_added_up_value_is_in_a_higher_band(
-    shop: Session, outbox: Outbox, first_band_max: str, crosses: bool
+    shop: Session, outbox: Outbox, first_band_max: str, days_ago: int, stopped: str | None
 ) -> None:
     # Given the split rule (7 days), the PO bands (before GST) with PO-01 up to `first_band_max`, and an Autopilot
     # order of Rs 50,000 before GST waiting for its release
@@ -229,24 +232,30 @@ def test_autopilot_does_not_release_a_split_purchase_whose_added_up_value_is_in_
     tenant = shop.info["slug"]
     assert autopilot_release.find(shop, no, 1)["state"] == "held"  # type: ignore[index]
 
-    # and, before it goes, an earlier order to the same supplier for the same item (50,000 taxable) a day before
+    # and, before it goes, an earlier order to the same supplier for the same item (50,000 taxable) `days_ago` before
     _copy_order(shop, no, "PO-EARLIER", 0)
     shop.execute(
         text("update po set created_at = cast(:d as timestamptz) where no = 'PO-EARLIER'"),
-        {"d": f"{AP_TODAY - timedelta(days=1)} 10:00+05:30"},
+        {"d": f"{AP_TODAY - timedelta(days=days_ago)} 10:00+05:30"},
     )
     shop.commit()
 
     # When the release falls due
     result = autopilot_release.release_due(shop, tenant, no, 1, now=AP_NOW + timedelta(minutes=120))
 
-    # Then added up (Rs 1,00,000) it is in PO-02 and goes to approval, audited; inside a wider PO-01 it goes out
+    # Then added up (Rs 1,00,000) it is in PO-02 and goes to approval, audited; inside a wider PO-01 it is still over
+    # Autopilot's Rs 50,000 limit and goes to approval (w4 fix 4); an order outside the 7 days is not added: it goes out
     checks = shop.execute(
         text("select after, rule_version from audit_event where action = 'po.split_check' and entity_id = :n"),
         {"n": no},
     ).all()
     status = shop.execute(text("select status from po where no = :n"), {"n": no}).scalar()
-    if crosses:
+    if stopped == "over_limit_po":
+        assert (result.state, result.reason_code) == ("awaiting_approval", "over_limit_po")
+        assert status != "approved"
+        # no band crossed, so no Autopilot split row; the approval judges it on the added-up value
+        assert [(after.get("released"), after["judged"]) for after, _ in checks] == [(None, "100000.00")]
+    elif stopped:
         assert (result.state, result.reason_code) == ("awaiting_approval", "split_check")
         assert status != "approved"
         # Autopilot's own row (not released), then the approval's (the order judged on the added-up value)

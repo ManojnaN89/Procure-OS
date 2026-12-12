@@ -162,11 +162,15 @@ def _basis(db: Session, po: dict[str, Any], now: datetime) -> dict[str, Any]:
     return comparison_basis(db, po, business_date(now))
 
 
+def _judged(db: Session, po: dict[str, Any], today: date) -> Decimal:
+    """The value the split rule judges: the order's own value plus what earlier orders to the same supplier for the same
+    items took in the window (orders/small_decisions.py). Both the approval band and the Autopilot limit use it."""
+    return small_decisions.split_judged(db, po, approval_value(po), today)[0]
+
+
 def _band(db: Session, po: dict[str, Any], today: date) -> rules.ApprovalRule:
-    """The PO approval band on the value the split rule judges, as `workflow.submit` takes it: the order's own value
-    plus what earlier orders to the same supplier for the same items took in the window (orders/small_decisions.py)."""
-    judged, _, _ = small_decisions.split_judged(db, po, approval_value(po), today)
-    return rules.find_rule(db, "po", judged, today)
+    """The PO approval band on the value the split rule judges, as `workflow.submit` takes it."""
+    return rules.find_rule(db, "po", _judged(db, po, today), today)
 
 
 def split_crosses(db: Session, po: dict[str, Any], today: date) -> bool:
@@ -200,6 +204,9 @@ def prepare_release(db: Session, tenant: str, po_no: str, version: int, *, now: 
     if policy.po_mode != "local":
         raise ReleaseError("The purchase order stage is not owned locally")
     basis = _basis(db, po, now)
+    # the Autopilot limit is judged on the added-up value, so a purchase split into small orders cannot slip under it
+    own = approval_value(po)
+    judged, earlier, _ = small_decisions.split_judged(db, po, own, business_date(now))
     directed = db.execute(
         text("""
         select exists (select 1 from audit_event where entity = 'po' and entity_id = :n
@@ -215,6 +222,7 @@ def prepare_release(db: Session, tenant: str, po_no: str, version: int, *, now: 
         and not directed
         and not basis["override_reason"]
         and not split_crosses(db, po, business_date(now))
+        and judged <= policy.autopilot_limit
     )
     state = "held" if automatic else "awaiting_approval"
     available = now + timedelta(minutes=policy.undo_minutes)
@@ -244,7 +252,13 @@ def prepare_release(db: Session, tenant: str, po_no: str, version: int, *, now: 
         "autopilot.po_prepare",
         "po",
         po_no,
-        after={"version": version, "state": state, "available_at": available, "basis": basis},
+        after={
+            "version": version,
+            "state": state,
+            "available_at": available,
+            "basis": basis,
+            "limit": {"value": judged, "own": own, "orders": earlier, "limit": policy.autopilot_limit},
+        },
         rule_version=f"autopilot:v{policy.revision}",
     )
     release = dict(row)
@@ -310,6 +324,7 @@ def _facts(db: Session, po: dict[str, Any], row: dict[str, Any], now: datetime) 
     recommendation_id = row["basis"].get("recommendation", {}).get("id")
     return {
         "po_taxable": po["taxable"],
+        "limit_value": _judged(db, po, today),  # what the Autopilot limit is checked against (a split added up)
         "buying_route": routes,
         "erp_entities": required_feeds,
         "freshness": autopilot.freshness_facts(db, required_feeds, now=now),
