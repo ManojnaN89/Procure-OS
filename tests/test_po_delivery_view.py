@@ -38,6 +38,7 @@ def test_store_sees_delivery_facts_and_cannot_fetch_the_commercial_order(shop: S
         "still_due",
         "due",
         "days_late",
+        "past_due",
         "status",
         "open",
         "service",
