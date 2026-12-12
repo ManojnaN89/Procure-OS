@@ -26,21 +26,15 @@ const MonthlyReviewView = {
     return `${this.monthName(value)}${value === this.openMonth() ? " so far" : ""}`;
   },
 
-  /** The last month that is over. */
-  defaultMonth() {
-    const today = businessToday();
-    const year = Number(today.slice(0, 4));
-    const month = Number(today.slice(5, 7));
-    return month === 1 ? `${year - 1}-12` : `${year}-${String(month - 1).padStart(2, "0")}`;
-  },
-
+  /** The Period picker: this month so far and the five before it, and always the month on screen. */
   months(count = 6) {
-    const [year, month] = this.defaultMonth().split("-").map(Number);
-    return Array.from({ length: count }, (_, i) => {
+    const [year, month] = this.openMonth().split("-").map(Number);
+    const values = Array.from({ length: count }, (_, i) => {
       const index = year * 12 + month - 1 - i;
-      const value = `${Math.floor(index / 12)}-${String((index % 12) + 1).padStart(2, "0")}`;
-      return [value, this.monthName(value)];
+      return `${Math.floor(index / 12)}-${String((index % 12) + 1).padStart(2, "0")}`;
     });
+    if (this.month && !values.includes(this.month)) values.push(this.month);
+    return values.sort().reverse().map((value) => [value, this.monthLabel(value)]);
   },
 
   monthName(value) {

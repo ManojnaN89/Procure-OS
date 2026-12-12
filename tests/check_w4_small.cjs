@@ -46,8 +46,8 @@ test("the status line asks for one note and offers Mark reviewed only while the 
   assert.match(done, /Note: Ask Finance/);
 });
 
-test("the default month is the last month that is over", () => {
-  assert.equal(view().defaultMonth(), "2026-11");
+test("the Period picker starts at this month so far (the month to open on is the server's, w4 fix 1)", () => {
+  assert.deepEqual(JSON.parse(JSON.stringify(view().months(2))), [["2026-12", "December 2026 so far"], ["2026-11", "November 2026"]]);
 });
 
 test("the menus add exactly the Monthly review item for the reviewer and the Admin", () => {

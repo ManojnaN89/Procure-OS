@@ -1,4 +1,5 @@
-// Wave-4 review fixes (12 Dec): the Monthly review opens on the month the server picks, the open month "so far"; a
+// Wave-4 review fixes (12 Dec): the Monthly review opens on the month the server picks, the open month "so far", and its
+// Period picker shows the month on screen; a
 // delivery past its date with no working day since says "Due date passed" on both the store's Expected deliveries and the
 // PO's delivery page.
 // Run: node --test tests/check_w4_fixes.cjs
@@ -45,6 +46,7 @@ const review = (asked) => {
   view.container = { innerHTML: "" };
   view.scope = "reviewers";
   view.paint = () => {};
+  view.kit = globals.UI;
   return view;
 };
 
@@ -59,4 +61,20 @@ test("with no month asked the server picks it; an explicit month always wins; th
   assert.equal(view.month, "2026-10");
   assert.equal(view.monthLabel("2026-12"), "December 2026 so far"); // the kit's business day is 9 Dec 2026
   assert.equal(view.monthLabel("2026-11"), "November 2026");
+});
+
+// ---- 2. the Period picker shows the month on screen ----------------------------------------------------------------
+
+const picked = (html) => /<option value="([^"]+)"[^>]*selected/.exec(html)?.[1];
+
+test("the Period picker selects the month on screen: this month so far, a closed month, or one older than the list", () => {
+  const view = review([]);
+  for (const month of ["2026-12", "2026-11", "2025-01"]) {
+    view.month = month;
+    assert.equal(picked(view.kit.periodSelect(view.months(), view.month)), month);
+  }
+  view.month = "2026-12";
+  const plain = (value) => JSON.parse(JSON.stringify(value)); // arrays from the view's own world
+  assert.deepEqual(plain(view.months()[0]), ["2026-12", "December 2026 so far"]);
+  assert.deepEqual(plain(view.months().map(([value]) => value)), ["2026-12", "2026-11", "2026-10", "2026-09", "2026-08", "2026-07"]);
 });
