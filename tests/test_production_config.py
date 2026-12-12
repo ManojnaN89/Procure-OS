@@ -1,16 +1,18 @@
 """Production-safe startup: the P2P_ENV flag and what it turns off (config.py, dev_switch.py, demo.py, cli.py).
 
 Given P2P_ENV=production, when anything asks for the development super admin or a demo company, then it is refused,
-whatever the database host; given the default (dev), everything works as before. No database is needed.
+whatever the database host; when the API or the worker starts without real secrets, it refuses to start (dev only
+warns). Given the default (dev), everything works as before. No database is needed.
 """
 
+import logging
 from collections.abc import Iterator
 
 import pytest
 
 from p2p import cli
-from p2p.config import get_settings, is_production
-from p2p.platform import demo, dev_switch
+from p2p.config import check_startup, get_settings, is_production, startup_problems
+from p2p.platform import demo, dev_switch, signing, tokens, worker
 
 LOCAL_URL = "postgresql+psycopg://p2p:local-only@127.0.0.1:5440/p2p_control"
 
@@ -65,3 +67,71 @@ def test_a_misspelt_environment_is_an_error_not_dev(env: pytest.MonkeyPatch) -> 
     _set(env, "P2P_ENV", "prod")
     with pytest.raises(ValueError, match="p2p_env"):
         get_settings()
+
+
+# ---- startup validation ----------------------------------------------------------------------------------------------
+
+GOOD_SECRET = "x" * 32
+
+
+def _good(mp: pytest.MonkeyPatch) -> None:
+    mp.setenv("JWT_SECRET", GOOD_SECRET)
+    mp.setenv("TENANT_SECRET_KEY", "a-tenant-key")
+    mp.setenv("APP_DATABASE_PASSWORD", "an-app-password")
+    get_settings.cache_clear()
+
+
+def test_production_starts_with_real_secrets(env: pytest.MonkeyPatch) -> None:
+    _good(env)
+    _set(env, "P2P_ENV", "production")
+    assert startup_problems(get_settings()) == []
+    check_startup()
+    worker.start()
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "problem"),
+    [
+        ("JWT_SECRET", "", "JWT_SECRET is empty"),
+        ("JWT_SECRET", "y" * 31, "JWT_SECRET is shorter than 32"),
+        ("TENANT_SECRET_KEY", "", "TENANT_SECRET_KEY is empty"),
+        ("APP_DATABASE_PASSWORD", "", "APP_DATABASE_PASSWORD is empty"),
+        ("CONTROL_DATABASE_URL", "postgresql+psycopg://p2p:change-me@db.internal:5432/p2p", "default password"),
+    ],
+)
+def test_production_refuses_to_start_without_real_secrets_and_never_shows_them(
+    env: pytest.MonkeyPatch, name: str, value: str, problem: str
+) -> None:
+    _good(env)
+    _set(env, name, value)
+    _set(env, "P2P_ENV", "production")
+    with pytest.raises(RuntimeError, match=problem) as refused:
+        check_startup()
+    assert GOOD_SECRET not in str(refused.value) and "db.internal" not in str(refused.value)
+    with pytest.raises(RuntimeError, match=problem):
+        worker.start()
+
+
+def test_dev_only_warns_about_the_same_problems(env: pytest.MonkeyPatch) -> None:
+    _set(env, "JWT_SECRET", "y" * 20)
+    _set(env, "CONTROL_DATABASE_URL", "postgresql+psycopg://p2p:change-me@127.0.0.1:5440/p2p_control")
+    seen: list[str] = []
+    handler = logging.Handler()
+    handler.emit = lambda record: seen.append(record.getMessage())  # type: ignore[method-assign]
+    logger = logging.getLogger("p2p")  # does not pass records on to the root logger, so caplog would not see them
+    logger.addHandler(handler)
+    try:
+        check_startup()  # no exception
+    finally:
+        logger.removeHandler(handler)
+    assert any("JWT_SECRET is shorter than 32" in m for m in seen)
+    assert any("default password" in m for m in seen)
+
+
+def test_a_signed_link_needs_the_same_minimum_secret_as_a_token(env: pytest.MonkeyPatch) -> None:
+    _set(env, "JWT_SECRET", "z" * (tokens.MIN_SECRET_LENGTH - 1))
+    with pytest.raises(signing.SignatureError, match="too short"):
+        signing.Signer("test").sign([1])
+    _set(env, "JWT_SECRET", "z" * tokens.MIN_SECRET_LENGTH)
+    signer = signing.Signer("test")
+    assert signer.read(signer.sign([1])) == [1]

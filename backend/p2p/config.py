@@ -1,8 +1,11 @@
+import logging
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -81,3 +84,36 @@ def get_settings() -> Settings:
 
 def is_production() -> bool:
     return get_settings().p2p_env == "production"
+
+
+MIN_PRODUCTION_SECRET = 32  # characters of JWT_SECRET in production (it signs every token and link)
+DEFAULT_DB_PASSWORD = "change-me"  # noqa: S105 - the default address's placeholder, refused in production
+
+
+def startup_problems(s: Settings) -> list[str]:
+    """What is unsafe to run in production. Names the settings only, never their values."""
+    required = {
+        "JWT_SECRET": s.jwt_secret,
+        "TENANT_SECRET_KEY": s.tenant_secret_key,
+        "APP_DATABASE_PASSWORD": s.app_database_password,
+    }
+    problems = [f"{name} is empty" for name, value in required.items() if not value]
+    if s.jwt_secret and len(s.jwt_secret) < MIN_PRODUCTION_SECRET:
+        problems.append(f"JWT_SECRET is shorter than {MIN_PRODUCTION_SECRET} characters")
+    try:
+        default_password = make_url(s.control_database_url).password == DEFAULT_DB_PASSWORD
+    except ArgumentError:
+        default_password = False  # an address that cannot be read fails at the first connection, with its own error
+    if default_password:
+        problems.append(f"CONTROL_DATABASE_URL still has the default password '{DEFAULT_DB_PASSWORD}'")
+    return problems
+
+
+def check_startup() -> None:
+    """Called once when the API or the worker starts: in production refuse to start on any problem; in dev only warn."""
+    s = get_settings()
+    problems = startup_problems(s)
+    if problems and s.p2p_env == "production":
+        raise RuntimeError("refusing to start in production: " + "; ".join(problems))
+    for problem in problems:
+        logging.getLogger("p2p.config").warning("not safe for production: %s", problem)

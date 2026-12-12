@@ -11,11 +11,13 @@ import jwt
 from p2p.config import get_settings
 
 ALGORITHM = "HS256"
+# a shorter JWT_SECRET is refused for tokens and signed links (production asks for 32 characters at startup)
+MIN_SECRET_LENGTH = 16
 
 
 def _secret() -> str:
     secret = get_settings().jwt_secret
-    if len(secret) < 16:
+    if len(secret) < MIN_SECRET_LENGTH:
         raise RuntimeError("JWT_SECRET is missing or too short")
     return secret
 
