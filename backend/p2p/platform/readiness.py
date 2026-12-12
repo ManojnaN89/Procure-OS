@@ -29,6 +29,7 @@ GROUPS = ("all", "setup", "cutover")
 
 # every document_type the platform numbers (a test reads every next_number call in backend/p2p and compares)
 DOCUMENT_TYPES = (
+    "budget_change",
     "goods_receipt",
     "invoice_booking",
     "material_request",
