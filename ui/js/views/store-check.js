@@ -275,7 +275,7 @@ const StoreCheckView = {
         key: line.mr_line_id,
         values: { item: line.item_name, need: line.need_qty, free: line.free, setAside: line.from_stock, short: line.uncovered },
         cells: {
-          item: UI.recordButton(`${Master.name(line.item_name, line.item_code, "Item")} · ${line.item_code}`),
+          item: this.itemCell(line),
           need: this.esc(UI.quantity(line.need_qty, line.uom)), free: this.esc(UI.quantity(line.free, line.uom)),
           setAside: this.esc(UI.quantity(line.from_stock, line.uom)),
           short: Number(line.uncovered) > 0 ? `<span class="is-red">${this.esc(UI.quantity(line.uncovered, line.uom))}</span>` : this.esc(UI.quantity(line.uncovered, line.uom)),
@@ -346,6 +346,11 @@ const StoreCheckView = {
       body.querySelector("#scCorrection").innerHTML = "";
       review.scrollIntoView({ block: "nearest" });
     } });
+  },
+
+  /** The Item cell: the item as a record button, with "Minimum lot" under an MRP line that only tops the lot up. */
+  itemCell(line) {
+    return UI.recordButton(`${Master.name(line.item_name, line.item_code, "Item")} · ${line.item_code}`) + OpsKit.minimumLot(line);
   },
 
   /** What the check proposes for a line, in words from its own figures: "Buy 50 pcs", "Set aside 20 pcs, buy 30 pcs", "Set aside". */

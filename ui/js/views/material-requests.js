@@ -445,7 +445,7 @@ const MaterialRequestsView = {
               ${r.lines.map((l) => `
                 <tr data-mr-item="${this.esc(l.line_no)}">
                   <td><button type="button" class="suite-record" data-mr-item-open aria-expanded="false">
-                    ${UI.nameAndCode(l.item_name, l.item_code)}</button></td>
+                    ${UI.nameAndCode(l.item_name, l.item_code)}</button>${OpsKit.minimumLot(l)}</td>
                   <td class="num">${this.esc(UI.quantity(l.need_qty, l.uom))}${l.basis === "net" ? " net" : ""}</td>
                   <td class="num">${this.esc(formatQty(l.reserved_qty, l.uom))}</td>
                   <td class="num">${this.esc(formatQty(l.issued_qty, l.uom))}</td>

@@ -64,6 +64,13 @@ const OpsKit = {
     return UI.tableText(shown, "", list.join("\n"));
   },
 
+  /** A material line MRP planned only to reach the item's minimum lot: a small grey label, the minimum on hover. */
+  minimumLot(line) {
+    if (!line?.minimum_lot) return "";
+    const title = `Planned to reach the item's minimum lot of ${UI.quantity(line.minimum_lot, line.uom)}`;
+    return `<div class="cell-muted" data-minimum-lot title="${escapeHtml(title)}">Minimum lot</div>`;
+  },
+
   /** The one quantity of a row: "40 pcs", or "3 items" when the lines differ (each on hover). */
   qtyText(lines, { qty = "qty", uom = "uom", name = "name" } = {}) {
     const list = (lines || []).filter((line) => line[qty] != null);

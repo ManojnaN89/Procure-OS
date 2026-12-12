@@ -47,6 +47,17 @@ from p2p.requests import (
 log = logging.getLogger(__name__)
 QTY = Decimal("0.0001")
 BuyLink = tuple[int, Decimal]
+# The minimum lot an MRP line's top-up reaches: the part of the planned lot no production order asked for, on a line the
+# item's minimum lot sized (the figure the run used). `q` is the line's material_requirement; null for every other line.
+MINIMUM_LOT_SQL = (
+    "(select rl.planning_result->>'minimum_lot_applied' from mrp_line rl where q.source_kind = 'mrp' "
+    "and q.mrp_demand_ref is null and rl.run_id = q.mrp_run_id and rl.item_code = q.item_code)"
+)
+
+
+def minimum_lot(value: str | None) -> str | None:
+    """The stored minimum lot as a plain quantity ('1000.0000' becomes '1000')."""
+    return format_qty(value) if value else None
 
 
 class MaterialError(Exception):
@@ -913,10 +924,10 @@ def listing(db: Session, *, status: str | None = None, no: str | None = None) ->
     policy = input_policy.load(db)
     for ln in db.execute(
         text(
-            "select c.id, c.mr_no, c.line_no, c.item_code, c.location_code, i.name as item_name, c.uom, i.attributes, "
+            "select c.id, c.mr_no, c.line_no, c.item_code, c.location_code, i.name as item_name, c.uom, i.attributes, "  # noqa: S608 - fixed clause
             "c.need_qty, c.reserved_qty, "
             "c.issued_qty, c.requested_qty, c.need_by, c.status, q.basis, q.qty as entered_qty, "
-            "q.unit as entered_uom from material_request_cover c "
+            f"q.unit as entered_uom, {MINIMUM_LOT_SQL} as minimum_lot from material_request_cover c "
             "join item i on i.code = c.item_code join material_request_line l on l.id = c.id "
             "join material_requirement q on q.id = l.requirement_id where c.mr_no = any(:n) order by c.mr_no, c.line_no"
         ),
@@ -924,6 +935,7 @@ def listing(db: Session, *, status: str | None = None, no: str | None = None) ->
     ).mappings():
         row = dict(ln)
         row["whole_quantity"] = policy.whole(row["uom"], row.pop("attributes"))
+        row["minimum_lot"] = minimum_lot(row["minimum_lot"])
         row["issuable_qty"] = (
             row["reserved_qty"].to_integral_value(rounding=ROUND_FLOOR)
             if row["whole_quantity"]

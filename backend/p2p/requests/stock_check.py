@@ -1479,7 +1479,8 @@ def _shown_checks(
             dict(r)
             for r in db.execute(
                 text(
-                    "select l.*, i.name as item_name, q.basis from stock_check_line l "
+                    f"select l.*, i.name as item_name, q.basis, {material.MINIMUM_LOT_SQL} as minimum_lot "  # noqa: S608 - fixed clause
+                    "from stock_check_line l "
                     "join item i on i.code = l.item_code join material_request_line ml on ml.id = l.mr_line_id "
                     "join material_requirement q on q.id = ml.requirement_id where l.check_id = "
                     "(select id from stock_check where no = :n) order by l.need_by, l.id"
@@ -1488,6 +1489,7 @@ def _shown_checks(
             ).mappings()
         ]
         for line in lines:
+            line["minimum_lot"] = material.minimum_lot(line["minimum_lot"])
             for key in (
                 "need_qty",
                 "issued_qty",
