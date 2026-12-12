@@ -155,7 +155,7 @@ def qr_for(key: Key, no: str, **over: Any) -> Any:
         "total": D(r["total"]), "item_count": len(key.lines[no]), "hsn": "",
     }  # fmt: skip
     fields.update(over)
-    return docs.qr_array(einvoice.make_qr_text(**fields))
+    return docs.qr_array(docs.make_qr_text(**fields))
 
 
 def reading_of(key: Key, no: str, **over: Any) -> dict[str, Any]:
