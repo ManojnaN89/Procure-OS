@@ -54,6 +54,7 @@ from p2p.platform import (
     tenants,
     users,
 )
+from p2p.platform.api_types import Money
 from p2p.platform.company_api import readiness_findings
 from p2p.platform.permissions import can_anywhere, need_any, require, require_any
 from p2p.platform.rows import rows as _rows
@@ -1271,7 +1272,7 @@ def _role_revoke(db: Session, actor: Actor, args: dict[str, Any], reason: str, a
 
 class LimitBody(BaseModel):
     document: str
-    max_value: Decimal
+    max_value: Money
     category: str | None = None
     location: str | None = None
     reason: str | None = None
