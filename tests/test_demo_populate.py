@@ -97,7 +97,7 @@ def test_after_apex_reset_and_population_each_review_role_has_live_board_cases(r
                 response = client.get(f"/api/workspace/board/{board}", headers=headers)
                 assert response.status_code == 200, response.text
                 tiles = response.json()["kpis"]
-                # Then all four tiles are present, and only the two allowed Admin tiles may be zero
+                # Then all four tiles are present, and only the two allowed Admin tiles and Finance's held invoices may be zero
                 assert len(tiles) == 4
                 counts = {tile["key"]: tile["value"].split()[0] for tile in tiles}
                 if board == "buyer":
@@ -135,6 +135,8 @@ def test_after_apex_reset_and_population_each_review_role_has_live_board_cases(r
                 for tile in tiles:
                     if board == "admin" and tile["key"] in {"jobs", "logins"}:
                         assert tile["value"] == "0", tile
+                    elif board == "finance" and tile["key"] == "blocked":
+                        assert tile["value"] == "0", tile  # the demo's held invoice is a price hold: the buyer's
                     else:
                         assert tile["value"] != "0", (board, tile)
     finally:
