@@ -5,8 +5,10 @@ expected failure that fails only because the feature is missing (ImportError or 
 the feature exists the test starts to pass, pytest reports it as a failure, and the marker must be removed. Until then
 the test is the written specification of the feature. Scenarios 3, 5, 6 and 13 run for real. Scenario 4 is not built:
 a small request approves itself on its value, budget and price (tests/test_request_approval_limit.py), but there is no
-policy flag or watch list. The other scenarios are covered by the tests of their step (replenishment, need check,
-buying route, sourcing, comparison, supplier selection, orders, supplier confirmation, invoices, payment formulas).
+policy flag or watch list. The other scenarios are covered by the tests of their step (replenishment, buying route,
+sourcing, comparison, supplier selection, orders, invoices, payment formulas), two of them in this platform's own way:
+a request covered by stock or open orders is flagged, not reduced (scenario 2, the need check), and every supplier price
+change waits for the buyer, none is accepted by itself (scenario 12, the owner's rule; tests/test_supplier_confirmation.py).
 """
 
 import uuid
