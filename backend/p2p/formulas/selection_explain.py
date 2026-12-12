@@ -138,10 +138,16 @@ def _reasons(winner: QuoteFacts, runner: QuoteFacts | None, rule: sel.SelectionR
     if runner and (tie := sel.tie_reason([a, runner.candidate], rule)):
         factors.insert(0, "Tie-break · " + tie.split("decided by ", 1)[1])
     supporting = [delivery] if a.delivery_days is not None else []
-    if winner.on_time is not None:
-        supporting.append(f"{format_qty(winner.on_time)}% on time across recorded receipts")
-    elif winner.accepted is not None:
-        supporting.append(f"{format_qty(winner.accepted)}% accepted across recorded receipts")
+    record = (
+        f"{format_qty(winner.on_time)}% on time"
+        if winner.on_time is not None
+        else f"{format_qty(winner.accepted)}% accepted"
+        if winner.accepted is not None
+        else None
+    )
+    if record:
+        supporting.append(f"{record} across recorded receipts")
+        factors = [factor.removesuffix(f" · {record}") for factor in factors]  # the figure is shown once
     return [lead, *supporting, *factors][:4]
 
 

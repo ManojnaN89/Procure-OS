@@ -63,11 +63,12 @@ def test_the_weighted_winner_can_cost_more_with_a_clear_quality_advantage() -> N
         [a, b], replace(RULE, method="weighted"), as_of=ON, need_by=NEED,
         input_credit=False, recommended=["A"], decision="",
     )  # fmt: skip
-    # Then the actual weighted reason and the cost trade-off are both present
+    # Then the actual weighted reason and the cost trade-off are both present, the 99.5% only once
     assert got["reasons"] == [
         "Top weighted score · 94.0/100", "Delivers 1 day before need-by",
-        "99.5% accepted across recorded receipts", "Stronger quality history · 99.5% accepted",
+        "99.5% accepted across recorded receipts", "Stronger quality history",
     ]  # fmt: skip
+    assert sum("99.5%" in reason for reason in got["reasons"]) == 1
     assert got["trade_offs"][0].startswith("Next eligible · Vendor B (Q-B) · ₹ 10 cheaper")
     assert got["input_credit"] is False
 
