@@ -771,7 +771,7 @@ def history(
         step = timeline.made_and_sent(db, "po", po["no"])  # the audit log, as the order's own History tab reads it
         made, sent = step.get("made"), step.get("sent")
         events.append(_event(f"{po['no']} made for {po['supplier']}", _who(made), _at(made, po["created_at"])))
-        if po["sent_at"]:
+        if sent or po["sent_at"]:  # a revised order waiting for approval again has no sent date, but it was sent
             events.append(_event(f"{po['no']} sent to {po['supplier']}", _who(sent), _at(sent, po["sent_at"])))
     for grn in records["receipts"]:
         events.append(_event(f"Goods received on {grn['no']}", grn["receiver"] or "Store", grn["created_at"]))
