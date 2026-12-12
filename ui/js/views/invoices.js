@@ -547,12 +547,6 @@ const InvoicesView = {
     return UI.statusChip(state.word, state.tone || "draft", { act: true, reason: state.reason });
   },
 
-  invoiceSource(invoice) {
-    const source = { manual: "Entered manually", upload: "Uploaded document", email: "Email", portal: "Supplier portal" };
-    const channel = source[invoice.channel] || (invoice.channel ? Terms.plain(invoice.channel) : "");
-    return [channel, invoice.from_qr ? "E-invoice QR" : ""].filter(Boolean).join(" · ") || "No data yet";
-  },
-
   paintCounts(rows, filter, drafts = [], facts = { toPay: null }) {
     const ctx = { toPay: facts.toPay };
     for (const key of this.INBOX_TABS) {
@@ -1231,13 +1225,6 @@ const InvoicesView = {
     UI.enhanceTables(box);
   },
 
-  /** Who approved: a name, never the stored user id. The API names an approver only on a pending step or a bill without an order. */
-  approverName(i) {
-    if (i.approved_by_name) return i.approved_by_name;
-    const done = [...(i.steps || [])].reverse().find((step) => step.status === "approved" && step.name);
-    return done ? done.name : "a colleague";
-  },
-
   nextStep(status) {
     return ({
       received: "Match invoice", matched: "Review match", blocked: "Review hold",
@@ -1248,19 +1235,6 @@ const InvoicesView = {
 
   recordNext(i) {
     return i.pending_release?.summary || i.block_why?.next_action || i.next_action || this.nextStep(i.status);
-  },
-
-  invoiceFacts(i) {
-    const orders = [...new Set((i.lines || []).map((line) => line.po_no).filter(Boolean))];
-    return [
-      ["Supplier invoice", this.esc(i.number)], ["Invoice date", UI.date(i.date)],
-      ["Due", i.due_date ? UI.date(i.due_date) : ""], ["Received", i.received_on ? UI.date(i.received_on) : ""],
-      ["Source", this.esc(this.invoiceSource(i))],
-      ["Purchase orders", orders.map((no) => this.orderLink(no)).join("<br>")],
-      ["Receipts against the order", i.receipts?.length ? i.receipts.map((no) => UI.documentNumber(no)).join("<br>") : ""],
-      ["E-invoice", i.irn ? "IRN recorded" : ""],
-      ["Place of supply", this.esc(i.place_of_supply_name ? `${i.place_of_supply_name} (${i.place_of_supply})` : i.place_of_supply || "")],
-    ];
   },
 
   async renderDetail(container, id) {

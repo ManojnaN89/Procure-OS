@@ -293,16 +293,6 @@ const ContractsView = {
     return contract.pct_used == null ? "" : `(${formatQty(contract.pct_used)}%)`;
   },
 
-  ceilingMeter(contract) {
-    if (contract.used == null || !(Number(contract.value) > 0)) return UI.wholeMoney(contract.used);
-    const used = DashKit.paise(contract.used);
-    const ceiling = DashKit.paise(contract.value);
-    if (used == null || ceiling == null || ceiling <= 0n) return UI.wholeMoney(contract.used);
-    const pct = Number(used * 1000n / ceiling) / 10;
-    return UI.meter({ value: pct, text: `${UI.wholeMoney(contract.used)} of ${UI.wholeMoney(contract.value)}`,
-      tone: pct >= 100 ? "danger" : pct >= 80 ? "warning" : "success" });
-  },
-
   marketBadge(evidence) {
     const best = (evidence?.prices || []).filter((row) => row.gap_pct != null)
       .sort((a, b) => Number(b.gap_pct) - Number(a.gap_pct))[0];

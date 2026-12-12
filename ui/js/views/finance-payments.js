@@ -458,10 +458,6 @@ const FinancePayments = {
 
   // ------------------------------------------------------------------ a payment run, as a page
 
-  invoiceCount(run) {
-    return new Set((run.payments || []).flatMap((payment) => (payment.invoices || []).filter((entry) => entry.type === "invoice").map((entry) => entry.id))).size;
-  },
-
   async run(container, id, payment) {
     const turn = Router.turn;
     const back = UI.backLink(this.href("runs"), "Payments");

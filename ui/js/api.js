@@ -58,29 +58,9 @@ const API = {
 
   getBriefing() { return this.getJSON("/api/briefing"); },
 
-  async transcribeAudio(audioBlob) {
-    const formData = new FormData();
-    formData.append("file", audioBlob, "recording.wav");
-    const res = await Auth.fetch(`${this.base}/api/voice/transcribe`, { method: "POST", body: formData });
-    if (!res.ok) throw new Error(`Transcription failed (${res.status})`);
-    return res.json();
-  },
-
-  async speakText(text) {
-    const formData = new FormData();
-    formData.append("text", text);
-    const res = await Auth.fetch(`${this.base}/api/voice/speak`, { method: "POST", body: formData });
-    if (!res.ok) throw new Error(`Speech synthesis failed (${res.status})`);
-    return res.blob();
-  },
-
-  listAuctions() { return this.getJSON("/api/auctions"); },
-  getAuction(id) { return this.getJSON(`/api/auctions/${id}`); },
-
   listRfqs() { return this.getJSON("/api/rfqs"); },
   getRfq(id) { return this.getJSON(`/api/rfqs/${id}`); },
 
-  listRequisitions() { return this.getJSON("/api/requisitions"); },
   getRequisition(id) { return this.getJSON(`/api/requisitions/${id}`); },
   // For actions that change something. Resolves with { ok, data } so the screen can show the server's reason when refused.
   async putJSON(path, body = {}) {
@@ -129,23 +109,6 @@ const API = {
     else if (success !== false) UI.toast(`${names} ${success?.(result.data) || "uploaded"}`, "success", href);
     return result;
   },
-  demandUpload(kind, form, options, dryRun = false) {
-    const nouns = { production_order: "production order", production_order_line: "component", mrp_result: "MRP line",
-      sales_order: "sales order line", demand_plan: "demand plan line", erp_pr: "purchase requisition line" };
-    return this.upload(`/api/demand/import/${encodeURIComponent(kind)}?dry_run=${dryRun}`, form, {
-      ...options,
-      problem: (data) => data.rejected?.length && !(data.loaded || data.changed || data.already_loaded)
-        ? data.rejected[0].reason : "",
-      success: (data) => {
-        const loaded = data.loaded ? plural(data.loaded, nouns[kind] || "row") : "";
-        const changed = data.changed ? `${plural(data.changed, "row")} updated` : "";
-        const left = data.rejected?.length ? `${plural(data.rejected.length, "row")} left out` : "";
-        const created = data.material_requests?.length ? `${data.material_requests.join(", ")} created` : "";
-        const facts = [loaded, changed, created, left].filter(Boolean).join(", ");
-        return `${dryRun ? "checked" : "loaded"}: ${facts || (data.already_loaded ? "already up to date" : "0 rows")}`;
-      },
-    });
-  },
   async runReplenishment(dryRun) {
     const res = await Auth.fetch(`${this.base}/api/replenishment/run`, {
       method: "POST",
@@ -161,8 +124,6 @@ const API = {
 
   listPurchaseOrders() { return this.getJSON("/api/purchase-orders"); },
   getPurchaseOrder(id) { return this.getJSON(`/api/purchase-orders/${id}`); },
-
-  listPayments() { return this.getJSON("/api/payments"); },
 
   listContracts() { return this.getJSON("/api/contracts"); },
   getContract(id) { return this.getJSON(`/api/contracts/${id}`); },

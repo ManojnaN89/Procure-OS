@@ -96,14 +96,6 @@ const Notifications = {
     return String(type || "Notification").replace(/_/g, " ").replace(/^./, (letter) => letter.toUpperCase());
   },
 
-  iconFor(n) {
-    const type = n.type || "";
-    if (type.startsWith("autopilot")) return "bolt";
-    if (type.includes("approv") || type.includes("decision")) return "clipboard-check";
-    const record = n.related_id || n.message?.match(UI.documentPattern())?.[0];
-    return UI.documentInfo(record)?.icon || "bell";
-  },
-
   rowCopy(n) {
     const message = UI.displayText(n.message, { wholeMoney: true });
     const task = /^(?:New task: )?(.+?) at ([\w-]+): (.+)$/i.exec(message);

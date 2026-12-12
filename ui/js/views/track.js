@@ -160,16 +160,6 @@ const TrackView = {
     return escapeHtml(formatQty(item.qty));
   },
 
-  stageRows(stage) {
-    return [
-      ...stage.items.map((item, index) => [
-        escapeHtml(index ? "" : stage.title), this.number(item), UI.date(item.date), this.status(item.status),
-        this.quantities(item), item.amount_restricted ? "Restricted" : UI.money(item.amount), escapeHtml(item.who || "—"),
-      ]),
-      ...(stage.restricted ? [[escapeHtml(stage.items.length ? "" : stage.title), "Restricted", "—", "—", "—", "—", "—"]] : []),
-    ];
-  },
-
   chain(data) {
     const columns = [
       { key: "step", label: "Step" }, { key: "document", label: "Document" },

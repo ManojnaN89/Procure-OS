@@ -62,19 +62,6 @@ const Master = {
     return new Map([...(UI.placeNames || []), ...rows.map(({ code, name }) => [code, name])]);
   },
 
-  async costCentreNames() {
-    if (Auth.can("master.view")) {
-      const organisation = await API.getJSON("/api/org/units").catch(() => ({}));
-      return new Map((organisation.units || []).filter((unit) => unit.cost_centre_code)
-        .map((unit) => [unit.cost_centre_code, unit.name]));
-    }
-    if (Auth.can("request.create")) {
-      const form = await API.getJSON("/api/requisition-form").catch(() => ({}));
-      return new Map((form.cost_centres || []).map(({ code, name }) => [code, name]));
-    }
-    return new Map();
-  },
-
   async itemNames(codes) {
     const wanted = new Set(codes.filter(Boolean));
     const names = new Map();

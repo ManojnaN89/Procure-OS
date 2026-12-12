@@ -301,33 +301,6 @@ const RfqsView = {
     return UI.nextStep("View", { href });
   },
 
-  replyDots(r) {
-    const tone = { Quoted: "success", Viewed: "info", Declined: "danger", Sent: "border-strong", "To send": "border" };
-    return `<div style="display:flex;justify-content:flex-end;flex-wrap:wrap;gap:3px">${(r.replies || []).map(({ supplier, state }) =>
-      `<span role="img" aria-label="${this.esc(supplier + " · " + state)}" title="${this.esc(supplier + " · " + state)}"
-        style="display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--color-${tone[state] || "border"})"></span>`).join("")}</div>` +
-      this.esc(`${r.quote_count} of ${r.vendor_count}`);
-  },
-
-  prospectLink(record) {
-    return record?.status === "sent" && record.comparison?.can_quote && record.prospects_to_invite?.length
-      ? `<a class="btn btn-sm" href="#/rfqs/${encodeURIComponent(record.id)}?tab=suppliers">Invite another</a>` : "";
-  },
-
-  registerRecord(title, no) {
-    return `<button type="button" class="suite-record" data-row-open>
-      ${UI.tableText(title, "suite-record-name")}${UI.tableText(no, "suite-record-context")}</button>`;
-  },
-
-  waitsFor(r) {
-    if (r.waiting_to_send) return "Confirm send";
-    if (r.status === "draft") return "Invite suppliers";
-    if (r.status === "sent") return Number(r.vendor_count) > Number(r.quote_count) ? "Supplier replies" : "Compare quotes";
-    if (r.status === "award_proposed") return Auth.can("rfq.award_approve") ? "Approve award" : "Awaiting approval";
-    if (r.status !== "awarded") return "—";
-    return "Create order";
-  },
-
   supplierGroup(r) {
     const category = r.title?.split(": ")[0] || r.category_code || this.panelTitle(r);
     const names = (r.suppliers || r.replies || []).map((s) => s.name || s.supplier).join(", ") || "no suppliers selected";
@@ -742,40 +715,6 @@ const RfqsView = {
     }
   },
 
-  routeWords(l) {
-    return this.ROUTE_WORDS[l.route] || l.route;
-  },
-
-  itemsTable(r) {
-    const columns = [
-      { key: "item", label: "Item" }, { key: "description", label: "Description" },
-      { key: "quantity", label: "Qty", numeric: true }, { key: "unit", label: "Unit" },
-      { key: "need", label: "Due date" }, { key: "estimate", label: "Estimate", numeric: true },
-      { key: "request", label: "Request" },
-    ];
-    const rows = r.lines.map((line) => ({
-      key: line.line_no, values: { quantity: line.qty, need: line.need_by, estimate: line.estimate },
-      cells: {
-        item: this.esc(line.item_code || "—"),
-        description: this.esc(line.name),
-        quantity: this.esc(formatQty(line.qty)),
-        unit: this.esc(UI.unit(line.uom)),
-        need: UI.date(line.need_by),
-        estimate: line.estimate == null ? "—" : UI.money(line.estimate, true),
-        request: line.request_no ? UI.documentNumber(line.request_no,
-          { href: `#/requisitions/${encodeURIComponent(line.request_no)}` }) : "—",
-      },
-    }));
-    const estimates = r.lines.map((line) => DashKit.paise(line.estimate));
-    const sources = [...new Set(r.lines.map((line) => line.estimate_source?.split(" on ")[0]).filter(Boolean))];
-    const captions = { "last price paid": "Estimate from last price paid", average_paid: UI.estimateSource("average_paid") };
-    const caption = (sources.length === 1 && captions[sources[0]]) || "Total estimate";
-    const total = estimates.length && estimates.every((value) => value != null)
-      ? this.comparisonCost(estimates.reduce((sum, value) => sum + value, 0n)) : null;
-    return `<div data-rfq-table>${UI.dataTable({ label: "Requested items", rows, columns, empty: "No items recorded" })}</div>
-      ${total == null ? "" : `<div class="card-foot rfq-estimate"><span class="cell-muted">${caption}</span> <strong>${UI.money(total, true)}</strong></div>`}`;
-  },
-
   supplierQuoteAction(r, supplier) {
     if (supplier.display_state === "Quoted") {
       return `<button type="button" class="btn btn-sm btn-ghost" data-rfq-open-quotes="${this.esc(supplier.code)}">Quote</button>`;
@@ -783,10 +722,6 @@ const RfqsView = {
     if (!r.comparison?.can_quote || r.closed || !supplier.invited_at || supplier.display_state === "Declined") return "";
     const label = this.esc(`Record a supplier’s quote · ${supplier.name}`);
     return `<button type="button" class="btn btn-sm btn-ghost" aria-label="${label}" data-record-quote="${this.esc(supplier.code)}">Quote</button>`;
-  },
-
-  activityDate(date) {
-    return date ? this.esc(date.length === 10 ? UI.date(date) : UI.dateTime(date)) : "—";
   },
 
   activity(r) {
@@ -866,28 +801,6 @@ const RfqsView = {
         + UI.facts([["Selection rule", this.esc(ruleName(explanation?.rule || r.comparison?.rule))],
           ["Ranking basis", this.esc(r.comparison?.basis)]]),
     };
-  },
-
-  comparisonReasons(r) {
-    const c = r.comparison;
-    if (!c.quotes_received) return UI.card({ body: UI.recordEmpty("A recommendation appears after quotes are received.") });
-    const reasons = [...new Set(c.lines.flatMap((line) => {
-      const recommendation = this.recommendationForLine(r, line);
-      const [main, ...supporting] = recommendation.reasons;
-      const label = c.lines.length > 1 ? `${line.name} · ${recommendation.title}` : recommendation.title;
-      return [[label, main].filter(Boolean).join(" · "),
-        ...(c.lines.length === 1 ? supporting.slice(0, 1) : []), line.split?.reason]
-        .filter(Boolean).map((reason) => this.quoteWords(reason, r));
-    }))];
-    const risks = [...new Set([...this.comparisonSuppliers(r).values()].flatMap((supplier) =>
-      supplier.lines.flatMap((entry) => this.offerRisks(r, entry).map((risk) => `${supplier.name} · ${risk}`))))];
-    const rule = [c.rule && ruleName(c.rule), c.basis, "Split only when the saving exceeds extra freight"];
-    return UI.card({ body: `<div class="rfq-why">
-      <strong>${this.esc(this.passWords(c))}</strong>
-      ${reasons.slice(0, 3).map((reason) => `<p>${this.esc(reason)}</p>`).join("")}
-      ${this.selectionSummary(r)}
-      <h3>Risks</h3>${risks.length ? `<ul>${risks.map((risk) => `<li>${this.esc(risk)}</li>`).join("")}</ul>` : "<p>No risks recorded.</p>"}
-      <p class="cell-muted">Rule · ${this.esc(rule.filter(Boolean).join(" · "))}</p></div>` });
   },
 
   comparisonSuppliers(r) {

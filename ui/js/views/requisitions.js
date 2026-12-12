@@ -85,26 +85,6 @@ const RequisitionsView = {
     try { localStorage.setItem(this.viewKey(), key); } catch { /* storage blocked; the tab still works */ }
   },
 
-  fullPageKey() { return `${this.viewKey()}:full_page`; },
-
-  opensFullPage() {
-    try { return localStorage.getItem(this.fullPageKey()) === "1"; } catch { return false; }
-  },
-
-  recordOpeningPreference() {
-    return `<label class="u-row"><input type="checkbox" id="reqOpenFullPage"${this.opensFullPage() ? " checked" : ""}> Open records full page</label>`;
-  },
-
-  wireRecordOpeningPreference(root) {
-    root.querySelector("#reqOpenFullPage")?.addEventListener("change", ({ currentTarget }) => {
-      try { localStorage.setItem(this.fullPageKey(), currentTarget.checked ? "1" : "0"); }
-      catch {
-        currentTarget.checked = this.opensFullPage();
-        UI.toast("This browser could not save your preference.", "warning");
-      }
-    });
-  },
-
   requestHref(no) { return `#/requisitions/${encodeURIComponent(no)}`; },
 
   highlightHref(no) { return `#/requisitions?highlight=${encodeURIComponent(no)}`; },
@@ -625,12 +605,6 @@ const RequisitionsView = {
     if (["rejected", "cancelled"].includes(r.status) && !r.material) return "ended";
     return r.stage || ({ draft: "request", returned: "request", pending: "approval", submitted: "approval",
       closed: "order", ordered: "order" })[r.status] || "sourcing";
-  },
-
-  askedBy(r) {
-    if (r.asked_by) return r.asked_by;
-    return r.requested_by === "System"
-      ? ["Stock check", r.owner_name].filter(Boolean).join(" · ") : r.requested_by || "—";
   },
 
   async readRfqs() {
@@ -2081,12 +2055,6 @@ const RequisitionsView = {
   wireBuyingActions(r, root, refresh) {
     const send = root.querySelector("#reqSendRfqs");
     if (send) send.onclick = () => this.sendRfqs(send, this.sendableRfqs(r), root.querySelector("#actionNote"), refresh, [r]);
-  },
-
-  costCentreText(code, name) {
-    if (!code) return name ? this.esc(name) : "Unassigned";
-    const label = name || this.formCostCentres?.find((row) => row.code === code)?.name;
-    return `${label ? `${this.esc(label)} ` : ""}<span class="doc-no cell-muted">${this.esc(code)}</span>`;
   },
 
   quantity(value, unit) {

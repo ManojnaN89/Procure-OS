@@ -845,14 +845,6 @@ const CloseView = {
     return preview.status === "closed" ? final + draft : draft;
   },
 
-  /** The export buttons of the record header: final first once the month is closed. */
-  monthExportButtons(preview) {
-    if (!Auth.can("accounts.export")) return [];
-    const draft = '<button type="button" class="btn" id="monthDraftExport">Download draft export</button>';
-    const final = '<button type="button" class="btn btn-primary" id="monthFinalExport">Download final export</button>';
-    return preview.status === "closed" ? [final, draft] : [draft];
-  },
-
   monthDecisionBar(preview, { includeExports = true } = {}) {
     const mayClose = Auth.can("budget.manage") && preview.status === "open" && Boolean(preview.can_close);
     const exports = includeExports ? this.monthExportActions(preview) : "";

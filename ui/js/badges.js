@@ -96,12 +96,6 @@ function supplierConfirmation(po) {
   return null;
 }
 
-/** The confirmation as a status badge, or an empty string when there is none to show. */
-function supplierConfirmationBadge(po) {
-  const state = supplierConfirmation(po);
-  return state ? `<span class="badge badge-${state.tone}">${escapeHtml(state.label)}</span>` : "";
-}
-
 /**
  * What an order has had so far, in the same words on every screen (the figures are the server's; quantities as text):
  * "Partially received · 40 to come" (the status) and "Received 60 of 100 · 10 rejected · 40 still to come" (the line).

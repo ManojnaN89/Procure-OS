@@ -321,10 +321,6 @@ const PlanTrackerView = {
     return this.stageLink({ href });
   },
 
-  detailNumber(no, href) {
-    return no ? UI.documentNumber(no, { href: this.detailLink(href), showType: false }) : "—";
-  },
-
   /**
    * The order's trail card from the server's steps: "Store check" reads Stock check, a step with parts says how many, the
    * ERP file reads "From the ERP", and the stock check the viewer has to confirm says "With you". The status line (and its
