@@ -12,8 +12,8 @@ from typing import Any
 
 from p2p.approvals import budget, budget_overview
 from p2p.formulas import boards as rules
+from p2p.formulas.deliveries import working_days_late
 from p2p.formulas.fy import financial_year
-from p2p.formulas.kpis import working_days_between
 from p2p.formulas.money import format_compact_inr
 from p2p.formulas.words import count
 from p2p.orders import savings
@@ -49,8 +49,13 @@ def escalated_lines(env: Env, lines: list[dict[str, Any]]) -> list[dict[str, Any
         r
         for r in supply.visible_risks(env, lines)
         if rules.delivery_escalated(
-            r["due"], r["promised_date"], r["need_by"], env.today, env.calendar, r["build_need_by"]
-        )
+            r["due"],
+            r["promised_date"],
+            r["need_by"],
+            env.today,
+            env.place_calendar(r["ship_to_location"]),
+            r["build_need_by"],
+        )  # fmt: skip
     ]
 
 
@@ -68,9 +73,8 @@ def escalated_figure(env: Env, lines: list[dict[str, Any]]) -> dict[str, str]:
 
 
 def days_late(env: Env, line: dict[str, Any]) -> int:
-    """Working days since the line was due; 0 when it is not yet due."""
-    due = line["due"]
-    return working_days_between(due, env.today, env.calendar) if due and due < env.today else 0
+    """Working days since the line was due, at the place the goods go to; 0 when it is not yet due."""
+    return working_days_late(line["due"], env.today, env.place_calendar(line["ship_to_location"]))
 
 
 def escalated_rows(env: Env) -> list[dict[str, Any]]:

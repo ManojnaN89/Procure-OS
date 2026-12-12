@@ -72,10 +72,11 @@ test("receive goods: the trail card has no status line, Late stays in the pill a
   assert.ok(line);
 });
 
-test("expected deliveries: past its date but no working day passed yet reads Late with no count, and 1 working day in the singular", () => {
+test("expected deliveries: past its date but no working day passed yet reads Due date passed, and 1 working day in the singular", () => {
   const { view } = receiving();
   const weekend = view.inboundRows([order("PO-1", "2026-12-11")], "2026-12-12");
-  assert.equal(view.inboundWord(weekend[0], "2026-12-12").text, "Late");
+  assert.equal(weekend[0].bucket, "overdue"); // the overdue flag itself stays
+  assert.equal(view.inboundWord(weekend[0], "2026-12-12").text, "Due date passed");
   assert.deepEqual(Array.from(view.deliveryLines(order("PO-1", "2026-12-11"), weekend[0]), (entry) => entry.text), ["24 of 30 kg received", "Due 11 Dec"]);
   const one = view.inboundRows([order("PO-1", "2026-12-11", { days_late: 1 })], "2026-12-14");
   assert.equal(view.inboundWord(one[0], "2026-12-14").text, "Late · 1 working day");

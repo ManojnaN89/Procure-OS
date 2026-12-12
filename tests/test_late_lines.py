@@ -46,7 +46,7 @@ def test_late_lines_are_listed_line_by_line_and_a_line_received_is_not(shop: Ses
 
     (found,) = alerts.late_deliveries(alerts.Context(shop, today, reference.calendar_for(shop)))
 
-    assert found.title == f"Goods on {po_no} are 1 day late"
+    assert found.title == f"Goods on {po_no} are 1 working day late"
     assert found.detail == "1 line late: line 2 (Seal) due 09 Dec 2026 (promised)" and found.since == date(2026, 12, 9)
     rows = [s for s in exceptions.collect(shop, today, reference.calendar_for(shop)) if s.kind == "supplier"]
     assert any("line 2 (Seal) due 09 Dec 2026 (promised)" in s.reason for s in rows)
@@ -65,7 +65,7 @@ def test_a_line_with_only_its_need_by_date_is_late_after_it(shop: Session, outbo
 
     (found,) = alerts.late_deliveries(alerts.Context(shop, today, reference.calendar_for(shop)))
 
-    assert found.title == f"Goods on {po_no} are 1 day late"
+    assert found.title == f"Goods on {po_no} are 1 working day late"
     assert (
         found.detail
         == "2 lines late: line 1 (Bearing) due 07 Dec 2026 (needed), line 2 (Seal) due 07 Dec 2026 (needed)"

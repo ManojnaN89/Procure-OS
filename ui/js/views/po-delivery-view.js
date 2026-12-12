@@ -21,6 +21,7 @@ const PoDeliveryView = {
     const balance = single ? this.qty(single.still_due, single.uom) : plural(open.length, "line");
     const due = `${balance} still to come${po.due ? " by " + UI.listDate(po.due) : ""}`;
     if (po.days_late) return [`Late · ${plural(po.days_late, "working day")}`, "blocked", due];
+    if (po.past_due) return ["Due date passed", "blocked", due]; // no working day has passed since the date yet
     if (po.awaiting_delivery) {
       if (receipts.length) return ["Partly received", "waiting", due];
       if (po.dispatches.some((note) => note.in_transit_lines.length)) return ["On the way", "sent", due];
@@ -91,7 +92,7 @@ const PoDeliveryView = {
     const day = (date) => date ? UI.listDate(date) : "";
     const lines = (...values) => values.filter(Boolean).map((value) => escapeHtml(value));
     const dated = (name, date, by, href, doneName) => ({ name, doneName, done: Boolean(date), lines: lines(day(date), date && by), href });
-    const late = po.days_late ? `Late · ${plural(po.days_late, "working day")}` : "";
+    const late = po.days_late ? `Late · ${plural(po.days_late, "working day")}` : po.past_due ? "Due date passed" : "";
     const noCheck = latestReceipt && !pending.length && !inspected.length;
     return OpsKit.trail([
       dated("Request", po.request_at, po.requester, requestHref),
@@ -129,6 +130,7 @@ const PoDeliveryView = {
   /** A line's delivery status: plain words, a chip only for a late line. */
   lineStatus(line) {
     if (line.days_late) return OpsKit.status(`Late · ${plural(line.days_late, "working day")}`, { act: true, tone: "blocked" });
+    if (line.past_due) return OpsKit.status("Due date passed", { act: true, tone: "blocked" });
     if (line.service) return OpsKit.status("Service", { reason: "The requester confirms this service" });
     const words = { open: "Expected", part_received: "Partly received", received: "Received", closed: "Closed", cancelled: "Cancelled" };
     const fallback = line.open ? Number(line.received_qty) > 0 ? "Partly received" : "Expected" : "Received";
@@ -147,7 +149,7 @@ const PoDeliveryView = {
         const status = this.lineStatus(line);
         return `<tr><td>${this.link(name, href)}${line.item_code && line.item_code !== name ? ` <span class="cell-muted">${esc(line.item_code)}</span>` : ""}</td>
           ${quantities.map((qty) => `<td class="num">${esc(this.qty(qty, line.uom))}</td>`).join("")}
-          <td class="${line.days_late ? "po-delivery-late" : ""}">${esc(line.due ? UI.listDate(line.due) : "—")}</td>
+          <td class="${line.days_late || line.past_due ? "po-delivery-late" : ""}">${esc(line.due ? UI.listDate(line.due) : "—")}</td>
           <td>${status}</td></tr>`;
       }).join("") || '<tr><td colspan="7" class="cell-muted">No items</td></tr>'}</tbody>
     </table></div>`;

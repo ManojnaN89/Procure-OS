@@ -16,7 +16,7 @@ from p2p.formulas.boards import AMBER, RED
 from p2p.formulas.calendar import BusinessCalendar
 from p2p.formulas.money import format_inr, round_rupee
 from p2p.formulas.words import place_words
-from p2p.platform import routing, workspace_api
+from p2p.platform import reference, routing, workspace_api
 from p2p.platform.permissions import SCREENS, can_any
 
 
@@ -28,10 +28,17 @@ class Env:
     ctx: routing.TenantContext
     today: date
     calendar: BusinessCalendar
+    places: dict[str | None, BusinessCalendar] = field(default_factory=dict, compare=False, repr=False)
 
     @property
     def uid(self) -> int:
         return self.ctx.user_id
+
+    def place_calendar(self, place: str | None) -> BusinessCalendar:
+        """The calendar of a place goods go to (its working week and holidays), read once per board."""
+        if place not in self.places:
+            self.places[place] = reference.calendar_for_location(self.db, place)
+        return self.places[place]
 
     def can(self, *actions: str) -> bool:
         return can_any(self.db, self.uid, *actions)

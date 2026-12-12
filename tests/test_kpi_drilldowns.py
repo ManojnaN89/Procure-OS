@@ -363,6 +363,7 @@ def test_the_escalated_deliveries_tile_counts_exactly_the_lines_its_list_shows(
     monkeypatch.setattr(Env, "can", lambda self, *actions: True)
     monkeypatch.setattr(supply, "open_lines", lambda _env: lines)
     monkeypatch.setattr(supply, "visible_risks", supply.at_risk)
+    monkeypatch.setattr(reference, "calendar_for_location", lambda _db, _place: env.calendar)  # CHAKAN: Mon-Fri
     # When the Manager's tile and its list (Reports, Team, Stuck, Escalated deliveries) are drawn
     tile = manager.escalated_figure(env, lines)
     rows = manager.escalated_rows(env)

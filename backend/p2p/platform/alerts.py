@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from p2p.approvals import budget
 from p2p.formulas.calendar import IST, BusinessCalendar, business_today
-from p2p.formulas.deliveries import line_due
+from p2p.formulas.deliveries import line_due, working_days_late
 from p2p.formulas.invoice_holds import PRICE_CAUSE
 from p2p.formulas.kpis import working_days_between
 from p2p.formulas.money import format_inr
@@ -141,10 +141,12 @@ def orders_not_acknowledged(c: Context) -> list[Finding]:
 
 
 def late_deliveries(c: Context) -> list[Finding]:
-    """Orders with lines past their due date (promised, else needed) and not all received: one finding per order."""
+    """Orders with lines past their due date (promised, else needed) and not all received: one finding per order, late
+    by the working days of the place the goods go to (a date passed with no working day since says so)."""
     rows = c.db.execute(
         text(
-            "select l.po_no, l.line_no, l.description, l.promised_date, l.need_by from po_line l join po on po.no = l.po_no "
+            "select l.po_no, l.line_no, l.description, l.promised_date, l.need_by, po.ship_to_location "
+            "from po_line l join po on po.no = l.po_no "
             "where coalesce(l.promised_date, l.need_by) < :d and l.status in ('open', 'part_received') "
             "and l.received_qty < l.qty and po.status in ('sent', 'acknowledged', 'part_received') "
             "order by l.po_no, l.line_no"
@@ -152,21 +154,25 @@ def late_deliveries(c: Context) -> list[Finding]:
         {"d": c.today},
     ).all()
     by_order: dict[str, list[tuple[int, str, date, str]]] = {}
-    for no, line_no, description, promised, need_by in rows:
+    places: dict[str, str | None] = {}
+    for no, line_no, description, promised, need_by, place in rows:
         due, source = line_due(promised, need_by)
         if due is not None:
             by_order.setdefault(no, []).append((int(line_no), str(description), due, str(source)))
+            places[no] = place
+    calendars = {place: reference.calendar_for_location(c.db, place) for place in set(places.values())}
     out = []
     for no, lines in by_order.items():
         oldest = min(ln[2] for ln in lines)
-        late = (c.today - oldest).days
+        late = working_days_late(oldest, c.today, calendars[places[no]])
         listed = ", ".join(
             f"line {n} ({what}) due {due:%d %b %Y} ({'promised' if source == 'promised' else 'needed'})"
             for n, what, due, source in lines
         )
         out.append(
             Finding(
-                "late_delivery", "po", no, "high" if late > 7 else "medium", f"Goods on {no} are {count(late, 'day')} late",
+                "late_delivery", "po", no, "high" if late > 7 else "medium",
+                f"Goods on {no} are {count(late, 'working day')} late" if late else f"Goods on {no}: due date passed",
                 f"{count(len(lines), 'line')} late: {listed}", f"#/purchase-orders/{no}", ("Buyer",), oldest,
             )
         )  # fmt: skip

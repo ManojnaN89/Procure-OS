@@ -53,6 +53,8 @@ def _lines(db: Session, no: str, today: date, sent: bool, calendar: BusinessCale
                 "still_due": format_qty(still_due),
                 "due": due,
                 "days_late": working_days_late(due, today, calendar) if sent and still_due else 0,
+                # past its date even when no working day has passed since (a Friday date seen on Saturday)
+                "past_due": bool(sent and still_due and due is not None and due < today),
                 "status": line["status"],
                 "open": still_due > 0,
                 "service": line["line_no"] in services,
@@ -176,6 +178,7 @@ def detail(db: Session, po: dict[str, Any], user_id: int, status: str) -> dict[s
         "ship_to_address": address,
         "due": due,
         "days_late": max((line["days_late"] for line in open_goods), default=0),
+        "past_due": any(line["past_due"] for line in open_goods),
         "request_no": po["request_no"],
         "requester": context["requester"],
         "request_at": context["request_at"],

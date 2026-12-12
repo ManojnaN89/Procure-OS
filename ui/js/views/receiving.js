@@ -260,7 +260,8 @@ const ReceivingView = {
   inboundWord({ bucket, lines, dispatches }) {
     if (bucket === "overdue") {
       const days = this.daysLate(lines);
-      return { text: days ? `Late · ${plural(days, "working day")}` : "Late", tone: "rejected", reason: "Past the promised or needed date" };
+      // past its date with no working day since (a Friday date seen on Saturday): the PO's delivery page says the same
+      return { text: days ? `Late · ${plural(days, "working day")}` : "Due date passed", tone: "rejected", reason: "Past the promised or needed date" };
     }
     if (bucket === "transit") return { text: "On the way", tone: "sent", reason: this.dispatchNote(dispatches) };
     if (bucket === "today") return { text: "Due today", tone: "waiting", reason: "" };

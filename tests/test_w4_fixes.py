@@ -1,10 +1,12 @@
-"""Wave-4 review fixes (12 Dec): the supplier selection names a figure once, and the Autopilot limit is judged on the
-added-up value of a split purchase."""
+"""Wave-4 review fixes (12 Dec): the supplier selection names a figure once, the Autopilot limit is judged on the
+added-up value of a split purchase, and delivery lateness counts the working days of the place the goods go to."""
 
 from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal
 
+import pytest
+from confirmation_support import send_p
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 from test_autopilot_po_release import _draft
@@ -15,8 +17,12 @@ from test_sourcing import Outbox, db, outbox  # noqa: F401 - fixtures
 from test_w4_integration import _second_draft
 
 from p2p.formulas import selection as sel
+from p2p.formulas.calendar import BusinessCalendar
 from p2p.formulas.selection_explain import QuoteFacts, explain
 from p2p.orders import autopilot_release
+from p2p.platform import alerts, reference, routing
+from p2p.platform.boards import manager, supply
+from p2p.platform.boards.common import Env
 
 # ---- 6. the supplier selection explanation shows a figure once ---------------------------------------------------------
 
@@ -99,3 +105,74 @@ def test_two_orders_each_within_the_autopilot_limit_but_over_it_together_go_to_a
         ),
         {"n": second},
     ).first()
+
+
+# ---- 5. delivery lateness in working days of the place the goods go to ------------------------------------------------
+
+
+def _place_works_saturdays(shop: Session, po_no: str) -> None:
+    shop.execute(
+        text(
+            "update location set working_days = 'Mon-Sat' where code = (select ship_to_location from po where no = :n)"
+        ),
+        {"n": po_no},
+    )
+    shop.commit()
+
+
+def test_the_late_delivery_alert_counts_the_working_days_of_the_place(shop: Session, outbox: Outbox) -> None:  # noqa: F811
+    # Given an order sent, never acknowledged, its lines needed by Mon 7 Dec, going to a plant that works Saturdays
+    po_no, _, _ = send_p(shop, outbox)
+    _place_works_saturdays(shop, po_no)
+    today = date(2026, 12, 14)  # Monday: 7 calendar days, 6 working days at a Monday-to-Saturday plant
+
+    # When the alerts are worked out
+    (found,) = alerts.late_deliveries(alerts.Context(shop, today, reference.calendar_for(shop)))
+
+    # Then the title counts the plant's working days, not the calendar days nor the company's default week
+    assert found.title == f"Goods on {po_no} are 6 working days late"
+    assert found.severity == "medium"
+
+
+def test_a_date_passed_with_no_working_day_since_says_so_in_the_alert(shop: Session, outbox: Outbox) -> None:  # noqa: F811
+    # Given an order whose lines were needed by Friday 11 Dec, at a plant closed on Saturdays
+    po_no, _, _ = send_p(shop, outbox)
+    shop.execute(text("update po_line set need_by = '2026-12-11', promised_date = null where po_no = :n"), {"n": po_no})
+    shop.commit()
+
+    # When the alerts are worked out on Saturday
+    (found,) = alerts.late_deliveries(alerts.Context(shop, date(2026, 12, 12), reference.calendar_for(shop)))
+
+    # Then it is flagged (the overdue flag stays) and says the date has passed, not "0 days late"
+    assert found.title == f"Goods on {po_no}: due date passed"
+    assert "0" not in found.title.replace(po_no, "")
+
+
+MANAGER_TODAY = date(2026, 11, 9)  # a Monday
+
+
+def _line(no: str, due: date) -> dict[str, object]:
+    return {
+        "po_no": no, "line_no": 1, "item_code": "BRG", "description": "Bearing", "supplier": "Deccan", "owner": "Neha",
+        "ship_to_location": "CHAKAN", "value": Decimal("1000.50"), "due": due, "promised_date": due, "need_by": due,
+        "build_need_by": None,
+    }  # fmt: skip
+
+
+def test_the_managers_escalated_deliveries_count_the_working_days_of_the_place(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Given a line due Thu 5 Nov at CHAKAN, a plant that works Saturdays, on a board whose company week is Monday-Friday
+    env = Env(Session(), routing.TenantContext("test", 1, "Manager"), MANAGER_TODAY, BusinessCalendar.of())
+    monkeypatch.setattr(
+        reference, "calendar_for_location", lambda _db, place: BusinessCalendar.of(saturday_working=place == "CHAKAN")
+    )
+    monkeypatch.setattr(supply, "visible_risks", supply.at_risk)  # every line is the Manager's to see
+    line = _line("PO-LATE", date(2026, 11, 5))
+
+    # When the Manager's board counts how late it is
+    late = manager.days_late(env, line)
+    escalated = manager.escalated_lines(env, [line])
+
+    # Then Fri, Sat and Mon count (3 working days at the plant, 2 on the company's week): escalated at 3
+    assert late == 3
+    assert escalated == [line]
+    assert manager.days_late(env, _line("PO-SOON", date(2026, 11, 12))) == 0
