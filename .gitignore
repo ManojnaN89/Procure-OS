@@ -7,9 +7,11 @@ data/datasets/
 # uploaded files (local development)
 storage/
 
-# secrets and local settings
+# secrets and local settings (the example file is kept)
 .env
 *.env
+.env.*
+!.env.example
 .claude/settings.local.json
 
 # Python
@@ -41,13 +43,26 @@ evals/results/demo_runs/*/documents/
 # UI audit screenshots (regenerate with the audit script; large)
 evals/results/ui/
 
-# journey screenshots (the step-by-step transcript journey.md is kept)
+# journey screenshots: only the one picture per plan step in journeys/steps/ is kept, beside journey.md and
+# brightwave.md (the evals README and docs cite them)
 evals/results/journeys/**/*.jpg
+!evals/results/journeys/steps/*.jpg
+
+# the report of the last eval run (rewritten by every run; live.* keeps the live results across runs)
+evals/results/latest.*
 
 # scratch results of parallel working sessions
 evals/results/fork_*
-!evals/results/journeys/steps/*.jpg
 
-# design prototypes (not committed)
+# design prototypes and mockups (not committed)
 design/
-debug.log
+.mockups/
+
+# parallel working copies of Claude Code
+.claude/worktrees/
+
+# logs, merge and editor leftovers, coverage data
+*.log
+*.orig
+*.bak
+.coverage
