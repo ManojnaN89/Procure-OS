@@ -41,6 +41,8 @@ PUBLIC = {  # answered without signing in
     "/contract/{token}": "the supplier's signed link",
     "/bank-details/{token}": "the supplier's signed link to give new bank details after a returned payment",
     "/confirm-service/{token}": "the requester's signed link",
+    "/supplier-registration/{token}": "the invited supplier's signed registration link (wave 4); the token is the credential",
+    "/api/supplier-registration/{token}": "the registration form's data on the same signed link (one company, one invitation)",
     "/api/dev/companies": "development switcher: refused unless the dev super admin is on (platform/dev_switch.py)",
     "/api/dev/companies/{slug}/users": "development switcher",
     "/api/dev/emails": "development switcher",
