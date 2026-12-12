@@ -31,7 +31,7 @@ VALUE = "mrp_guard_buy_limit"
 LEAD = "mrp_guard_lead_time"
 
 # Same registry rows serve the admin controls and the run's decision.
-POLICIES: dict[str, tuple[str, str, str, str, str, float | None, float | None, tuple[str, ...]]] = {
+POLICIES: dict[str, tuple[str, str, str, str, str, int | Decimal | None, int | Decimal | None, tuple[str, ...]]] = {
     AUTO: (
         "app",
         "bool",

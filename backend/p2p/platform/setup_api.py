@@ -160,7 +160,7 @@ APPROVER_SOURCES = ("requester_manager", "department_head", "department_head_of"
 
 # Only settings that some code reads are offered here: a setting that nothing reads would be a control that does nothing.
 # key -> (where it is stored, kind, label, help, default, low, high, choices)
-POLICIES: dict[str, tuple[str, str, str, str, str, float | None, float | None, tuple[str, ...]]] = {
+POLICIES: dict[str, tuple[str, str, str, str, str, int | Decimal | None, int | Decimal | None, tuple[str, ...]]] = {
     **release_guard.POLICIES,
     estimates.LAST_PAID_DAYS: (
         "org",
@@ -606,7 +606,7 @@ POLICIES: dict[str, tuple[str, str, str, str, str, float | None, float | None, t
         "Remind a request approver after (working days)",
         "One reminder by email, counted on the business calendar",
         "1",
-        0.5,
+        D("0.5"),
         30,
         (),
     ),
@@ -616,7 +616,7 @@ POLICIES: dict[str, tuple[str, str, str, str, str, float | None, float | None, t
         "Escalate a request approval after (working days)",
         "To the approver's manager, else the next approver",
         "2",
-        0.5,
+        D("0.5"),
         60,
         (),
     ),
@@ -940,7 +940,7 @@ POLICIES: dict[str, tuple[str, str, str, str, str, float | None, float | None, t
         ("platform", "erp"),
     ),
 }
-TOLERANCES: dict[str, tuple[str, str, float | None, float | None]] = {
+TOLERANCES: dict[str, tuple[str, str, int | Decimal | None, int | Decimal | None]] = {
     "price_pct": ("Invoice price above the order price (%)", "decimal", 0, 100),
     "price_abs": ("Or by this many rupees on the line", "decimal", 0, None),
     "qty_pct": ("Invoice quantity above what was received (%)", "decimal", 0, 100),
@@ -1985,8 +1985,8 @@ TEXT_CHECKS: dict[str, Callable[[str], list[str]]] = {"po_terms_template": docum
 def _validate(
     kind: str,
     value: str,
-    low: float | None,
-    high: float | None,
+    low: int | Decimal | None,
+    high: int | Decimal | None,
     choices: tuple[str, ...],
     label: str,
     text_check: Callable[[str], list[str]] = templates.problems,
