@@ -11,11 +11,11 @@ const ui = (file) => fs.readFileSync(path.join(__dirname, "../ui", file), "utf8"
 const load = (file, name, globals = {}) => vm.runInNewContext(ui(`js/${file}`) + "\n" + name, globals, { filename: file });
 
 function orders() {
-  const badges = load("badges.js", "({ escapeHtml, rupeeDigits, formatQty, formatRupees, businessToday })", { document: {} });
+  const badges = load("badges.js", "({ escapeHtml, escapeText, rupeeDigits, formatQty, formatRupees, businessToday })", { document: {} });
   const escapeHtml = badges.escapeHtml;
   const UI = load("ui-kit.js", "UI", { ...badges, document: { readyState: "loading", addEventListener() {} } });
   const words = load("badges.js", "({ supplierConfirmation, partialStatus, receivedProgress, SUPPLIER_CONFIRMATION })", { escapeHtml });
-  const view = load("views/purchase-orders.js", "PurchaseOrdersView", { UI, escapeHtml, Terms: { plain: String }, ...words,
+  const view = load("views/purchase-orders.js", "PurchaseOrdersView", { UI, escapeHtml, escapeText: badges.escapeText, Terms: { plain: String }, ...words,
     Auth: { can: () => true }, Router: { mayReadAutopilotLog: () => true }, FOLLOW_UP: "Follow up",
     plural: (number, noun) => `${number} ${noun}${number === 1 ? "" : "s"}`, formatQty: String });
   return { view, UI };

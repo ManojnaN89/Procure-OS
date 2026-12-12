@@ -5,7 +5,7 @@ const PlanTrackerView = {
   plant: "",
 
   esc(value) {
-    return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    return escapeText(value);
   },
 
   can(...permissions) {
@@ -319,10 +319,6 @@ const PlanTrackerView = {
     if (route === "items") return this.can("master.view") ? href : "";
     if (route === "receiving") return this.can("grn.create", "po.create", "grn.inspect") ? href : "";
     return this.stageLink({ href });
-  },
-
-  detailNumber(no, href) {
-    return no ? UI.documentNumber(no, { href: this.detailLink(href), showType: false }) : "—";
   },
 
   /**

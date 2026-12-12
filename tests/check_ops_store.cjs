@@ -13,7 +13,7 @@ const plural = (n, noun) => `${n} ${noun}${n === 1 ? "" : "s"}`;
 
 function world({ can = () => true } = {}) {
   const formatQty = (value) => String(Number(value));
-  const base = { escapeHtml, rupeeDigits, formatQty, formatRupees: run("badges.js", "formatRupees", { rupeeDigits }),
+  const base = { escapeHtml, escapeText: run("badges.js", "escapeText", {}), rupeeDigits, formatQty, formatRupees: run("badges.js", "formatRupees", { rupeeDigits }),
     tidyMoney: run("badges.js", "tidyMoney", { rupeeDigits }), Router: { mayReadAutopilotLog: () => true },
     businessToday: () => "2026-12-09", document: { readyState: "loading", addEventListener() {} } };
   const UI = run("ui-kit.js", "UI", base);

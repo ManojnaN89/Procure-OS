@@ -46,7 +46,7 @@ const PriceVariance = {
 
 const WorkspaceView = {
   esc(value) {
-    return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    return escapeText(value);
   },
 
   SEVERITY: { high: "badge-rejected", medium: "badge-pending", low: "badge-approved" },

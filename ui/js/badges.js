@@ -3,6 +3,11 @@ function escapeHtml(value) {
   return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
 
+/** The same, leaving the apostrophe as it is: the older screens' escaper, kept so their markup stays byte for byte. */
+function escapeText(value) {
+  return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
 /**
  * Every document state has one of eight tones, so a status looks the same on every screen (colours in css/tokens.css).
  * A state not listed here shows as a draft (grey); the word is always shown, so colour is never the only signal.
@@ -89,12 +94,6 @@ function supplierConfirmation(po) {
   }
   if (status === "sent") return { key: "pending", ...SUPPLIER_CONFIRMATION.pending };
   return null;
-}
-
-/** The confirmation as a status badge, or an empty string when there is none to show. */
-function supplierConfirmationBadge(po) {
-  const state = supplierConfirmation(po);
-  return state ? `<span class="badge badge-${state.tone}">${escapeHtml(state.label)}</span>` : "";
 }
 
 /**
@@ -269,6 +268,13 @@ function businessDate(days = 0, from = businessToday()) {
   return dt.toISOString().slice(0, 10);
 }
 
+/** The financial year (April to March) of today's business date, as "2026-27". */
+function currentFy() {
+  const [y, m] = businessToday().split("-").map(Number);
+  const year = m >= 4 ? y : y - 1;
+  return `${year}-${String((year + 1) % 100).padStart(2, "0")}`;
+}
+
 /** Show the field error and return its message so actions can stop before review. */
 function quantityError(input, { unit = "", maxMessage = "", optional = false, field = "quantity" } = {}) {
   const v = input.validity;
@@ -290,6 +296,11 @@ function formatDate(iso) {
 }
 
 // Counted units are displayed whole. Other units retain stored precision unless a display scale is supplied.
+/** A server's percentage to one decimal, as "2.5%". */
+function percentText(value) {
+  return `${Number(value).toFixed(1)}%`;
+}
+
 function formatQty(value, unit, decimals) {
   const parts = /^([+-]?)(\d+)(?:\.(\d+))?$/.exec(String(value ?? "").trim().replaceAll(",", ""));
   if (!parts) return "—";

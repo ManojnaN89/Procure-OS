@@ -6,8 +6,10 @@ const vm = require("node:vm");
 
 function load(file, name, globals = {}, prepare = (source) => source) {
   const source = fs.readFileSync(path.join(__dirname, "../ui/js", file), "utf8");
+  globals.escapeText ??= escapeText; // badges.js is on every page
   return vm.runInNewContext(prepare(source) + "\n" + name, globals, { filename: file });
 }
+const escapeText = vm.runInNewContext(`${fs.readFileSync(path.join(__dirname, "../ui/js/badges.js"), "utf8")}\nescapeText`);
 
 test("Exceptions uses one area table, orders by working age and opens records directly", () => {
   const view = load("views/exceptions.js", "ExceptionsView", {

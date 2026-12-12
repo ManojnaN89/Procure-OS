@@ -1834,16 +1834,6 @@ const UI = {
     return this.insight({ title: first?.name || (first || points.length ? "Stock check" : ""), points, rows: first?.facts, details });
   },
 
-  // Existing call sites supply rich evidence markup. Keep it inline while they adopt structured insight data.
-  whyDrawer(evidence) {
-    if (!evidence) return "";
-    const template = document.createElement("template");
-    template.innerHTML = evidence;
-    const first = template.content.firstElementChild;
-    if (first?.classList.contains("suite-insight") && template.content.childElementCount === 1 && template.content.textContent.trim() === first.textContent.trim()) return evidence;
-    return this.insight(first ? { details: evidence } : { summary: template.content.textContent });
-  },
-
   timeline(items) {
     return `<ol class="suite-timeline">${items.map(({ title, date, detail }) =>
       `<li><div><strong>${this.documentText(title)}</strong>${detail ? `<div class="cell-muted">${this.documentText(detail)}</div>` : ""}</div>
@@ -2176,13 +2166,6 @@ const UI = {
   /** A stored rule and its version in words ("mrp v1" → "MRP rule, version 1"); an unknown label is left as stored. */
   ruleWords(raw) {
     return ruleName(String(raw || "").trim());
-  },
-
-  /** Where a record came from, and when it was last brought in. Never a made-up system. */
-  sourceTag(source, at) {
-    if (!source && !at) return "";
-    const when = at ? ` · ${this.date(at)}` : "";
-    return `<span class="src-tag"><span class="dot" aria-hidden="true"></span>${escapeHtml(`Source: ${source || "ERP"}${when}`)}</span>`;
   },
 
   /** A meter: how much of a budget or a quantity is used, with the two figures in words. */

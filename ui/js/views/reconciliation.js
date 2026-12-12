@@ -400,7 +400,7 @@ const ReconciliationView = {
       ${UI.filterSelect({ label: "View", name: "mode", options: [["due", "Late or due soon"], ["year", "Year end"]], value: "due" })}
       ${FinanceDisplay.dateField({ label: "As of", id: "msmeDate", name: "as_of", value: businessToday() })}
       <label class="field">Days ahead<input name="within" id="msmeWithin" type="number" min="0" value="7" required></label>
-      <label class="field">Financial year<input name="fy" id="msmeFy" value="${this.currentFy()}" pattern="[0-9]{4}-[0-9]{2}" required></label>
+      <label class="field">Financial year<input name="fy" id="msmeFy" value="${currentFy()}" pattern="[0-9]{4}-[0-9]{2}" required></label>
       </form><div id="msmeBox"></div>`;
     const form = body.querySelector("#msmeFilters");
     const showFields = () => {
@@ -427,12 +427,6 @@ const ReconciliationView = {
       onChange: (_, { isCurrent }) => this.loadMsme(isCurrent),
     });
     await this.loadMsme();
-  },
-
-  currentFy() {
-    const [y, m] = businessToday().split("-").map(Number);
-    const year = m >= 4 ? y : y - 1;
-    return `${year}-${String((year + 1) % 100).padStart(2, "0")}`;
   },
 
   msmeHandoff(row) {

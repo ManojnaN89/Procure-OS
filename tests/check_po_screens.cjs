@@ -18,7 +18,7 @@ const plural = (n, noun) => `${n} ${noun}${Number(n) === 1 ? "" : "s"}`;
 /** The real kit and the real order view; `can` lists the permissions this person has. */
 function world(can = ["po.send", "po.create"]) {
   const globals = {
-    escapeHtml, rupeeDigits, formatRupees: badge("formatRupees"), tidyMoney: badge("tidyMoney"), formatQty: badge("formatQty"), plural,
+    escapeHtml, escapeText: badge("escapeText"), rupeeDigits, formatRupees: badge("formatRupees"), tidyMoney: badge("tidyMoney"), formatQty: badge("formatQty"), plural,
     Router: { mayReadAutopilotLog: () => true, context: {}, turn: 1 }, businessToday: () => "2026-12-09",
     document: { readyState: "loading", addEventListener() {}, getElementById: () => null },
     Auth: { can: (...rights) => rights.some((right) => can.includes(right)), me: {} },

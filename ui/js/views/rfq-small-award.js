@@ -6,7 +6,6 @@
  */
 const esc = (value) => escapeHtml(value ?? "");
 const money = (value) => UI.money(value, true);
-const pct = (value) => `${Number(value).toFixed(1)}%`;
 
 const DECIDERS = { buyer: "Award", manager: "Send for approval", operations: "Send to Operations" };
 const WHO = { manager: "The Manager", operations: "Operations" };
@@ -24,7 +23,7 @@ function figures(preview) {
   return UI.panelRows([
     ["Recommended", `<span title="${esc(preview.recommended)}">${esc(preview.recommended)}</span>`, `${money(preview.recommended_total)} before GST`],
     ["Your pick", `<span title="${esc(preview.pick)}">${esc(preview.pick)}</span>`, `${money(preview.pick_total)} before GST`],
-    ["Extra cost", `<span class="${preview.within ? "" : "sp-over"}">${esc(money(preview.extra))} · ${esc(pct(preview.pct))}</span>`]]);
+    ["Extra cost", `<span class="${preview.within ? "" : "sp-over"}">${esc(money(preview.extra))} · ${esc(percentText(preview.pct))}</span>`]]);
 }
 
 function limit(preview) {
@@ -34,9 +33,9 @@ function limit(preview) {
   const head = ok ? `Within your limit: ${bounds}` : preview.decider === "buyer" ? "" : `Above your limit, sends to ${who} for approval`;
   const award = `${money(preview.award_value)}`;
   const sub = ok
-    ? [rest[0] && `${rest[0].charAt(0).toUpperCase()}${rest[0].slice(1)}`, preview.kind === "late_quote" ? preview.words : `this award ${pct(preview.pct)}, ${award}`].filter(Boolean).join(" · ")
+    ? [rest[0] && `${rest[0].charAt(0).toUpperCase()}${rest[0].slice(1)}`, preview.kind === "late_quote" ? preview.words : `this award ${percentText(preview.pct)}, ${award}`].filter(Boolean).join(" · ")
     : preview.always?.length ? preview.always.join("; ")
-      : `Your limit is ${bounds}${preview.kind === "late_quote" ? "" : ` · this award ${pct(preview.pct)}, ${award}`}`;
+      : `Your limit is ${bounds}${preview.kind === "late_quote" ? "" : ` · this award ${percentText(preview.pct)}, ${award}`}`;
   return `<p class="sp-value ${ok ? "is-ok" : "is-over"}">${esc(head)}</p>
     <p class="sp-note">${esc(sub.charAt(0).toUpperCase() + sub.slice(1))}</p>${preview.share == null ? "" : bar(preview.share, !ok)}`;
 }

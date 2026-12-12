@@ -30,6 +30,11 @@ const DashKit = (() => {
     return day + ", " + timeFormat.format(new Date(value)) + " IST";
   }
 
+  /** Two dates (YYYY-MM-DD) in order, a missing one last. */
+  const byDate = (a, b) => (a || "9999-99-99").localeCompare(b || "9999-99-99");
+  /** The calendar day `days` after `day` (before when negative), as YYYY-MM-DD. */
+  const shift = (day, days) => new Date(Date.parse(day) + days * 86_400_000).toISOString().slice(0, 10);
+
   function text(value) {
     return UI.displayText(value);
   }
@@ -773,5 +778,5 @@ const DashKit = (() => {
   }
 
   return { readWorkList, tile, figure, figures, section, secondary, related, moreRows, polish, filters, heading, homeHeader,
-    workRow, workList, preview, openRow, chart, date, dateTime, inr, paise, person, text, approvals };
+    workRow, workList, preview, openRow, chart, date, dateTime, byDate, shift, inr, paise, person, text, approvals };
 })();

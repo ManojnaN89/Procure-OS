@@ -61,7 +61,7 @@ const ContractsView = {
   BASIS_WORDS: { delivered: "Delivered", ex_works: "Ex works" },
 
   esc(value) {
-    return String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+    return escapeHtml(value);
   },
 
   may(permission) {
@@ -291,16 +291,6 @@ const ContractsView = {
   /** "(74%)" of the ceiling used, as the server worked it out; empty when there is no ceiling. */
   usedPercent(contract) {
     return contract.pct_used == null ? "" : `(${formatQty(contract.pct_used)}%)`;
-  },
-
-  ceilingMeter(contract) {
-    if (contract.used == null || !(Number(contract.value) > 0)) return UI.wholeMoney(contract.used);
-    const used = DashKit.paise(contract.used);
-    const ceiling = DashKit.paise(contract.value);
-    if (used == null || ceiling == null || ceiling <= 0n) return UI.wholeMoney(contract.used);
-    const pct = Number(used * 1000n / ceiling) / 10;
-    return UI.meter({ value: pct, text: `${UI.wholeMoney(contract.used)} of ${UI.wholeMoney(contract.value)}`,
-      tone: pct >= 100 ? "danger" : pct >= 80 ? "warning" : "success" });
   },
 
   marketBadge(evidence) {

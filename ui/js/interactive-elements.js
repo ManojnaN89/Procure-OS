@@ -1,6 +1,6 @@
 /**
- * Shared logic for the "beyond charts" interactive elements — clickable
- * entity references, inline progress bars, expandable detail lists — used
+ * Shared logic for the "beyond charts" interactive elements — click-to-navigate
+ * links, inline progress bars, expandable detail lists — used
  * by both Focus Mode and the regular chat bubble renderer. Each surface
  * uses its own CSS class prefix ("fm" or "bubble") to match its own visual
  * scale, but the underlying logic and data shape are identical.
@@ -23,48 +23,6 @@ const InteractiveElements = {
       FocusMode.exit();
     }
     window.location.hash = route;
-  },
-
-  /**
-   * Wraps recognized entity references (Requisition #13, PO #23, RFQ #1,
-   * Contract #5, Auction #2) in clickable chips. Runs on already-escaped
-   * HTML (safe: none of these word patterns can appear inside the tags our
-   * own renderers produce), same safety model as the existing number
-   * highlighting. Deliberately scoped to numbered-ID patterns only — vendor
-   * names are free text with no reliable pattern to match against safely,
-   * so they're not linkified here.
-   */
-  linkifyEntities(html) {
-    // The platform's own document numbers (PR-CKN-2627-00017, PO-…, RFQ-…, PI-…), each to the page that shows it.
-    // Only text between tags is touched, so an attribute or a link the renderer made is never rewritten.
-    const ROUTE = {
-      REQ: "requisitions", PO: "purchase-orders", RFQ: "rfqs", CNT: "contracts", PI: "invoices",
-      PR: "requisitions", PYR: "payments", GRN: "receiving", SC: "store-check", SUP: "vendors",
-    };
-    const re = /\b(REQ|PO|RFQ|CNT|PI|PR|PYR|GRN|SC|SUP)-[A-Z0-9]+(?:-[A-Z0-9]+)*\b/g;
-    return html.split(/(<[^>]*>)/).map((part, i, parts) => {
-      if (part.startsWith("<")) return part;
-      const inLink = parts.slice(0, i).reverse().find((t) => /^<\/?a[\s>]/i.test(t));
-      if (inLink && !inLink.startsWith("</")) return part;
-      return part.replace(re, (no, prefix) => `<span class="entity-chip" role="link" tabindex="0" data-route="#/${prefix === "PR" && UI.documentInfo(no)?.type === "Payment run" ? "payments" : ROUTE[prefix]}/${encodeURIComponent(no)}">${UI.documentNumber(no)}</span>`);
-    }).join("");
-  },
-
-  /** Call once after setting innerHTML somewhere containing .entity-chip
-   *  elements, to wire up navigation clicks (can't attach listeners to a
-   *  raw HTML string, only to real DOM nodes). */
-  wireEntityChips(container) {
-    container.querySelectorAll(".entity-chip[data-route]").forEach((el) => {
-      el.addEventListener("click", (e) => {
-        e.stopPropagation();
-        this.navigateTo(el.dataset.route);
-      });
-      el.addEventListener("keydown", (e) => {
-        if (e.key !== "Enter") return;
-        e.preventDefault();
-        this.navigateTo(el.dataset.route);
-      });
-    });
   },
 
   progressBarHtml(extra, prefix) {

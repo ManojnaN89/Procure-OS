@@ -7,7 +7,7 @@
  */
 const DecisionsView = {
   esc(value) {
-    return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    return escapeText(value);
   },
 
   items: [],
@@ -827,15 +827,6 @@ const DecisionsView = {
           },
         })),
       })}</div>`;
-  },
-
-  requestRowAdvice(item) {
-    const budget = (item.doc.approval?.budget || []).find((entry) => ["over", "warn"].includes(entry.status));
-    const due = item.due || item.doc.need_by;
-    const advice = budget ? RequisitionsView.budgetLine(budget)
-      : item.doc.hold_reason || (due ? `Review by ${UI.date(due)}` : "");
-    return advice ? `<div class="dashboard-recommendation-line">
-      <i class="ti ti-sparkles" aria-hidden="true"></i> ${UI.documentText(advice)}</div>` : "";
   },
 
   wireRequestItems(panel, request) {

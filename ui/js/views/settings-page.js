@@ -1,7 +1,7 @@
 /** Personal settings and shared Configuration display helpers. */
 const SettingsView = {
   esc(value) {
-    return String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+    return escapeHtml(value);
   },
 
   may(permission) {

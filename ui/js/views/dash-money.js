@@ -10,13 +10,11 @@
   const stamp = (value) => DashKit.dateTime(value);
   const words = (value) => String(value || "").replaceAll("_", " ").replace(/^./, (c) => c.toUpperCase());
   const personName = (value) => DashKit.person(value);
-  const byDate = (a, b) => (a || "9999-99-99").localeCompare(b || "9999-99-99");
   const byID = (a, b) => String(a).localeCompare(String(b), "en", { numeric: true });
   const byAmount = (a, b) => a < b ? -1 : a > b ? 1 : 0;
   const unique = (rows, key) => [...new Map(rows.map((row) => [key(row), row])).values()];
   const describe = (...parts) => parts.filter(Boolean).join(" · ");
   const DAY = 86_400_000;
-  const shift = (day, days) => new Date(Date.parse(day) + days * DAY).toISOString().slice(0, 10);
   const isDate = (value) => /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value));
   const periods = [[0, "Today only"], [7, "7 days ago"], [30, "30 days ago"]];
   const inr = (amount) => DashKit.inr(amount, false);
@@ -71,7 +69,7 @@
 
   function workGroups(sources, filters, today) {
     const priority = (a, b) =>
-      a.urgency - b.urgency || byDate(dayOf(a.due), dayOf(b.due)) || b.waited - a.waited || byID(a.record, b.record);
+      a.urgency - b.urgency || DashKit.byDate(dayOf(a.due), dayOf(b.due)) || b.waited - a.waited || byID(a.record, b.record);
     const groups = filters.map(([key, label]) => {
       const queue = sources[key];
       const rows = (queue.rows || []).filter((row) => row.work !== false).map((row) => rowTiming({
@@ -612,7 +610,7 @@
       route: "reconciliation/gstr2b", params: { tab: "gst", period, filter: "differences" },
       controls: periods.length > 1 ? `<form class="dash-header-form" data-money-support-filters>${select("GST period", "gstPeriod", periods.map((value) => [value, monthText(value)]), period)}</form>` : "",
       none: period ? "No exceptions in this tax period" : "No book invoices awaiting comparison",
-      rows: exceptions.flat().sort((a, b) => byDate(a.doc_date, b.doc_date) || byID(a.our_invoice_no || a.doc_no, b.our_invoice_no || b.doc_no)).map((row) => ({
+      rows: exceptions.flat().sort((a, b) => DashKit.byDate(a.doc_date, b.doc_date) || byID(a.our_invoice_no || a.doc_no, b.our_invoice_no || b.doc_no)).map((row) => ({
         record: row.our_invoice_no || row.doc_no, item: "Invoice", documentType: "Invoice", counterparty: row.supplier_gstin,
         badge: GST_OUTCOMES[row.outcome] || words(row.outcome), tone: period ? "warning" : "info",
         reason: describe(row.reason || (!period ? "GST statement not uploaded" : ""), monthText(period || row.doc_date.slice(0, 7))),
@@ -666,7 +664,7 @@
         metric("Invoices to Check", (await toCheck()).length, "invoices", match)),
       "kpi-grni": source("Uninvoiced lines", ["invoice.view"], async () => {
         const days = Number(tools.period);
-        const earlier = shift(today, -days);
+        const earlier = DashKit.shift(today, -days);
         const [rows, previous] = await Promise.all([openLines(), days ? openLines(earlier).catch(() => null) : null]);
         const delta = rows.length - (previous?.length ?? 0);
         return metric("Uninvoiced lines", rows.length, GRNI_ROUTE, grni, {
@@ -682,7 +680,7 @@
           title: "Invoices on hold", route: "invoices", params: held, none: "No invoices on hold",
           rows: rows.map((row) => {
             const entry = cases.get(row.id);
-            const due = byDate(row.due_date, dayOf(entry?.case?.due_at)) <= 0 ? row.due_date : entry.case.due_at;
+            const due = DashKit.byDate(row.due_date, dayOf(entry?.case?.due_at)) <= 0 ? row.due_date : entry.case.due_at;
             const badge = INVOICE_REASONS[row.block] || words(row.block) || "On hold";
             return {
               record: row.id, counterparty: row.supplier, amount: money(row.total), badge, tone: "danger",
@@ -767,7 +765,7 @@
   const CLOSE_READ = ["payment.view"];
 
   function dueBuckets(rows, run) {
-    const dated = Array.from({ length: 7 }, (_, i) => shift(run, i));
+    const dated = Array.from({ length: 7 }, (_, i) => DashKit.shift(run, i));
     const keys = ["overdue", ...dated, "later", "undated"];
     const amounts = new Map(keys.map((key) => [key, [0n, 0n, 0n]]));
     for (const row of rows) {
@@ -788,7 +786,7 @@
       info: `Later covers the rest of the ${CASH_WINDOW}-day payment window.`,
       series: [{ key: "all", label: "All payments" }, ...CASH_SERIES.map((key, index) => ({ key, label: CASH_LABELS[index] }))],
       extraLink: { label: "Open this week's list", params: (key) => key === "all" ? null :
-        { ...params, pay_bucket: "through", due_through: shift(params.on, 6), segment: key } },
+        { ...params, pay_bucket: "through", due_through: DashKit.shift(params.on, 6), segment: key } },
       points: (key) => buckets.map((row) => {
         const index = CASH_SERIES.indexOf(key);
         const amount = index < 0 ? row.total : row.parts[index];
@@ -912,7 +910,7 @@
 
   function financeBlocks(tools) {
     const { get, today, locations, plantParams, allowed, runDate, dimension, month, me } = tools;
-    const through = shift(runDate, 6);
+    const through = DashKit.shift(runDate, 6);
     const due = { on: runDate, window: CASH_WINDOW, sort: "pay_by", eligibility: "eligible" };
     const dueRoute = allowed("payment.propose") ? "payments/due" : "payments";
     const runRoute = "payments/runs";
@@ -939,7 +937,7 @@
         const { candidates } = await get(`/api/suppliers/${encodeURIComponent(id)}/bank-candidates`);
         return candidates.filter((row) => row.status === "pending").map((row) => ({ ...row, id, name }));
       });
-      return rows.flat().sort((a, b) => byDate(a.submitted_at, b.submitted_at) || byID(a.candidate_id, b.candidate_id));
+      return rows.flat().sort((a, b) => DashKit.byDate(a.submitted_at, b.submitted_at) || byID(a.candidate_id, b.candidate_id));
     });
 
     const budgets = async () => {
@@ -1172,9 +1170,9 @@
     });
     const runs = () => runRead ||= inventory().then((rows) => details(rows, async (row) => {
       const found = await get(query("/api/erp/runs", { connection_id: row.id, limit: 50 }));
-      const sorted = unique(found, (run) => run.id).sort((a, b) => byDate(b.started_at, a.started_at) || byID(b.id, a.id));
+      const sorted = unique(found, (run) => run.id).sort((a, b) => DashKit.byDate(b.started_at, a.started_at) || byID(b.id, a.id));
       return { ...row, name: row.name || row.display_system, runs: sorted, terminal: sorted.filter((run) => run.finished_at)
-        .sort((a, b) => byDate(b.finished_at, a.finished_at) || byID(b.id, a.id)) };
+        .sort((a, b) => DashKit.byDate(b.finished_at, a.finished_at) || byID(b.id, a.id)) };
     }));
     const feeds = () => feedRead ||= inventory().then(async (conns) => {
       const [allFeeds, history] = await Promise.all([
@@ -1186,10 +1184,10 @@
         ...conn, name: conn.name || conn.display_system, terminal: latest.get(conn.id) || [],
       }, allFeeds[i]));
       return { conns, rows: rows.sort((a, b) =>
-        a.rank - b.rank || byDate(a.ageFrom, b.ageFrom) || byID(a.connection.id, b.connection.id) || byID(a.entity, b.entity)) };
+        a.rank - b.rank || DashKit.byDate(a.ageFrom, b.ageFrom) || byID(a.connection.id, b.connection.id) || byID(a.entity, b.entity)) };
     });
     const jobs = () => get("/api/exceptions?kind=job_failed").then((data) =>
-      unique(data.rows, (row) => row.ref).sort((a, b) => byDate(a.since, b.since) || byID(a.ref, b.ref)));
+      unique(data.rows, (row) => row.ref).sort((a, b) => DashKit.byDate(a.since, b.since) || byID(a.ref, b.ref)));
     const readiness = () => get("/api/company/readiness").then((data) => {
       // Setup uses its own checks. Later stages show the full readiness report.
       const checks = data.checks.filter((row) => data.state !== "setup" || row.group === "setup");

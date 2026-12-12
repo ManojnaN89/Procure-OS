@@ -19,7 +19,6 @@
   };
   const scrollPositions = new Map();
   const byId = (a, b) => String(a.id).localeCompare(String(b.id), undefined, { numeric: true });
-  const dated = (a, b) => (a || "9999").localeCompare(b || "9999");
 
   function linkTo(route, params = {}) {
     const { id, ...filters } = params;
@@ -54,12 +53,6 @@
     return linkTo("dashboard", { period: ctx.period, plant: ctx.plant, queue, ...filters });
   }
 
-  function shift(day, offset) {
-    const date = new Date(day + "T00:00:00Z");
-    date.setUTCDate(date.getUTCDate() + offset);
-    return date.toISOString().slice(0, 10);
-  }
-
   function paise(value) { return AutomatedReportView.paise(value); }
   function money(value) { return DashKit.inr(paise(value)); }
   function version(value) { return value == null ? "" : " · v" + value; }
@@ -78,7 +71,7 @@
   }
 
   function dateBucket(due, today) {
-    return !due ? "Undated" : due < today ? "Overdue" : due <= shift(today, 7) ? "Next 7 days" : "Later";
+    return !due ? "Undated" : due < today ? "Overdue" : due <= DashKit.shift(today, 7) ? "Next 7 days" : "Later";
   }
 
   function dateSeries(ctx, rows, queue, dateOf) {
@@ -121,7 +114,7 @@
   function orderFollowUp(doc) {
     const open = doc.lines.filter((line) => ["open", "part_received"].includes(line.status));
     const supply = ["sent", "acknowledged", "part_received"].includes(doc.status) && open.length > 0;
-    const first = open.sort((a, b) => dated(a.due, b.due))[0];
+    const first = open.sort((a, b) => DashKit.byDate(a.due, b.due))[0];
     const due = first?.due;
     const excess = doc.excess.some((item) => item.status === "waiting");
     const next = doc.hold_reason || (excess ? "Review excess receipt" : doc.status === "approved" ? "Send approved order" :
@@ -217,7 +210,7 @@
         reason: `${formatQty(item.available)} ${UI.unit(item.uom)} available · ${UI.placeName(item.location_code, item.location_name)}`, action: "Review stock" });
     }
     const follow = orders.rows.map(orderFollowUp).filter(Boolean);
-    for (const rows of [sourcing, replies, follow]) rows.sort((a, b) => dated(a.due, b.due) || byId(a, b));
+    for (const rows of [sourcing, replies, follow]) rows.sort((a, b) => DashKit.byDate(a.due, b.due) || byId(a, b));
     const deliveries = follow.filter((row) => row.supply);
     const quoteError = rfqs.error || quotations.error;
     const orderError = pos.error || orders.error;
@@ -256,7 +249,7 @@
 
   function buyerWork(ctx, lists) {
     const sorted = (rows) => rows.map((row) => buyerRow(ctx, row)).sort((a, b) =>
-      a.urgency - b.urgency || b.waited - a.waited || dated(a.actionDue || a.due, b.actionDue || b.due) || byId(a, b));
+      a.urgency - b.urgency || b.waited - a.waited || DashKit.byDate(a.actionDue || a.due, b.actionDue || b.due) || byId(a, b));
     const attentionKeys = new Set(lists.attention.rows.flatMap((row) => row.mergeKey ? [row.mergeKey] : []));
     const requests = lists.requisitions.rows.filter((row) => row.badge === "Source approved line");
     const work = {
@@ -552,7 +545,7 @@
     const order = item.kind === "order_approval";
     const pending = doc?.approval?.steps?.find((step) => step.status === "pending");
     const line = doc?.lines?.filter((line) => !["cancelled", "rejected", "closed"].includes(line.status))
-      .sort((a, b) => dated(a.need_by, b.need_by))[0];
+      .sort((a, b) => DashKit.byDate(a.need_by, b.need_by))[0];
     return { id: item.identity, decisionId: item.identity, record: item.supplier_code || item.record, kind: item.kind_label, key: item.kind,
       href: item.link?.startsWith("#/") ? item.link : linkTo("decisions"),
       request, order, award: item.kind === "award", doc, version: doc?.version ?? doc?.award_decision?.round,
@@ -576,7 +569,7 @@
     const rows = queue.items.map((item) => workingDecision(item, item.doc, byReminder.get(item.record)));
     const today = queue.as_of || ctx.today;
     rows.sort((a, b) => Number(Boolean(b.overdue)) - Number(Boolean(a.overdue)) || (b.age ?? -1) - (a.age ?? -1) ||
-      dated(a.needBy, b.needBy) || byId(a, b));
+      DashKit.byDate(a.needBy, b.needBy) || byId(a, b));
     return { today, rows, items: queue.items, reminderError: reminders.error, requestError: queue.detailErrors.get("request_approval") || queue.error,
       orderError: queue.detailErrors.get("order_approval") || queue.error, awardError: queue.detailErrors.get("award") || queue.error,
       decisionError: queue.error, error: queue.error, supplier: queue.items.filter((item) => supplierKinds.has(item.kind)) };
@@ -630,9 +623,9 @@
   }
 
   function plantModel(ctx, model, queue) {
-    const latest = shift(ctx.today, 7);
+    const latest = DashKit.shift(ctx.today, 7);
     const requests = queue.rows.filter((row) => row.request && (!row.plant || inScope(ctx, row.plant)))
-      .sort((a, b) => dated(a.needBy, b.needBy) || byId(a, b));
+      .sort((a, b) => DashKit.byDate(a.needBy, b.needBy) || byId(a, b));
     const urgent = (row) => row.needBy && row.needBy <= latest;
     model.tiles.push(countFigure(ctx, "overdue", queue.rows.filter((row) => row.overdue), "inbox", queue.reminderError || queue.decisionError,
       { filter: "overdue" }),
@@ -815,9 +808,9 @@
 
   async function recentDecisions(ctx) {
     const result = await read(ctx, "/api/decisions/mine?limit=50&offset=0");
-    const start = shift(ctx.today, 1 - ctx.period);
+    const start = DashKit.shift(ctx.today, 1 - ctx.period);
     const items = result.data?.items || [];
-    const weekStart = shift(ctx.today, -6);
+    const weekStart = DashKit.shift(ctx.today, -6);
     const inWeek = items.filter((item) => dayKey(item.decided_at) >= weekStart);
     return { count: result.data ? items.filter((item) => dayKey(item.decided_at) >= start).length : "—",
       partial: result.data?.next_offset != null && dayKey(items.at(-1)?.decided_at) >= start,
@@ -839,7 +832,7 @@
 
   function sortedWork(rows) {
     return [...rows].sort((a, b) => (a.urgency ?? 3) - (b.urgency ?? 3) ||
-      (b.waited ?? -1) - (a.waited ?? -1) || dated(a.due || a.needBy, b.due || b.needBy) || byId(a, b));
+      (b.waited ?? -1) - (a.waited ?? -1) || DashKit.byDate(a.due || a.needBy, b.due || b.needBy) || byId(a, b));
   }
 
   function approverWork(ctx, model, group, full) {
