@@ -12,7 +12,7 @@ import pytest
 
 from p2p import cli
 from p2p.config import check_startup, extra_modules, get_settings, is_production, startup_problems
-from p2p.platform import demo, dev_switch, signing, tokens, worker
+from p2p.platform import demo, dev_switch, logs, signing, tokens, worker
 
 LOCAL_URL = "postgresql+psycopg://p2p:local-only@127.0.0.1:5440/p2p_control"
 
@@ -157,3 +157,26 @@ def test_production_loads_the_platforms_own_modules_and_dev_loads_any(env: pytes
     _set(env, "EXTRA_MODULES", "web_test_support,p2p.agents.demo,")
     _set(env, "P2P_ENV", "dev")
     assert extra_modules(get_settings()) == ["web_test_support", "p2p.agents.demo"]  # as before in development
+
+
+# ---- the worker's logs -----------------------------------------------------------------------------------------------
+
+
+def test_the_worker_logs_info_as_json_lines_like_the_api(env: pytest.MonkeyPatch) -> None:
+    logger = logging.getLogger("p2p")
+    before = (list(logger.handlers), logger.level, logger.propagate)
+    for handler in before[0]:
+        logger.removeHandler(handler)
+    logger.setLevel(logging.NOTSET)  # as in a fresh worker process: nothing configured, so info would be dropped
+    try:
+        worker.start()
+        ours = [h for h in logger.handlers if isinstance(h.formatter, logs.JsonFormatter)]
+        assert ours and logging.getLogger("p2p.platform.worker").isEnabledFor(logging.INFO)
+        assert any(isinstance(f, logs.MaskLinkKeys) for f in logging.getLogger("uvicorn.error").filters)
+    finally:
+        for handler in list(logger.handlers):
+            logger.removeHandler(handler)
+        for handler in before[0]:
+            logger.addHandler(handler)
+        logger.setLevel(before[1])
+        logger.propagate = before[2]

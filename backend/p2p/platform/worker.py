@@ -17,7 +17,7 @@ from typing import Any, overload
 from sqlalchemy import text
 
 from p2p.config import check_startup
-from p2p.platform import tenants
+from p2p.platform import logs, tenants
 
 log = logging.getLogger(__name__)
 
@@ -246,7 +246,10 @@ def run_once(now: datetime | None = None, limit: int = 10, tenant: str | None = 
 
 
 def start() -> None:
-    """What the worker does once before its loop: production refuses to start without real secrets."""
+    """What the worker does once before its loop: logs as the API does (JSON lines, info kept, link keys masked), and
+    production refuses to start without real secrets."""
+    logs.configure()
+    logs.mask_server_logs()
     check_startup()
 
 
