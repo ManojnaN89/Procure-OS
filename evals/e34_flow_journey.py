@@ -1429,6 +1429,7 @@ def _run(ctx: Any) -> Outcome:
                 page.locator("#policyHistory").get_by_role("button", name="Close panel", exact=True).click()
             with d.step("admin", "opens Audit log for policy changes: the change is there") as page:
                 d.go("admin", "audit-jobs/audit?action=setup.policy")
+                expect(page.get_by_role("combobox", name="Action", exact=True)).to_have_value("setup.policy")
                 events = page.get_by_role("table", name="Audit events", exact=True).locator("tbody tr[data-row-key]")
                 expect(events.first).to_be_visible()
             for who in ("production", "buyer", "store", "ap", "finance"):
