@@ -389,7 +389,7 @@ def test_a_row_opens_on_its_months_and_the_documents_that_add_up_to_its_columns(
         "spent",
         "Invoice paid",
     )
-    change = by_no[f"Proposal {pid}"]
+    change = by_no[budget_overview.change_no(pid, budget_overview.number_of(db, pid))]  # its BC number
     assert (change["part"], change["amount"], change["href"]) == (
         "pending",
         "500.00",
