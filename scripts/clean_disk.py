@@ -219,8 +219,11 @@ def cache_folders() -> list[Path]:
 
 
 def temp_folders() -> list[Path]:
+    """pytest and eval temp folders nothing has changed for 12 hours (a run going on now keeps its own)."""
     temp = Path(tempfile.gettempdir())
-    return _real_dirs(p for p in temp.iterdir() if fnmatch.fnmatch(p.name, "pytest-of-*") or _eval_temp(p.name))
+    cutoff = datetime.now(UTC).timestamp() - MIN_AGE.total_seconds()
+    found = _real_dirs(p for p in temp.iterdir() if fnmatch.fnmatch(p.name, "pytest-of-*") or _eval_temp(p.name))
+    return [p for p in found if p.stat().st_mtime < cutoff]
 
 
 def _eval_temp(name: str) -> bool:
@@ -275,7 +278,7 @@ def main() -> int:
     print("APPLYING" if args.apply else "Dry run: nothing is removed (--apply removes it)")
     dropped = clean_databases(args.apply, args.legacy)
     clean_folders("Tool caches", cache_folders(), args.apply)
-    clean_folders("Test and eval temp folders", temp_folders(), args.apply)
+    clean_folders("Test and eval temp folders (unchanged for 12 hours)", temp_folders(), args.apply)
     if dropped:
         trim_docker()
     report_docker_disk()
