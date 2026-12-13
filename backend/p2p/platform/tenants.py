@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 from p2p.config import get_settings
 from p2p.platform import crypto, db_logins
 from p2p.platform.control_models import Tenant, TenantDatabase
+from p2p.platform.scratch_db import mark_database
 
 MIGRATIONS = Path(__file__).parent / "migrations"
 SLUG = re.compile(r"^[a-z][a-z0-9_]{1,30}$")
@@ -137,6 +138,7 @@ def build_tenant_template(name: str | None = None) -> str:
     drop_tenant_template(template)
     with _admin_connection() as conn:
         conn.execute(text(f'create database "{template}"'))
+        mark_database(conn, template)
     url = _render(db_logins.owner_url(control_url().set(database=template)))
     command.upgrade(_config("tenant", url), "head")
     from p2p.agents.runtime import setup_checkpoints
@@ -176,12 +178,14 @@ def create_tenant(
         try:  # tests only (see TEMPLATE_ENV): a fast copy of the run's already-migrated template database
             with _admin_connection() as conn:
                 conn.execute(text(f'create database "{db_name}" template "{template}"'))
+                mark_database(conn, db_name)  # a copy does not carry its template's comment
             cloned = True
         except Exception:  # noqa: BLE001 - a missing or busy template falls back to migrating the company afresh
             cloned = False
     if not cloned:
         with _admin_connection() as conn:
             conn.execute(text(f'create database "{db_name}"'))
+            mark_database(conn, db_name)
     url = _address(control_url().set(database=db_name))
     with _owner_control_session() as s:
         tenant = Tenant(slug=slug, name=name or slug)

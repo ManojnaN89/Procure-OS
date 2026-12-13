@@ -35,9 +35,10 @@ def environment() -> Iterator[str]:
     from p2p.config import get_settings
     from p2p.platform import tenants
     from p2p.platform.routing import clear_engine_cache
-    from p2p.platform.scratch_db import ScratchControlDb
+    from p2p.platform.scratch_db import MARK_ENV, ScratchControlDb
 
     scratch = ScratchControlDb(get_settings().control_database_url, CONTROL_DB)
+    os.environ[MARK_ENV] = scratch.mark  # every database the evals make carries it: the end drops them all
     scratch.create()  # refuses a name another run is still using
     url = scratch.url
     previous = os.environ.get("CONTROL_DATABASE_URL")
@@ -59,6 +60,7 @@ def environment() -> Iterator[str]:
         clear_engine_cache()
         tenants.reset_control_engines()
         scratch.drop()
+        os.environ.pop(MARK_ENV, None)
         if previous is None:
             os.environ.pop("CONTROL_DATABASE_URL", None)
         else:

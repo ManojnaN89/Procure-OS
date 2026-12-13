@@ -25,6 +25,7 @@ from p2p.formulas.words import count
 from p2p.platform import audit, company_state, db_logins, readiness, reference, routing, tenants
 from p2p.platform.company_state import StateError
 from p2p.platform.control_models import Tenant, TenantArchive, TenantDatabase
+from p2p.platform.scratch_db import mark_database
 
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -322,6 +323,7 @@ def _build(db_name: str, new: str, done: Done) -> None:
     """The clean database, made and filled; dropped again if anything goes wrong (the company stays in setup)."""
     with tenants._admin_connection() as admin:  # noqa: SLF001
         admin.execute(text(f"create database {_quoted(new)}"))
+        mark_database(admin, new)  # a test run's mark goes with the renames to the company and its archive
     try:
         url = tenants._render(db_logins.owner_url(tenants.control_url().set(database=new)))  # noqa: SLF001
         command.upgrade(tenants._config("tenant", url), "head")  # noqa: SLF001

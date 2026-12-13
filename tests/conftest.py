@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from p2p.config import get_settings
 from p2p.platform import tenants
 from p2p.platform.routing import clear_engine_cache
-from p2p.platform.scratch_db import ScratchControlDb, ScratchDatabaseInUse
+from p2p.platform.scratch_db import MARK_ENV, ScratchControlDb, ScratchDatabaseInUse
 
 legacy_roster.install()  # the Apex company every test builds also has the people a scenario's other duties need
 TEST_CONTROL_DB = os.environ.get("P2P_TEST_CONTROL_DB", "p2p_control_test")  # a parallel run sets its own
@@ -56,6 +56,7 @@ def control_db() -> Iterator[str]:
     """A throw-away control database on the local Postgres; tenant databases made by tests are dropped too."""
     global _scratch
     scratch = ScratchControlDb(get_settings().control_database_url, TEST_CONTROL_DB)
+    os.environ[MARK_ENV] = scratch.mark  # every database the run makes carries it, so the end of the run finds them all
     try:
         scratch.create()
     except OperationalError:
@@ -94,6 +95,7 @@ def control_db() -> Iterator[str]:
         clear_engine_cache()
         tenants.reset_control_engines()  # the shared pool points at a database that is about to be dropped
         scratch.drop()
+        os.environ.pop(MARK_ENV, None)
         _scratch = None
         if previous is None:
             os.environ.pop("CONTROL_DATABASE_URL", None)
