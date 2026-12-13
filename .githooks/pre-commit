@@ -12,6 +12,7 @@ for venv in "$ROOT/backend/.venv" "$MAIN/backend/.venv"; do
     if [ "$PY" = python ] && [ -x "$candidate" ]; then PY="$candidate"; fi
   done
 done
+eval "$("$PY" "$ROOT/scripts/tool_caches.py")"  # the tool caches go to the shared folder when there is one
 cd "$ROOT/backend"
 "$PY" -m ruff check . ../tests ../scripts
 "$PY" -m ruff format --check . ../tests ../scripts

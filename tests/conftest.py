@@ -1,12 +1,14 @@
 import atexit
 import contextlib
 import os
+import runpy
 import secrets
 import shutil
 import tempfile
 import warnings
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
+from pathlib import Path
 
 import legacy_roster
 import pytest
@@ -23,6 +25,15 @@ from p2p.platform.scratch_db import MARK_ENV, ScratchControlDb, ScratchDatabaseI
 legacy_roster.install()  # the Apex company every test builds also has the people a scenario's other duties need
 TEST_CONTROL_DB = os.environ.get("P2P_TEST_CONTROL_DB", "p2p_control_test")  # a parallel run sets its own
 
+# The pytest cache (`cache_dir` in backend/pyproject.toml) goes to the shared tool-cache folder when there is one, else to
+# backend/ as before.
+_REPO = Path(__file__).resolve().parents[1]
+os.environ.setdefault(
+    "P2P_PYTEST_CACHE_DIR",
+    runpy.run_path(str(_REPO / "scripts" / "tool_caches.py"))["cache_env"]().get(
+        "P2P_PYTEST_CACHE_DIR", str(_REPO / "backend" / ".pytest_cache")
+    ),
+)
 # Tests run with their own secrets so they work on a machine without a .env file.
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 # The document models are already on disk. Without this the model library asks its server whether they are up to date,

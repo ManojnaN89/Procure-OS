@@ -18,6 +18,7 @@ An India-first, domain-neutral, multi-tenant procure-to-pay platform (request, a
 
 - Start everything: `python scripts/dev.py` (Postgres and Mailpit in Docker, backend and web app on 8000, the job worker)
 - All checks: `python scripts/check.py` (ruff, mypy strict, pytest, the browser tests). Run before saying a task is done.
+- Tool caches (mypy, ruff, pytest) go to `P2P_CACHE_ROOT`, else `.tool-caches` beside the main checkout when it exists, one subfolder per worktree (`scripts/tool_caches.py`; `check.py`, the pre-commit hook and plain `pytest` from `backend/` use it); without either they stay in the repo.
 - Backend tools use `backend/.venv`. Dependencies: edit `requirements.in` or `requirements-dev.in`, install, then `pip freeze > requirements.txt`.
 - Browser tests need `playwright install chromium` once. `/admin` only redirects to the main app's Configuration (`#/configuration`).
 - Run the job worker (timers, escalations, email, mailbox polling): `python -c "from p2p.platform import worker; worker.run_forever()"` from `backend/`.

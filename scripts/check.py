@@ -4,9 +4,12 @@ python scripts/check.py
 """
 
 import io
+import os
 import subprocess
 import sys
 from pathlib import Path
+
+from tool_caches import cache_env
 
 ROOT = Path(__file__).resolve().parents[1]
 BACKEND = ROOT / "backend"
@@ -46,12 +49,20 @@ STEPS = [
 def main() -> int:
     if isinstance(sys.stdout, io.TextIOWrapper):  # a tool's output may hold characters a cp1252 console cannot print
         sys.stdout.reconfigure(errors="replace")
+    env = {**os.environ, **cache_env(ROOT)}  # the tool caches go to the shared folder when there is one
     failed = []
     for name, cmd, cwd in STEPS:
         limit = LIMIT_MINUTES.get(name, DEFAULT_LIMIT_MINUTES)
         try:
             r = subprocess.run(  # noqa: S603, PLW1510
-                cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=limit * 60
+                cmd,
+                cwd=cwd,
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=limit * 60,
             )
         except subprocess.TimeoutExpired as exc:
             print(f"FAIL {name} (no result after {limit} minutes: the step is stuck)")
