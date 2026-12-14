@@ -16,7 +16,7 @@ from p2p.agents.autopilot_policy import business_date, policy_in_force, require_
 from p2p.formulas.calendar import IST
 from p2p.formulas.orders import current_gst_rate
 from p2p.masters import supplier_status
-from p2p.orders import autopilot_release, quotes
+from p2p.orders import autopilot_release, award_plan, quotes
 from p2p.platform import audit, events, permissions, routing, worker
 from p2p.platform.rows import rows
 from p2p.platform.sod import Actor
@@ -287,7 +287,7 @@ def _send(db: Session, tenant: str, rfq: dict[str, Any], now: datetime, attempt_
     return decision
 
 
-def _recommended(line: quotes.LineComparison) -> list[tuple[str, Decimal]]:
+def _recommended(line: quotes.LineComparison, walk: Mapping[int, Decimal] | None = None) -> list[tuple[str, Decimal]]:
     if allocation := line.supplier_allocation:
         return (
             [(part["supplier_code"], part["qty"]) for part in allocation["parts"]]
@@ -296,6 +296,8 @@ def _recommended(line: quotes.LineComparison) -> list[tuple[str, Decimal]]:
         )
     if line.split_saves or line.capped:
         return []  # a line that sharing would save on, or that the supplier limit changed, waits for the buyer
+    if line.recommended and walk and award_plan.above_walk_away(line, [(line.recommended, line.qty)], walk):
+        return []  # above the walk-away: a buyer's reason and the Manager's approval, never the system's
     return [(line.recommended, line.qty)] if line.recommended else []
 
 
@@ -317,9 +319,9 @@ def close_rfq(db: Session, tenant: str, no: str, *, now: datetime) -> autopilot.
         return None
     today = business_date(now)
     cutoff = cutoff_of(rfq)
-    comp = quotes.comparison(db, no, today, cutoff=cutoff)
+    comp = quotes.planned_comparison(db, no, today, cutoff=cutoff)
     recommendation_id = notes.write_ranking(db, no, comp, today)
-    selected = {line.rfq_line_no: _recommended(line) for line in comp.lines if not line.awarded}
+    selected = {line.rfq_line_no: _recommended(line, comp.walk_aways) for line in comp.lines if not line.awarded}
     stopped_shares = [
         part["supplier_code"]
         for line in comp.lines
@@ -640,7 +642,7 @@ def comparison_basis(db: Session, po: dict[str, Any], today: date) -> dict[str, 
     recommendation_ids: list[int] = []
     reason = None
     for rfq in sorted({s["rfq_no"] for s in sources if s["rfq_no"]}):
-        comp = quotes.comparison(db, rfq, today)
+        comp = quotes.planned_comparison(db, rfq, today)
         rec = db.execute(text("select autopilot_recommendation_id from rfq where no = :n"), {"n": rfq}).scalar()
         if rec is not None:
             recommendation_ids.append(rec)
@@ -657,7 +659,7 @@ def comparison_basis(db: Session, po: dict[str, Any], today: date) -> dict[str, 
                 reason = line.award_reason or reason
             chosen_lines.extend(
                 {"rfq_no": rfq, "line_no": line.rfq_line_no, "supplier_code": code, "qty": str(qty)}
-                for code, qty in _recommended(line)
+                for code, qty in _recommended(line, comp.walk_aways)
             )
             selected.extend(
                 {"rfq_no": rfq, "line_no": line.rfq_line_no, "supplier_code": code, "qty": str(qty)}

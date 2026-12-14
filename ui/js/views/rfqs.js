@@ -1553,6 +1553,8 @@ const RfqsView = {
         insurance: document.getElementById("qInsurance").value,
         one_off_charge: document.getElementById("qOneOff").value,
         one_off_label: document.getElementById("qOneOffLabel").value,
+        min_order_value: document.getElementById("qMinOrder").value,
+        all_or_none: document.getElementById("qAllOrNone").checked,
         price_basis: document.getElementById("qBasis").value,
         ...(document.getElementById("qBasis").value === "linked" ? {
           price_metal: document.getElementById("qMetal").value, price_base_rate: document.getElementById("qBaseRate").value,
