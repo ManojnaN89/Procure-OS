@@ -268,17 +268,18 @@ class Oracle8(t.Oracle7):
     def date_refusal(self, n: int, ordered: date, promised: date, today: date, cal: b.Calendar | None = None,
                      loc: str = LOC) -> str | None:  # fmt: skip
         """Spec 8.5.1 in its order: in the past, not a working day at the delivery place, later than ordered by more
-        than `supplier_date_days` (calendar days). None when the date is accepted."""
+        than `supplier_date_days` working days of the delivery place's calendar (the days after the ordered date up to
+        the promised date that the place works). None when the date is accepted."""
         cal = cal or self.cal(loc)
         tol = self.date_days()
         if promised < today:
             return f"line {n}: {long_date(promised)} is in the past"
         if not cal.working(promised):
             return f"line {n}: {long_date(promised)} is not a working day at {self.loc_rows[loc]['name']}"
-        later = (promised - ordered).days
+        later = sum(1 for i in range(1, (promised - ordered).days + 1) if cal.working(ordered + timedelta(days=i)))
         if later > tol:
-            return (f"line {n}: {long_date(promised)} is {count(later, 'day')} after the date ordered "
-                    f"({long_date(ordered)}), more than the {tol} accepted: ask for a change instead")  # fmt: skip
+            return (f"line {n}: {long_date(promised)} is {count(later, 'working day')} after {long_date(ordered)}, "
+                    f"above the {count(tol, 'working day')} allowed. Ask for a change instead.")  # fmt: skip
         return None
 
     def ack_score(self, versions: list[tuple[date, date | None]], as_of: date, cal: b.Calendar | None = None
@@ -733,6 +734,12 @@ class Co8(t.Co7):
             return ["no handler for supplier_chase"]
         worker.enqueue(self.slug, "supplier_chase", {}, at)
         errors = aif.run_jobs(self.slug, ["supplier_chase"], now=at + timedelta(minutes=1))
+        # the job queues itself for the next morning, and the worker's own clock is later than every day of the walk:
+        # left queued, `work()` would run it at once as if it were today and chase on the wrong day
+        from block0d import control_write
+
+        control_write("update job set status = 'done', finished_at = now(), last_error = 'eval: runs on its own day' "
+                      "where tenant_slug = :t and kind = 'supplier_chase' and status = 'queued'", t=self.slug)  # fmt: skip
         self.work()
         pin(day)
         self.db.rollback()

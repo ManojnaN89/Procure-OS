@@ -203,8 +203,10 @@ def _k5c_order(check: b.Checker, co: e.Co8, notes: list[str]) -> tuple[str, dict
     mo, store = _mo_number(co), co.role("store")
     po_csv = b.csv_bytes(["order_no", "product_code", "qty", "need_by", "reason", "location_code", "status"],
                          [[mo, "FG-01", "60", e.DEC9.isoformat(), "K5c", e.LOC, ""]])  # fmt: skip
+    # the need check sets free stock aside before anything is bought: ask for the free stock plus the 60 to be bought
+    asked = co.with_free_stock({"location": e.LOC, "lines": [{"item_code": "RM-03", "qty": "60"}]})["lines"][0]["qty"]
     line_csv = b.csv_bytes(["order_no", "item_code", "qty", "unit", "need_by"],
-                           [[mo, "RM-03", "60.000", "NOS", e.DEC9.isoformat()]])  # fmt: skip
+                           [[mo, "RM-03", f"{asked}", "NOS", e.DEC9.isoformat()]])  # fmt: skip
     for kind, body in (("production_order", po_csv), ("production_order_line", line_csv)):
         status, got = co.upload(store, kind, body)
         check(status == 200, f"K5c set-up: loading {kind} answered {status} {str(got)[:200]}", "medium")
@@ -216,15 +218,15 @@ def _k5c_order(check: b.Checker, co: e.Co8, notes: list[str]) -> tuple[str, dict
     reqs = [x[0] for x in co.q(
         "select distinct mb.request_no from material_request_buy mb join material_request_line l on l.id = mb.mr_line_id "
         "join material_request mr on mr.no = l.mr_no where mr.order_no = :o and l.item_code = 'RM-03'", o=mo)]  # fmt: skip
-    if not check(len(reqs) == 1, f"K5c set-up: {mo}'s RM-03 is bought on requests {reqs}; expected one (Q17 cover)",
+    if not check(len(reqs) == 1, f"K5c set-up: {mo}'s RM-03 is bought on requests {reqs}; expected one (Q17 cover); "
+                 f"MRs {co.q('select no, status, reserved_qty from material_request m left join (select mr_no, sum(reserved_qty) reserved_qty from material_request_line group by mr_no) l on l.mr_no = m.no where m.order_no = :o', o=mo)} "
+                 f"demand {co.q('select id, status, disposition, source_kind from autopilot_demand_line order by id desc limit 6')} "
+                 f"checks {co.q('select mr_no, status from stock_check order by id desc limit 6')}",
                  "medium"):  # fmt: skip
         return "", {}
     req = reqs[0]
     since = co.mark()
-    if co.one("select status from request where no = :n", n=req) == "draft":
-        co.call(store, "POST", f"/api/requisitions/{req}/submit", {"override_reason": "K5c: a separate case"})
-    co.approve(req)
-    co.work()
+    co.submit_and_source(check, req, co.login("buyer"), "K5c set-up")
     orders = sorted({x["po_no"] for x in co.lines_ordered(req) if x.get("item_code") == "RM-03"})
     if not check(
         len(orders) == 1, f"K5c set-up: request {req} ordered RM-03 on {orders}; expected one order", "medium"
@@ -234,7 +236,7 @@ def _k5c_order(check: b.Checker, co: e.Co8, notes: list[str]) -> tuple[str, dict
     for step in co.open_steps(po):
         co.approve_po(co.code_of(step.get("approver")) or co.buyer(), po, 1)
         co.work()
-    if str(co.po_row(po).get("status")) not in ("sent", "acknowledged"):
+    if str(co.po_row(po).get("status")) not in ("sent", "acknowledged") and not co.release_held(po):
         co.send(po)
     mail = co.last_order_mail(po, since)
     token = co.token_in(mail) if mail else None

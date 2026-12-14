@@ -3,7 +3,7 @@ implementation.
 
 Independence: written from the block 8 spec (sections 5 8.5-8.6, 8, 9 P and K4) and the dataset only. The oracle
 (`block8.Oracle8`) writes each refusal from the spec's rule (before the business date, not a working day on PLT-CKN's
-own calendar: Mon-Sat with 24 Nov and 25 Dec 2026 closed, more than `supplier_date_days` = 3 calendar days after the
+own calendar: Mon-Sat with 24 Nov and 25 Dec 2026 closed, more than `supplier_date_days` = 3 working days after the
 date ordered) and walks the delivery reminders per line on that calendar with the data dictionary's settings (2
 working days before; 1 after, then every 3, at most 3).
 
@@ -36,8 +36,8 @@ ID = "E138"
 TITLE = "Delivery dates per line: each line's own date, checked on the delivery place's calendar, reminded per line"
 REQUIREMENT = (
     "Task 11b.3, DF-27 (block 8 spec 8.5, 8.6.1, K4, and the 1 Dec 2026 decision): the accept form takes one date "
-    "per line. Past and non-working dates are refused and keep the code open. A valid +4 calendar day slip creates a "
-    "buyer decision. Accepted dates carry a commitment per line. Buyer acknowledgement and delivery reminder checks "
+    "per line. Past and non-working dates are refused and keep the code open. A slip of up to 3 working days is taken "
+    "as a new version, acknowledged; a bigger one is the buyer's decision (accept or reject). Accepted dates carry a commitment per line. Buyer acknowledgement and delivery reminder checks "
     "still use the PLT-CKN calendar."
 )
 PREFIX = "e138"
@@ -81,9 +81,11 @@ def _run(ctx: Any) -> Outcome:
             _reminders(out, check, apex, oracle, m, po)
         e.pin(e.TODAY)
         late, late_link = _route_late_date(check, apex, who, notes)
+        e.pin(e.TODAY)
+        refused_po, refused_link = _route_late_date_rejected(check, apex, who, notes)
         m.report(check, out, ["one_date_every_line", "company_calendar"])
         e.pin(e.TODAY)
-        e.tenant_check8(check, apex, bw, [po, po2, late], [l1, l2, late_link], start)
+        e.tenant_check8(check, apex, bw, [po, po2, late, refused_po], [l1, l2, late_link, refused_link], start)
     finally:
         mail.send_email = saved  # type: ignore[assignment]
     out.metrics.update({"checks": check.done, "failed": len(check.failed)})
@@ -111,7 +113,7 @@ def _k4(check: b.Checker, co: e.Co8, oracle: e.Oracle8, m: k.Mutations, who: str
         words = oracle.date_refusal(n, ORDERED[n], promised, e.TODAY)
         check(words is not None, f"K4: the oracle accepts line {n} on {promised} (precondition)", "medium")
         r = co.answer(l1, "accept", code or "000000", **co.date_fields({**ORDERED, n: promised}))
-        e.refused(check, r, 409, words, f"K4 line {n} on {e.long_date(promised)}", "high")
+        e.refused(check, r, (409, 422), words, f"K4 line {n} on {e.long_date(promised)}", "high")
         e.unchanged(check, co, po, before, f"K4 line {n} on {e.long_date(promised)}")
     opened = [x for x in co.codes(f"{po}%") if x.get("status") not in ("used", "locked", "expired")]
     check(len(opened) == 1, f"K4: after the refused dates the codes are {[(x.get('id'), x.get('status')) for x in co.codes(f'{po}%')]}"
@@ -124,7 +126,15 @@ def _k4(check: b.Checker, co: e.Co8, oracle: e.Oracle8, m: k.Mutations, who: str
     cm = co.commit_mark()
     r = co.answer(l1, "accept", code or "000000", note="K4: eval", **co.date_fields(accepted))
     check(r.status_code == 200, f"K4: accepting 7, 9 and 14 Dec answered {r.status_code} {e.page(r)[:200]}")
-    e.ack_ok(check, co, po, 1, "link", "K4", address=e.SALES, code=True)
+    # line 2 is 2 working days after the date ordered (7 Dec), within the 3 allowed: the answer is taken as it stands, as
+    # a new order version, and acknowledged, with no step for the buyer (1 Dec 2026 decision)
+    check(int(co.po_row(po).get("version") or 0) == 2 and not co.changes(po),
+          f"K4: after the answer {po} is version {co.po_row(po).get('version')} with changes {co.changes(po)}; a slip "
+          "within the allowance makes version 2 and waits for nobody")  # fmt: skip
+    row1 = co.po_versions(po).get(1, {})
+    check(row1.get("acknowledged_at") is None, f"K4: version 1 was acknowledged ({row1.get('acknowledged_at')}); the "
+          "answer acknowledges the version it made")  # fmt: skip
+    e.ack_ok(check, co, po, 2, "link", "K4", address=e.SALES, code=True)
     got = co.promised(po)
     m.case("one_date_every_line", "K4 accepted 7, 9, 14 Dec", got, accepted, {1: e.DEC9, 2: e.DEC9, 3: e.DEC9})
     check(got == accepted, f"K4: promised dates {got}; the supplier gave {accepted} (spec 8.5.2, DF-27)")
@@ -133,22 +143,22 @@ def _k4(check: b.Checker, co: e.Co8, oracle: e.Oracle8, m: k.Mutations, who: str
                   for x in rows)  # fmt: skip
     check(sorted((n, d) for n, d, _v, _s in seen) == sorted(accepted.items()),
           f"K4: po_commitment rows {seen}; expected one per line with its date", "high")  # fmt: skip
-    check(all(v == 1 and s == "ack_link" for _n, _d, v, s in seen) and len(seen) == 3,
-          f"K4: po_commitment rows {seen}; expected po_version 1 and source ack_link (section 7)", "medium")  # fmt: skip
+    check(all(v == 2 and s == "ack_link" for _n, _d, v, s in seen) and len(seen) == 3,
+          f"K4: po_commitment rows {seen}; expected po_version 2 and source ack_link (section 7)", "medium")  # fmt: skip
     _status, listing = co.versions_api(po)
-    lv1 = e.t.version_row(listing, 1)
-    ack_lines = k.as_json(lv1.get("ack_lines"))
+    lv2 = e.t.version_row(listing, 2)
+    ack_lines = k.as_json(lv2.get("ack_lines"))
     lines = {str(x): e.iso(y) for x, y in ack_lines.items()} if isinstance(ack_lines, dict) else {}
-    check(lines == {str(n): d.isoformat() for n, d in accepted.items()}, f"K4: /versions row 1 ack_lines "
-          f"{lv1.get('ack_lines', 'missing')}; expected 7, 9, 14 Dec (section 8)", "medium")  # fmt: skip
+    check(lines == {str(n): d.isoformat() for n, d in accepted.items()}, f"K4: /versions row 2 ack_lines "
+          f"{lv2.get('ack_lines', 'missing')}; expected 7, 9, 14 Dec (section 8)", "medium")  # fmt: skip
     detail = co.detail(po, co.buyer())
     dl = {int(x.get("line_no") or 0): (e.iso(x.get("due")), x.get("due_source")) for x in detail.get("lines") or []
           if isinstance(x, dict)}  # fmt: skip
     check(dl == {n: (d.isoformat(), "promised") for n, d in accepted.items()}, f"K4: GET /api/purchase-orders/{po} "
           f"lines due/due_source {dl}; expected each line's promised date (section 8)", "medium")  # fmt: skip
     told = co.call(co.buyer(), "GET", "/api/notifications")
-    check("line 2" in e.page(told) and po.lower() in e.page(told), f"K4: the buyer's notifications do not mention line "
-          f"2 of {po} being later than ordered (8.5.2): {e.page(told)[:200]}", "medium")  # fmt: skip
+    check(f"{po.lower()} was accepted by the supplier" in e.page(told), f"K4: the buyer's notifications do not say "
+          f"that {po} was accepted by the supplier: {e.page(told)[:200]}", "medium")  # fmt: skip
     return po, l1
 
 
@@ -167,7 +177,37 @@ def _route_late_date(
           f"K4 +4 calendar days: {response.status_code}, {row.get('status')}, version {row.get('version')}")  # fmt: skip
     check(len(changes) == 1 and changes[0].get("kind") == "date" and changes[0].get("po_line_no") == 2
           and changes[0].get("status") == "proposed" and changes[0].get("task_id") is not None,
-          f"K4 +4 calendar days: expected a buyer task for line 2, found {changes}")  # fmt: skip
+          f"K4 +4 working days: expected a buyer task for line 2, found {changes}")  # fmt: skip
+    if changes:  # the buyer accepts it: the date becomes version 2, acknowledged
+        done = co.decide_change(co.buyer(), int(changes[0]["id"]), True)
+        co.work()
+        row = co.po_row(po)
+        check(done.status_code == 200 and row.get("version") == 2 and row.get("acknowledged_version") == 2
+              and e.iso(co.promised(po).get(2)) == e.DEC11.isoformat(),
+              f"K4 +4 working days accepted by the buyer: {done.status_code} {done.text[:150]}; version "
+              f"{row.get('version')}, acknowledged {row.get('acknowledged_version')}, promised {co.promised(po)}")  # fmt: skip
+    return po, token
+
+
+def _route_late_date_rejected(check: b.Checker, co: e.Co8, who: str, notes: list[str]) -> tuple[str, str | None]:
+    """The same slip on another order, rejected by the buyer: version 1 stays, the supplier's date is not taken."""
+    po = co.p_order(check, "P late answer rejected", who, notes)
+    if not po:
+        return "", None
+    token, _ = co.send8(check, po, "P late answer rejected send")
+    _, code, _ = co.ask_code(token)
+    co.answer(token, "accept", code or "000000", **co.date_fields({**ORDERED, 2: e.DEC11}))
+    changes = co.changes(po)
+    if not check(len(changes) == 1, f"K4 rejected slip: expected one change for the buyer, found {changes}"):
+        return po, token
+    done = co.decide_change(co.buyer(), int(changes[0]["id"]), False)
+    co.work()
+    row = co.po_row(po)
+    after = co.changes(po)
+    check(done.status_code == 200 and row.get("version") == 1 and (after[0].get("status") if after else None) == "rejected"
+          and not co.promised(po).get(2),
+          f"K4 rejected slip: {done.status_code} {done.text[:150]}; version {row.get('version')}, change "
+          f"{after[0].get('status') if after else None}, promised {co.promised(po)}")  # fmt: skip
     return po, token
 
 
