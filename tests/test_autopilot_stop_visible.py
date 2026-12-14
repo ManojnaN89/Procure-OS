@@ -119,17 +119,3 @@ def test_a_stop_that_cannot_be_retried_offers_no_retry(company):
     company.db.commit()
     (row,) = _rows(company, planner, "Planner", mine="true")
     assert "retry_log_id" not in (row["case"] or {})
-
-
-def test_a_stop_with_no_budget_row_to_add_to_says_so_instead_of_sending_finance_to_a_budget(company):
-    # Given an order stopped for budget although it carries no budget check at all (stock from the plan)
-    _named_person(company, "FIN", "Finance owner", "Finance")
-    activate(company)
-    stop = decide(company, "po.issue", {**PO, "budget": []}, attempt="exempt")
-    assert stop.reason_code == "no_budget"
-    # When Finance reads the case
-    finance = company.db.execute(text("select assignee from task where id = :i"), {"i": stop.task_id}).scalar()
-    (row,) = _rows(company, finance, "Finance", mine="true")
-    # Then it is theirs and honest about it: no budget to add, so no button to a budget form
-    assert row["mine"] is True and row["next_step"].startswith("No budget check applies to this order")
-    assert row["action_label"] == "Review stop" and "action_link" not in row

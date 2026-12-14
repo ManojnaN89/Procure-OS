@@ -260,6 +260,33 @@ def test_the_run_creates_one_draft_per_category_and_urgency_with_quantities_work
     assert packaging["total_value"] == D("8000.00")
 
 
+def test_a_line_carries_the_cost_centre_of_the_planning_department_at_its_place_and_none_when_there_is_none(
+    company: tuple[str, Session],
+) -> None:
+    # Given the planning department with two cost centres at the store (its own code wins) and a setting naming it
+    _, db = company
+    db.execute(text("insert into department (code, name) values ('PRD', 'Production')"))
+    db.execute(
+        text(
+            "insert into cost_centre (code, name, department_code, location_code, active) values "
+            "('CC-MNT', 'Maintenance', 'PRD', 'WH-BLR', true), ('CC-PRD', 'Production', 'PRD', 'WH-BLR', true)"
+        )
+    )
+    db.execute(text("insert into app_setting (key, value) values ('replenishment_department', 'PRD')"))
+    db.commit()
+    # When the run makes its drafts, then every line is charged to the department's own cost centre, as a typed request is
+    result = replenishment.run(db, as_of=FRIDAY)
+    centres = {line.cost_centre_code for req in result.requests for line in req.lines}
+    assert centres == {"CC-PRD"}
+    assert {ln["cost_centre_code"] for r in _requests(db) for ln in _lines(db, r["no"]).values()} == {"CC-PRD"}
+    # And a department with no cost centre at the place leaves the line without one, as before
+    db.execute(text("update cost_centre set active = false"))
+    db.execute(text("update request set status = 'cancelled'"))
+    db.commit()
+    again = replenishment.run(db, as_of=FRIDAY)
+    assert again.requests and {line.cost_centre_code for req in again.requests for line in req.lines} == {None}
+
+
 def test_what_cannot_be_ordered_is_reported_with_the_reason(company: tuple[str, Session]) -> None:
     _, db = company
 

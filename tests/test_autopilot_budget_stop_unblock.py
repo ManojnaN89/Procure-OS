@@ -24,7 +24,7 @@ D = Decimal
 PERIOD = TODAY.strftime("%Y-%m")
 
 
-def _short_budget_order(shop, *, exempt: bool = False):
+def _short_budget_order(shop, *, exempt: bool = False, cost_centre: str | None = "AP-CC"):
     """An approved request whose budget is cut before the order is drafted at a higher price: the Autopilot stops it."""
     slug = shop.info["slug"]
     finance = users.create_user(
@@ -134,12 +134,25 @@ def test_finance_adds_budget_and_retries_the_stop_and_the_order_goes_on(shop, ou
     ]  # noqa: SLF001
 
 
-def test_a_replenishment_order_has_no_budget_check_whatever_its_cost_centre(shop):  # noqa: F811
-    # Given an order made from a reorder-point request whose line has a cost centre, and the same without one
-    no, _finance, _second = _short_budget_order(shop, exempt=True)
+@pytest.mark.parametrize("cost_centre", ["AP-CC", None])
+def test_a_replenishment_order_goes_on_with_no_budget_check_whatever_its_cost_centre(shop, cost_centre):  # noqa: F811
+    # Given an order made from a reorder-point request (stock from the plan), its line with or without a cost centre,
+    # and a budget that would be too short for it
+    no, _finance, _second = _short_budget_order(shop, exempt=True, cost_centre=cost_centre)
     request = shop.execute(text("select request_no from po_request where po_no = :n"), {"n": no}).scalar()
-    # When its budget is checked at the order's price, then nothing is checked: the cost centre is not what matters
-    assert budget.unbudgeted(shop, request)
+    # When its budget is checked at the order's price, then nothing is checked (the cost centre is not what matters)
+    assert budget.unbudgeted(shop, request) and budget.order_unbudgeted(shop, no)
     assert budget.check_order(shop, no, TODAY) == []
-    shop.execute(text("update request_line set cost_centre_code = null where request_no = :n"), {"n": request})
-    assert budget.check_order(shop, no, TODAY) == []
+    # Then the Autopilot does not stop it for a budget it does not have: it is held for its release, with no stop task
+    assert shop.execute(text("select state from autopilot_po_release where po_no = :n"), {"n": no}).scalar() == "held"
+    assert shop.execute(text("select count(*) from task where kind = 'autopilot_stop'")).scalar() == 0
+    assert not exceptions.collect(shop, TODAY, exception_cases._calendar(shop))  # noqa: SLF001
+
+
+def test_an_order_for_a_persons_request_is_still_stopped_when_its_budget_is_short(shop):  # noqa: F811
+    # Given an order for a person's request whose budget is short: the budget stops it as before
+    no, _finance, _second = _short_budget_order(shop)
+    assert not budget.order_unbudgeted(shop, no)
+    assert (
+        shop.execute(text("select state from autopilot_po_release where po_no = :n"), {"n": no}).scalar() == "stopped"
+    )

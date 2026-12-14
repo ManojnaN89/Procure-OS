@@ -762,22 +762,11 @@ ADD_BUDGET = (
     "Add budget",
     "#/close?adjust=true",
 )
-# An order from stock levels has no budget check (`approvals/budget.py` `unbudgeted`), so the stop has no budget row for
-# Finance to add to: say so, rather than send them to a budget that cannot free it.
-NO_BUDGET_ROW = (
-    "No budget check applies to this order (stock from the plan), so a budget adjustment does not free it: "
-    "tell the administrator",
-    None,
-    None,
-)
 
 
-def _stop_fix(code: str | None, checks: list[dict[str, Any]]) -> tuple[str | None, str | None, str | None]:
+def _stop_fix(code: str | None) -> tuple[str | None, str | None, str | None]:
     """The owner's next step, its button and where it goes, for the reasons that have one."""
-    if code != "no_budget":
-        return None, None, None
-    evidence = next((c.get("evidence") or {} for c in checks if c.get("code") == code), {})
-    return ADD_BUDGET if evidence.get("budget") else NO_BUDGET_ROW
+    return ADD_BUDGET if code == "no_budget" else (None, None, None)
 
 
 def _is(owner: int, user_id: int) -> bool:
@@ -794,8 +783,8 @@ def _autopilot_stops(db: Session) -> Iterator[Stuck]:
 
     rows = _rows(
         db,
-        "select t.id, t.title, t.assignee, t.payload, t.created_at, t.case_key, l.id as log_id, l.reason_code, l.checks "
-        "from task t left join lateral (select id, reason_code, checks from autopilot_log where task_id = t.id "
+        "select t.id, t.title, t.assignee, t.payload, t.created_at, t.case_key, l.id as log_id, l.reason_code "
+        "from task t left join lateral (select id, reason_code from autopilot_log where task_id = t.id "
         "and decision = 'stop' order by id desc limit 1) l on true "
         "where t.kind = 'autopilot_stop' and t.status in ('open', 'overdue') order by t.id",
     )
@@ -805,7 +794,7 @@ def _autopilot_stops(db: Session) -> Iterator[Stuck]:
         action, ref = str(p.get("action") or ""), str(subject.get("ref") or r["id"])
         page = STOP_RECORDS.get(str(subject.get("type")))
         record = f"#/{page}/{quote(ref, safe='')}" if page else None
-        fix, label, fix_link = _stop_fix(r["reason_code"], r["checks"] or [])
+        fix, label, fix_link = _stop_fix(r["reason_code"])
         review = "request.approve" if action == "request.create" else autopilot.ACTION_OWNERS.get(action, "po.create")
         act = str(p.get("permission") or review)
         role = str(p.get("owner_role") or "owner").replace("_", " ").capitalize()
