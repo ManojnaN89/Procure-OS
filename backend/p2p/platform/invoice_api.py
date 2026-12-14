@@ -484,6 +484,30 @@ def _ways(db: Session, invoice: dict[str, Any], release: dict[str, Any]) -> list
     )
 
 
+def _pending_releases(db: Session, no: str) -> list[dict[str, Any]]:
+    return _rows(
+        db,
+        "select id, summary from proposal where action = 'invoice.release_block' and status = 'pending' "
+        "and payload->>'invoice' = :n",
+        n=no,
+    )
+
+
+def may_decide_price(db: Session, user_id: int, *, price_hold: bool, pending: bool) -> bool:
+    """The buyer's call on a price hold: it must be one, with no acceptance already waiting, and the person may create orders."""
+    return price_hold and not pending and can_anywhere(db, user_id, "po.create")
+
+
+def can_decide_price_on(db: Session, user_id: int, no: str) -> bool:
+    """`can_decide_price` of the invoice record, asked without building the record."""
+    found = _rows(db, "select no, status, payment_block, block_reason from invoice where no = :n", n=no)
+    if not found:
+        return False
+    pending = bool(_pending_releases(db, no))
+    held_why = _block_why(db, found[0], pending)
+    return may_decide_price(db, user_id, price_hold=bool(held_why and held_why["code"] == PRICE_CAUSE), pending=pending)
+
+
 @router.get("/invoices/{no}")
 def get_invoice(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     if not invoices.can_read(db, ctx.user_id, no):
@@ -521,12 +545,7 @@ def get_invoice(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         "left join tolerance_version v on v.version = m.tolerance_version where m.invoice_no = :n order by m.id",
         n=no,
     )
-    pending = _rows(
-        db,
-        "select id, summary from proposal where action = 'invoice.release_block' and status = 'pending' "
-        "and payload->>'invoice' = :n",
-        n=no,
-    )
+    pending = _pending_releases(db, no)
     documents = _rows(
         db,
         """
@@ -694,7 +713,7 @@ def get_invoice(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         and i["payment_block"] != "duplicate"
         and not pending
         and not price_hold,
-        "can_decide_price": price_hold and not pending and can_anywhere(db, ctx.user_id, "po.create"),
+        "can_decide_price": may_decide_price(db, ctx.user_id, price_hold=price_hold, pending=bool(pending)),
         "ways_to_clear": _ways(db, i, release) if price_hold else [],
         "can_authorise": can_authorise,
         "can_approve": can_approve,

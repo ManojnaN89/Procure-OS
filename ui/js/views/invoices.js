@@ -666,6 +666,12 @@ const InvoicesView = {
     return input.value === input.defaultValue ? input.dataset.exactPrice : input.value;
   },
 
+  // A line is ready for the totals preview only when order, line, quantity and price are all there and are numbers.
+  previewReady(line) {
+    const number = (value) => value != null && String(value).trim() !== "" && Number.isFinite(Number(value)) && Number(value) >= 0;
+    return Boolean(line.po_no) && number(line.po_line_no) && number(line.qty) && number(line.unit_price);
+  },
+
   async reviewDraft(id, box, preview, { current, onDismiss }) {
     box.innerHTML = UI.skeletonRows(4, "Loading invoice fields");
     preview.innerHTML = UI.skeletonRows(4, "Loading the source document");
@@ -958,14 +964,15 @@ const InvoicesView = {
     let timer;
     let previewTurn = 0;
     const previewTotals = () => {
-      clearTimeout(timer);
-      const turn = ++previewTurn;
       const gstin = box.querySelector("#invBG").value.trim();
       const place = /^[0-9]{2}/.test(gstin) ? gstin.slice(0, 2) : "";
       const placeName = ready.find((line) => line.place_of_supply === place)?.place_of_supply_name;
       box.querySelector("#invPlace").value = place ? placeName || place : "No data yet";
       const lines = selectedLines();
-      if (!lines.length || lines.some((row) => row.unit_price === "")) {
+      if (lines.length && !lines.every((row) => this.previewReady(row))) return; // still typing: keep the last totals
+      clearTimeout(timer);
+      const turn = ++previewTurn;
+      if (!lines.length) {
         showTotals(null);
         return;
       }

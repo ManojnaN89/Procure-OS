@@ -831,8 +831,13 @@ def order_price_variance(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     return price_measures.order_preview(db, no)
 
 
-@router.get("/invoices/{no}/price-variance", dependencies=[Depends(require_any(*INVOICES))])
+@router.get("/invoices/{no}/price-variance")
 def invoice_price_variance(no: str, db: Db, ctx: Ctx) -> dict[int, price_measures.Variance]:
+    # an invoice permission, or the buyer who may decide this invoice's price hold (the page they are sent to)
+    if not any(can_anywhere(db, ctx.user_id, a) for a in INVOICES) and not invoice_api.can_decide_price_on(
+        db, ctx.user_id, no
+    ):
+        raise refused(*INVOICES)
     return price_measures.invoice_preview(db, no, business_today())
 
 
