@@ -268,7 +268,6 @@ def plan(
             key = stock.item_code, stock.location_code
             lead = lead_override.get(key, info[stock.item_code]["default_lead_days"]) or 0
             restock.evidence[key] = _restock_evidence(stock, usage.get(key), int(lead))
-    department = drafts.planning_department(db)
     groups: dict[tuple[str, str, str], list[DraftLine]] = {}
     for line in candidates:
         key = (line.item_code, line.location_code)
@@ -323,9 +322,9 @@ def plan(
                 stock_status=line.status,
                 stock_qty=need,
                 est_source=estimate.source,
-                cost_centre_code=drafts.cost_centre(db, department, line.location_code),
             )
         )
+    department = drafts.planning_department(db)
     requests = [
         DraftRequest(
             loc,
