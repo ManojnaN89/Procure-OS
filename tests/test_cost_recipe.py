@@ -200,7 +200,7 @@ def test_the_search_call_resumes_a_paused_turn_and_returns_the_json_and_the_page
     def handler(r: httpx2.Request) -> httpx2.Response:
         body = json.loads(r.content)
         seen.append(body)
-        assert body["tools"][0]["type"] == "web_search_20260318" and "format" not in body["output_config"]
+        assert body["tools"][0]["type"] == "web_search_20250305" and "format" not in body["output_config"]
         if len(seen) == 1:
             return _message(SEARCHED, "pause_turn")
         return _message([{"type": "text", "text": 'Found it: {"found": true, "change_pct": 8} done'}], "end_turn")
