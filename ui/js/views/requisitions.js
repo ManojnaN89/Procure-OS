@@ -1335,25 +1335,37 @@ const RequisitionsView = {
     }
   },
 
+  /** How many of the created requests were approved, are waiting for approval, or are still drafts. */
+  replenishCounts(requests) {
+    return { approved: requests.filter((q) => q.outcome === "approved").length,
+      waiting: requests.filter((q) => q.outcome === "submitted").length,
+      drafts: requests.filter((q) => !q.outcome) };
+  },
+
+  /** The outcome in words. The toast lists only the parts that happened; the panel always gives the first two counts.
+   * The reasons for drafts go in brackets only when there are some. */
+  replenishWords(requests, forPanel) {
+    const { approved, waiting, drafts } = this.replenishCounts(requests);
+    const reasons = [...new Set(drafts.map((q) => q.submit_error).filter(Boolean))];
+    const left = drafts.length && `${plural(drafts.length, "request")} left as drafts${forPanel && reasons.length ? ` (${reasons.join("; ")})` : ""}`;
+    if (forPanel) return [`${approved} approved automatically`, `${waiting} waiting for approval`, left].filter(Boolean).join(", ");
+    return [approved && `${approved} approved automatically`, waiting && `${waiting} waiting for approval`, left].filter(Boolean).join(" · ");
+  },
+
   async createDrafts() {
     const panel = document.getElementById("replenishPanel");
     panel.innerHTML = `<div class="panel u-mb-3">${UI.loadingState(2, "Creating the requests…")}</div>`;
     try {
       const r = await API.runReplenishment(false);
       if (!document.getElementById("replenishPanel")) return;
-      const approved = r.requests.filter((q) => q.outcome === "approved").length;
-      const waiting = r.requests.filter((q) => q.outcome === "submitted").length;
-      const drafts = r.requests.filter((q) => !q.outcome);
+      const { drafts } = this.replenishCounts(r.requests);
       const created = r.requests.filter((q) => q.no);
-      const summary = [approved && `${approved} approved automatically`, waiting && `${waiting} waiting for approval`,
-        drafts.length && `${drafts.length} left as drafts`].filter(Boolean).join(" · ");
+      const summary = this.replenishWords(r.requests, false);
       const first = created[0];
       UI.toast(first ? `Request ${first.no}${created.length > 1 ? ` and ${created.length - 1} more` : ""} created · ${summary}`
         : "Stock levels checked · No requests created", drafts.some((q) => q.submit_error) ? "warning" : "success",
       first ? this.highlightHref(first.no) : "#/requisitions");
-      panel.innerHTML = `<div class="u-mb-3">${UI.callout("success", "", `
-        Created ${plural(r.requests.length, "request")}:
-        ${approved} approved automatically, ${waiting} waiting for approval${drafts.length ? `, ${drafts.length} left as drafts (${this.esc(drafts[0].submit_error || "")})` : ""}.`)}
+      panel.innerHTML = `<div class="u-mb-3">${UI.callout("success", "", `Created ${plural(r.requests.length, "request")}${r.requests.length ? `: ${this.esc(this.replenishWords(r.requests, true))}` : ""}.`)}
       </div>`;
       await this.loadList();
     } catch {

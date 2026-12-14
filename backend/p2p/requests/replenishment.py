@@ -468,6 +468,8 @@ def run(
     db.commit()
     if tenant and managed and demand_ids:
         demand_list.finish_replenishment(db, tenant, list(demand_ids.values()), now=now, submit=submit)
+        if submit:
+            drafts.record_outcomes(db, requests)  # the managed path submits by itself, so read what happened
     elif submit and tenant:
         drafts.submit(db, tenant, requests, actor, as_of)
     return result
