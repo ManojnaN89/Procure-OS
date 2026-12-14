@@ -589,6 +589,12 @@ class Co8(t.Co7):
         Returns (order, its respond link, its order mail)."""
         since = self.mark()
         lm = self.link_mark()
+        # SP-01 has one approved supplier: the company marks it single source (the Admin's setting), so it is bought
+        # without quotations (D37); an order bought on one quotation is stopped by Autopilot (too few quotes)
+        single = self.call(self.holders("admin")[0], "PUT", f"/api/setup/single-source/{Q_ITEM}",
+                           {"supplier_code": Q_SUP, "reason": "SUP-006 is the only approved supplier of this spare"})  # fmt: skip
+        check(single.status_code == 200, f"{label}: marking {Q_ITEM} single source answered {single.status_code} {single.text[:200]}",
+              "medium")  # fmt: skip
         req = self.ask(check, Q_ITEM, Q_QTY, Q_NEED, label)
         orders = sorted({x["po_no"] for x in self.lines_ordered(req)}) if req else []
         if req and not orders:
@@ -612,7 +618,10 @@ class Co8(t.Co7):
                 self.work()
         if str(self.po_row(po).get("status")) not in ("sent", "acknowledged") and not self.release_held(po):
             r = self.send(po)
-            check(r.status_code == 200, f"{label}: sending {po} answered {r.status_code} {r.text[:200]}", "medium")
+            from p2p.orders import autopilot_release
+            rel = autopilot_release.find(self.db, po, 1)
+            check(r.status_code == 200, f"{label}: sending {po} answered {r.status_code} {r.text[:200]}; release "
+                  f"{rel and {k: rel[k] for k in ('state', 'reason_code', 'available_at')}}, order {self.po_row(po).get('status')}", "medium")
         mail = self.last_order_mail(po, since)
         token = self.token_in(mail) if mail else None
         if token is None:
