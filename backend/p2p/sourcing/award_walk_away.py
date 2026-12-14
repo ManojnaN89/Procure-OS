@@ -30,7 +30,12 @@ def for_rfq(db: Session, rfq_no: str, today: date) -> dict[int, Decimal]:
         for i in items
         if i["plan"]
         and (i["plan"]["ask"] or i["plan"]["walk_away_set"] or i["plan"]["target_basis"] == "cost_recipe")
-        and (i["suggested"] or int(i["line"]) in buyer_set or int(i["line"]) in asked or i["plan"]["target_basis"] == "cost_recipe")
+        and (
+            i["suggested"]
+            or int(i["line"]) in buyer_set
+            or int(i["line"]) in asked
+            or i["plan"]["target_basis"] == "cost_recipe"
+        )
     }
 
 
