@@ -42,6 +42,7 @@ class Recipe:
     effective_from: date | None
     effective_to: date | None
     reason: str | None = None
+    decided_by: str | None = None  # who confirmed it (empty for a proposal)
 
     @property
     def parts(self) -> list[formula.Driver]:
@@ -55,7 +56,7 @@ class Recipe:
             "fixed_share": str(self.fixed_share),
             "effective_from": self.effective_from.isoformat() if self.effective_from else None,
             "effective_to": self.effective_to.isoformat() if self.effective_to else None,
-            "reason": self.reason,
+            "reason": self.reason, "decided_by": self.decided_by,
         }  # fmt: skip
 
 
@@ -64,7 +65,7 @@ def _recipe(row: Any) -> Recipe:
     scope = "item" if m["item_code"] else "category"
     return Recipe(
         m["id"], scope, m["item_code"] or m["category_code"], m["version"], m["status"], m["source"], list(m["drivers"]),
-        m["fixed_share"], m["effective_from"], m["effective_to"], m["reason"],
+        m["fixed_share"], m["effective_from"], m["effective_to"], m["reason"], m["decided_by"],
     )  # fmt: skip
 
 

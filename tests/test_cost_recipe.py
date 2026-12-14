@@ -453,6 +453,7 @@ def test_a_buyer_proposes_confirms_checks_and_applies_and_each_write_leaves_an_a
     proposed = client.post("/api/cost-recipes/item/B/propose", headers=buyer)
     assert proposed.status_code == 200 and proposed.json()["proposed"]["status"] == "proposed"
     assert proposed.json()["in_force"] is None
+    assert proposed.json()["proposed"]["decided_by"] is None  # nobody has confirmed it yet
     waiting = client.get(f"/api/rfqs/{rfq}/lines/1/cost-suggestion", headers=buyer).json()
     assert (waiting["status"], waiting["reason"]) == ("no_market_check", "recipe_not_confirmed")
 
@@ -461,6 +462,7 @@ def test_a_buyer_proposes_confirms_checks_and_applies_and_each_write_leaves_an_a
     )
     assert confirmed.status_code == 200 and confirmed.json()["in_force"]["status"] == "confirmed"
     assert confirmed.json()["in_force"]["source"] == "ai" and confirmed.json()["proposed"] is None
+    assert confirmed.json()["in_force"]["decided_by"] == sod.user(logins["buyer"]).identity  # the confirmer is shown
     assert client.get(f"/api/rfqs/{rfq}/lines/1/cost-suggestion", headers=buyer).json()["reason"] == "no_data"
 
     checked = client.post(f"/api/rfqs/{rfq}/lines/1/cost-suggestion/check", headers=buyer).json()

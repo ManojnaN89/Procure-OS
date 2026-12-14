@@ -393,11 +393,30 @@ function suggestionFrom(got, today) {
 }
 
 /**
+ * The negotiation map's prices are landed (the quote's freight and packing shared into each unit). The target and the
+ * walk-away are on the net unit price, as the last price paid is (owner, 14 Dec), and freight counts once per supplier
+ * order in the plan. So when the comparison gives a lane's net price, the lane is read at that price; its first quote
+ * moves by the same charge share (a revision keeps its quote's freight). Without the comparison the lane is as it came.
+ */
+function netLanes(items, comparison) {
+  const net = new Map();
+  for (const line of comparison?.lines || []) for (const offer of line.offers || []) net.set(`${line.rfq_line_no}:${offer.supplier_code}`, offer.net_price);
+  if (!net.size) return items;
+  return items.map((item) => ({ ...item, lanes: item.lanes.map((lane) => {
+    const price = net.get(`${item.line}:${lane.supplier}`);
+    if (!lane.now || price == null) return lane;
+    const share = diff(lane.now, price);
+    return { ...lane, now: price, first: lane.first ? diff(lane.first, share) : lane.first };
+  }) }));
+}
+
+/**
  * Today's GET /api/rfqs/{no}/negotiation to the view-model. With `comparison` (the `comparison` of GET /api/rfqs/{no}) the
  * whole-RFQ award plan is filled in; with `suggestions` (item line to the answer of GET .../lines/{line}/cost-suggestion)
  * each item has its market check. Without them those parts are left out.
  */
-export function toViewModel(data, { sender = null, comparison = null, suggestions = {}, today = null } = {}) {
+export function toViewModel(raw, { sender = null, comparison = null, suggestions = {}, today = null } = {}) {
+  const data = { ...raw, items: netLanes(raw.items, comparison) };
   const steps = data.rounds?.steps || [];
   const limit = data.rounds?.limit || 2;
   const final = data.items.some((item) => item.lanes.some((lane) => lane.outcome)) ||

@@ -416,3 +416,13 @@ test("the cost suggestion fills the item and Use suggestion posts the apply call
   same(await v2.liveActions(model).useSuggestion("1"), { ok: true });
   same(calls, [["/api/rfqs/RFQ-1/lines/1/cost-suggestion/apply", {}]]);
 });
+
+test("with the comparison the prices read net of freight, like the target and the walk-away; the first quote moves with them", () => {
+  const model = v2.toViewModel(finalData(), { comparison: comparison() });
+  const rows = Object.fromEntries(model.items[0].rows.map((r) => [r.supplierId, r]));
+  same([rows.S1.current, rows.S1.first, rows.S1.gapToLead], ["870.00", "917.00", "0.00"], "the lane's landed 880 / 927 less its 10 of freight and packing");
+  same([rows.S2.current, rows.S2.first, rows.S2.gapToLead], ["945.00", "936.50", "75.00"]);
+  assert.equal(rows.S1.gapToTarget, "-5.16", "against the target 875.16");
+  const landed = v2.toViewModel(finalData());
+  assert.equal(landed.items[0].rows.find((r) => r.supplierId === "S1").current, "880.00", "no comparison: as it came");
+});
