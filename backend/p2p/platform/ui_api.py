@@ -2517,7 +2517,7 @@ def enter_rfq_quote(
             min_order_value=_decimal(payload["min_order_value"], "min_order_value")
             if payload.get("min_order_value") not in (None, "")
             else None,
-            all_or_none=payload.get("all_or_none") is True,
+            all_or_none=payload["all_or_none"] is True if "all_or_none" in payload else None,
             price_basis=payload.get("price_basis") or "firm",
             price_metal=payload.get("price_metal") or None,
             price_base_rate=_decimal(payload["price_base_rate"], "price_base_rate")

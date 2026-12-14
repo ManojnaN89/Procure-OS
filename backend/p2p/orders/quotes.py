@@ -112,8 +112,9 @@ class QuoteInput:
     sender_auth: dict[str, Any] | None = None  # the mail's sender authentication; None for a typed quote
     received_on: date | None = None  # an emailed quote: the business date the mail was stored (OP-4)
     remarks: str | None = None
+    # The supplier's conditions. Left unset (None), a revision keeps the previous revision's; give 0 or False to drop one.
     min_order_value: Decimal | None = None  # the least goods value, before GST, the supplier will supply
-    all_or_none: bool = False  # every item it quoted, or none of them
+    all_or_none: bool | None = None  # every item it quoted, or none of them
 
 
 def preview(db: Session, rfq_no: str, data: QuoteInput) -> dict[str, Any]:
@@ -338,13 +339,21 @@ def _enter_quote(
         if data.channel == "email"
         else {"method": "login", "user": int(actor.id) if str(actor.id).isdigit() else actor.id}
     )
-    revision = (
+    last = (
         db.execute(
-            text("select coalesce(max(revision), 0) from quote where rfq_no = :r and supplier_code = :s"),
+            text(
+                "select revision, min_order_value, all_or_none from quote "
+                "where rfq_no = :r and supplier_code = :s order by revision desc limit 1"
+            ),
             {"r": rfq_no, "s": data.supplier_code},
-        ).scalar_one()
-        + 1
+        )
+        .mappings()
+        .first()
     )
+    revision = (last["revision"] if last else 0) + 1
+    # a revision that does not state the supplier's conditions keeps the ones it had
+    min_order_value = data.min_order_value if data.min_order_value is not None or not last else last["min_order_value"]
+    all_or_none = data.all_or_none if data.all_or_none is not None else bool(last and last["all_or_none"])
     quote_no = f"{rfq_no}-{data.supplier_code}-R{revision}"
     db.execute(
         text(
@@ -386,8 +395,8 @@ def _enter_quote(
             "pm": (data.price_metal or "").strip().lower() or None,
             "pr": data.price_base_rate,
             "pu": (data.price_base_uom or "").strip() or None,
-            "mov": data.min_order_value,
-            "aon": data.all_or_none,
+            "mov": min_order_value,
+            "aon": all_or_none,
         },
     )
     for line in data.lines:
@@ -688,11 +697,17 @@ def _rank_line(good: list[Offer], rule: sel.SelectionRule, vendors: _VendorScore
     return good, sel.tie_reason(ranked, rule)
 
 
+def _charges_counted(o: Offer, gst_reg_type: str | None, credit: bool) -> Decimal:
+    """The offer's share of the quote's charges, with the GST on it at the line's own rate only without input credit."""
+    rate = Decimal(0) if credit else sel.charged_rate(o.gst_rate, gst_reg_type)
+    return o.charges + quote_tax(Decimal(0), o.charges, rate)
+
+
 def _split_offer(o: Offer, moq: Decimal | None, gst_reg_type: str | None, credit: bool) -> sel.SplitOffer:
     """An offer as the split arithmetic sees it: GST counted on the goods and the charges only without input credit."""
     rate = Decimal(0) if credit else sel.charged_rate(o.gst_rate, gst_reg_type)
     return sel.SplitOffer(
-        o.supplier_code, o.net_price, rate, o.qty_offered, moq, o.charges + quote_tax(Decimal(0), o.charges, rate)
+        o.supplier_code, o.net_price, rate, o.qty_offered, moq, _charges_counted(o, gst_reg_type, credit)
     )
 
 
@@ -1290,7 +1305,15 @@ def comparison(
                 supplier_allocation=supplier_allocation,
             )
         )
-    terms = award_plan.terms_of(quotes, split_inputs, {q["supplier_code"]: _quote_charges(q) for q in quotes})
+    terms = award_plan.terms_of(
+        quotes,
+        {
+            q["supplier_code"]: sum(
+                (_charges_counted(o, registration[q["no"]], credit) for o in of_quote.get(q["no"], [])), Decimal(0)
+            )
+            for q in quotes
+        },
+    )
     walk = dict(walk_aways or {})
     for x in result_lines:
         x.walk_away = walk.get(x.rfq_line_no)

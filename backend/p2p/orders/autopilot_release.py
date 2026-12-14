@@ -960,7 +960,12 @@ def override_selection(
                 regret_notes=False,
             )
             if result.proposal_id:
-                raise ReleaseError("Use the existing approval for a quote-count exception")
+                db.rollback()  # the order, its decisions and the lapsed awards stay as they were
+                raise ReleaseError(
+                    "This choice needs the Manager's approval (a price above the walk-away, a quote that fails a "
+                    "must-have, or too few quotes). Select the supplier on the RFQ page with a reason instead",
+                    422,
+                )
             writer.commit()
     _change(db, release, "stopped", reason_code="supplier_choice_changed")
     recommendation = release["basis"]["recommendation"]

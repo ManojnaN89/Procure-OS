@@ -5,7 +5,8 @@ reason and the Manager's approval.
 
 The worked example is the owner's copper, bearing and gasket (Shree, Pune and Deccan), before and after round 2."""
 
-from datetime import date
+import json
+from datetime import date, datetime, time
 from decimal import Decimal
 
 import pytest
@@ -15,8 +16,12 @@ from test_orders import TODAY, _logins, shop  # noqa: F401 - fixtures
 from test_sourcing import Outbox, _auto_send, _request, _source, db, outbox  # noqa: F401 - fixtures
 
 from p2p.formulas import selection as sel
-from p2p.orders import quotes, selection_rule
+from p2p.formulas.calendar import IST
+from p2p.orders import autopilot_release, quotes, selection_rule
+from p2p.orders import service as ordering
 from p2p.platform import proposals, sod
+from p2p.sourcing import award_walk_away, negotiation_walk_away
+from p2p.sourcing.autopilot_buying import comparison_basis
 
 D = Decimal
 BUYER = sod.user(90007)  # a buyer who is nobody else in the test company, so the Manager may approve
@@ -319,6 +324,12 @@ def _rfq(shop: Session, outbox: Outbox) -> str:
             ),
             {"po": f"OLD-{code}", "i": code, "p": LAST_PAID[code]},
         )
+    shop.execute(  # every line is worth negotiating, so each has the walk-away of the owner's example
+        text(
+            "insert into org_setting (key, value) values ('negotiation_line_value', '1') "
+            "on conflict (key) do update set value = excluded.value"
+        )
+    )
     shop.commit()
     request = _request(
         shop,
@@ -613,3 +624,159 @@ def test_an_item_never_bought_here_has_no_walk_away_for_an_award(shop: Session, 
     assert comp.lines[0].walk_away is None
     done = quotes.award(shop, rfq, {1: "S2"}, BUYER, reason="Pune has stock", as_of=TODAY)
     assert done.proposal_id is None and done.awarded == {1: "S2"}
+
+
+def test_a_revision_that_states_no_conditions_keeps_the_previous_ones(shop: Session, outbox: Outbox) -> None:
+    rfq = _round_two(shop, outbox, min_order_value=D("50000"), all_or_none=True)
+
+    _quote(shop, rfq, "S3", {2: "419", 3: "17.50"})  # Deccan's second round says nothing of its conditions
+
+    row = shop.execute(
+        text("select revision, min_order_value, all_or_none from quote where rfq_no = :n and supplier_code = 'S3' "
+             "order by revision"), {"n": rfq},
+    ).all()  # fmt: skip
+    assert [tuple(r) for r in row] == [(1, D("50000.00"), True), (2, D("50000.00"), True)]
+
+
+def test_a_revision_that_states_its_conditions_replaces_them(shop: Session, outbox: Outbox) -> None:
+    rfq = _round_two(shop, outbox, min_order_value=D("50000"), all_or_none=True)
+
+    _quote(shop, rfq, "S3", {2: "419", 3: "17.50"}, min_order_value=D("0"), all_or_none=False)
+
+    row = shop.execute(
+        text("select min_order_value, all_or_none from quote where no = :n"), {"n": f"{rfq}-S3-R2"}
+    ).one()
+    assert tuple(row) == (D("0.00"), False)
+
+
+def test_a_first_quote_with_no_conditions_has_none(shop: Session, outbox: Outbox) -> None:
+    rfq = _round_two(shop, outbox)
+
+    row = shop.execute(
+        text("select min_order_value, all_or_none from quote where no = :n"), {"n": f"{rfq}-S1-R1"}
+    ).one()
+    assert tuple(row) == (None, False)
+
+
+def test_the_plan_taxes_a_suppliers_freight_at_each_items_own_rate_as_the_comparison_does(
+    shop: Session, outbox: Outbox
+) -> None:
+    rfq = _rfq(shop, outbox)
+    selection_rule.save_rule(shop, sod.user(1), effective_from=TODAY, input_credit=False, note="GST counted")
+    shop.execute(text("update item set gst_rate_before = 5, gst_rate_after = 5 where code in ('BR', 'GK')"))
+    shop.commit()
+    quotes.enter_quote(
+        shop,
+        rfq,
+        quotes.QuoteInput(
+            supplier_code="S1",
+            valid_until=date(2026, 12, 31),
+            freight=D("3000"),
+            lines=[
+                quotes.QuoteLineInput(1, D("875"), D("18"), delivery_days=5),
+                quotes.QuoteLineInput(2, D("420"), D("5"), delivery_days=5),
+                quotes.QuoteLineInput(3, D("18"), D("5"), delivery_days=5),
+            ],
+        ),
+        sod.user(1),
+    )
+
+    comp = quotes.planned_comparison(shop, rfq, TODAY)
+
+    got = comp.award_plan
+    assert got is not None and got["recommended"] is not None
+    (shown,) = got["recommended"]["suppliers"]
+    compared = next(s["total_compared"] for s in comp.suppliers if s["supplier_code"] == "S1")
+    # the freight is shared over the items by value and each share taxed at its own rate (18, 5 and 5 percent), not all
+    # of it at 18 percent: the plan and the comparison agree to the rupee
+    assert abs(D(shown["total"]) - compared) < D("0.05")
+    assert comp.plan_terms["S1"].fixed == D("3451.99")  # 3,000 plus 451.99 of GST
+
+
+# ---- only a negotiated line has a walk-away ---------------------------------------------------------------------------
+
+
+def _negotiated(shop: Session, rfq: str, how: str) -> None:
+    """Make line 1 (the copper) negotiated in one of the three ways, or leave it a direct buy."""
+    if how == "abc":
+        shop.execute(text("update item set abc_class = 'A' where code = 'CU'"))
+    elif how == "buyer":
+        negotiation_walk_away.change(
+            shop, rfq, negotiation_walk_away.ChangeRequest(line=1, price=D("950"), reason="our limit"),
+            sod.user(_logins(shop)["buyer"]), TODAY,
+        )  # fmt: skip
+    elif how == "round":
+        quote_no = f"{rfq}-S1-R1"
+        shop.execute(
+            text(
+                "insert into rfq_counter_offer (rfq_no, supplier_code, round, base_quote_no, targets, sent_by, sent_at, "
+                "reply_by, response, responded_at) values (:n, 'S1', 1, :q, cast('{\"1\": \"900\"}' as jsonb), 'user:1', now(), :d, 'decline', now())"
+            ),
+            {"n": rfq, "q": quote_no, "d": TODAY},
+        )
+    shop.commit()
+
+
+@pytest.mark.parametrize(("how", "gated"), [("none", False), ("abc", True), ("buyer", True), ("round", True)])
+def test_only_a_negotiated_line_has_a_walk_away_and_a_direct_buy_is_awarded_at_any_price(
+    shop: Session, outbox: Outbox, how: str, gated: bool
+) -> None:
+    rfq = _rfq(shop, outbox)
+    shop.execute(  # no line or RFQ is worth negotiating by its value; the copper is dear against 858 last paid
+        text("insert into org_setting (key, value) values ('negotiation_line_value', '100000000'), "
+             "('negotiation_rfq_value', '100000000') on conflict (key) do update set value = excluded.value")
+    )  # fmt: skip
+    _quote(shop, rfq, "S1", {1: "1100", 2: "420", 3: "18"})
+    _quote(shop, rfq, "S2", {1: "1150", 2: "418", 3: "22"})
+    _negotiated(shop, rfq, how)
+
+    walk = award_walk_away.for_rfq(shop, rfq, TODAY)
+    done = quotes.award(shop, rfq, {1: "S1"}, BUYER, reason="the copper is needed", as_of=TODAY)
+
+    assert (1 in walk) is gated
+    assert (done.proposal_id is not None) is gated  # gated: the Manager decides; otherwise it is awarded
+    if not gated:
+        assert done.awarded == {1: "S1"}
+
+
+def test_changing_an_autopilot_order_to_a_supplier_above_the_walk_away_is_refused_in_words_and_changes_nothing(
+    shop: Session, outbox: Outbox
+) -> None:
+    rfq = _round_two(shop, outbox)
+    assert quotes.award(shop, rfq, {1: "S1", 2: "S3", 3: "S3"}, BUYER, as_of=TODAY).complete
+    tenant, now = shop.info["slug"], datetime.combine(TODAY, time(12), IST)
+    ordering.order_request(shop, tenant, "R-PLAN", sod.user(1), as_of=TODAY, consolidate=False, now=now)
+    po = shop.execute(text("select * from po where supplier_code = 'S1'")).mappings().one()
+    shop.execute(
+        text(
+            "insert into autopilot_po_release (po_no, version, case_keys, basis, policy_revision, drafted_at, "
+            "available_at, state) values (:n, :v, '{}', cast(:b as jsonb), 1, :at, :at, 'held')"
+        ),
+        {
+            "n": po["no"],
+            "v": po["version"],
+            "at": now,
+            "b": json.dumps(comparison_basis(shop, dict(po), TODAY), default=str),
+        },
+    )
+    shop.commit()
+    buyer = sod.user(_logins(shop)["buyer"])
+    choice = [{"rfq_no": rfq, "line_no": 1, "supplier_code": "S2", "qty": D(200)}]  # Pune's copper is 910 over 900.90
+
+    with pytest.raises(autopilot_release.ReleaseError, match="needs the Manager's approval") as raised:
+        autopilot_release.override_selection(
+            shop, tenant, po["no"], po["version"], buyer, "Pune has stock", choice, now=now
+        )
+
+    assert raised.value.status == 422
+    assert "quote-count" not in str(raised.value)
+    assert shop.execute(text("select status from po where no = :n"), {"n": po["no"]}).scalar_one() == po["status"]
+    awards = shop.execute(
+        text("select supplier_code, lapsed_at is null from award where rfq_no = :n and rfq_line_no = 1"), {"n": rfq}
+    ).all()
+    assert [tuple(a) for a in awards] == [("S1", True)]
+    assert (
+        shop.execute(text("select state from autopilot_po_release where po_no = :n"), {"n": po["no"]}).scalar_one()
+        == "held"
+    )
+    assert shop.execute(text("select count(*) from proposal where action = 'rfq.award_short'")).scalar_one() == 0
