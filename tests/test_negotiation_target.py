@@ -190,7 +190,9 @@ def test_a_cheaper_quote_for_part_of_the_quantity_sets_the_target_of_a_new_item(
     plan = item["plan"]
     assert (plan["walk_away"], plan["target"], plan["target_basis"], plan["ask"]) == ("178.50", "170.00", "quote", None)
     assert plan["basis_ref"]["supplier"] == "S2" and plan["saving_at_ask"] is None
-    assert item["open"] and item["can_draft"] and item["ask"] == {"kind": "best_final", "price": "170.00"}
+    assert (
+        item["open"] and item["can_draft"] and item["ask"] == {"kind": "best_final", "price": None}
+    )  # 170.00 is S2's quote: never sent
 
 
 def test_an_item_with_one_quote_and_no_reference_has_no_target(shop: Session, outbox: Outbox) -> None:

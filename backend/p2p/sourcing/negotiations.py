@@ -429,10 +429,13 @@ def respond(
         raise NegotiationError(f"The supplier can still answer until {offer['reply_by']:%d %b %Y}.")
     if not quotes.quoted_on_time(db, no, supplier, rfq["due_date"]):
         raise NegotiationError("This counter-offer has expired. Ask the buyer to open another round.")
-    if db.execute(
-        text("select 1 from rfq_counter_offer where rfq_no = :n and round > :r limit 1"),
-        {"n": no, "r": offer["round"]},
-    ).first():
+    if (
+        entry is None
+        and db.execute(  # the buyer may still record a late reply of an earlier round
+            text("select 1 from rfq_counter_offer where rfq_no = :n and round > :r limit 1"),
+            {"n": no, "r": offer["round"]},
+        ).first()
+    ):
         raise NegotiationError("A newer negotiation round has superseded this counter-offer.")
     if answer.action not in ("accept", "revise", "decline") or (answer.prices and answer.action != "revise"):
         raise NegotiationError("Choose Accept, Revise or Decline.", 422)
@@ -536,7 +539,7 @@ def record_late(
         raise NegotiationError("A buyer must record a late reply.", 403)
     row = db.execute(
         text(
-            "select r.delivery_location, c.supplier_code from rfq r join rfq_counter_offer c on c.rfq_no = r.no "
+            "select r.delivery_location, c.supplier_code, c.round from rfq r join rfq_counter_offer c on c.rfq_no = r.no "
             "where r.no = :n and c.id = :i"
         ),
         {"n": no, "i": offer_id},
@@ -547,10 +550,11 @@ def record_late(
     quote_no = respond(db, no, row[1], offer_id, answer, actor, now, entry=entry)
     for draft in db.execute(  # the emailed copy waiting as "Reply to check" is now dealt with
         text(
-            "select id from quote_draft where rfq_no = :n and supplier_code = :s and status = 'needs_person' "
-            "and problems::text like '%counter-offer has expired%'"
+            "select d.id from quote_draft d join email_message m on m.id = d.email_id "
+            "where d.rfq_no = :n and d.supplier_code = :s and d.status = 'needs_person' "
+            "and m.subject ilike :subject"
         ),
-        {"n": no, "s": row[1]},
+        {"n": no, "s": row[1], "subject": f"%[Counter-offer round {row[2]}]%"},
     ).scalars().all():  # fmt: skip
         db.execute(
             text(

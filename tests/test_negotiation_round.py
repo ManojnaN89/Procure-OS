@@ -6,23 +6,28 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 from test_negotiation_brief import _history
 from test_negotiation_tab import _free_band
-from test_orders import TODAY, _quote, _sent_rfq, shop  # noqa: F401 - fixture
+from test_orders import TODAY, _headers, _quote, _sent_rfq, shop  # noqa: F401 - fixture
 from test_rfq_negotiation import NOW, _opening_quote, _respond, _send
 from test_sourcing import Outbox, _sender, db, outbox  # noqa: F401 - fixtures
 
 from p2p.ai_steps import negotiation_round_message as round_words
+from p2p.formulas import message_leaks as leaks
 from p2p.formulas import negotiation as fig
 from p2p.formulas.calendar import IST
+from p2p.main import app
 from p2p.orders import quotes
 from p2p.platform import emails, permissions, sod
 from p2p.sourcing import negotiation_ask as ask
 from p2p.sourcing import negotiation_map, negotiation_review, negotiations
+from p2p.sourcing import negotiation_picks as picks_of
 
 D = Decimal
+client = TestClient(app)
 
 
 # ---- the age of the last price paid ---------------------------------------------------------------------------------
@@ -182,31 +187,99 @@ def test_only_someone_who_may_send_rfqs_records_a_late_reply(shop: Session, outb
     shop.rollback()
 
 
-def test_the_emailed_copy_waiting_as_a_reply_to_check_is_dealt_with_when_the_buyer_records_it(
-    shop: Session,
-    outbox: Outbox,  # noqa: F811
-) -> None:
-    # Given the supplier's late email was stored as a draft for a person
-    rfq = _opening_quote(shop, outbox)
-    offer = _send(shop, rfq)
+def _stored_mail(shop: Session, rfq: str, subject: str) -> int:
+    return int(
+        shop.execute(
+            text(
+                "insert into email_message (message_id, direction, from_addr, to_addr, subject, body_text, sent_at, "
+                "linked_type, linked_id) values (:m, 'in', 's1@supplier.example', 'p@x', :s, 'Revise 1=170', now(), "
+                "'rfq', :r) returning id"
+            ),
+            {"m": f"<{subject}@x>", "s": subject, "r": rfq},
+        ).scalar_one()
+    )
+
+
+def _draft_of(shop: Session, rfq: str, mail: int) -> None:
     shop.execute(
         text(
             "insert into quote_draft (rfq_no, supplier_code, email_id, status, problems) values "
-            "(:n, 'S1', 9001, 'needs_person', cast(:p as jsonb))"
+            "(:n, 'S1', :e, 'needs_person', cast(:p as jsonb))"
         ),
-        {"n": rfq, "p": '["This counter-offer has expired. Ask the buyer to open another round."]'},
+        {"n": rfq, "e": mail, "p": '["This counter-offer has expired. Ask the buyer to open another round."]'},
     )
+
+
+def test_the_emailed_copy_of_the_same_round_is_dealt_with_when_the_buyer_records_it_and_another_rounds_is_not(
+    shop: Session,
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    # Given the supplier's late emails of round 1 and of round 2 were stored as drafts for a person
+    rfq = _opening_quote(shop, outbox)
+    offer = _send(shop, rfq)
+    own = _stored_mail(shop, rfq, f"Re: [Counter-offer round 1] {rfq}")
+    other = _stored_mail(shop, rfq, f"Re: [Counter-offer round 2] {rfq}")
+    _draft_of(shop, rfq, own)
+    _draft_of(shop, rfq, other)
     shop.commit()
 
-    # When the buyer records the reply
+    # When the buyer records the reply of round 1
     _record(shop, rfq, offer["id"])
 
-    # Then the draft is dismissed with a note and an audit row
-    assert (
-        shop.execute(text("select status, decision_note from quote_draft where email_id = 9001")).one()[0]
-        == "dismissed"
-    )
+    # Then only that round's draft is dismissed, with an audit row
+    states = dict(shop.execute(text("select email_id, status from quote_draft")).all())
+    assert states == {own: "dismissed", other: "needs_person"}
     assert shop.execute(text("select count(*) from audit_event where action = 'quote_draft.dismiss'")).scalar_one() == 1
+
+
+def test_a_late_reply_of_an_earlier_round_can_still_be_recorded_after_a_newer_round_was_sent(
+    shop: Session,
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    # Given round 1 went unanswered past its deadline and round 2 was sent the next day
+    rfq = _opening_quote(shop, outbox)
+    first = _send(shop, rfq)
+    draft = negotiations.CounterOffer.model_validate(
+        {"suppliers": ["S1"], "targets": {1: "175.50"}, "reply_by": NEXT_DAY.date()}
+    )
+    negotiations.send(shop, shop.info["slug"], rfq, draft, sod.user(_sender(shop)), NEXT_DAY)
+    shop.commit()
+    data = negotiation_map.build(shop, rfq, NEXT_DAY.date(), can_send=True)
+    assert {(r["round"], r["can_record_late"]) for r in data["rounds"]["rows"]} == {(1, True), (2, False)}
+
+    # When the buyer records the round 1 reply
+    assert _record(shop, rfq, first["id"]) == f"{rfq}-S1-R2"
+
+
+def test_nothing_is_ticked_for_an_item_that_is_inside_its_target_awarded_or_not_worth_a_negotiation(
+    shop: Session,
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    # Given Shree's copper at 870.00 is inside its target of 875.16, and the other items are open
+    rfq = _three_items(
+        shop,
+        outbox,
+        {"S1": {1: "870", 2: "445", 3: "20"}, "S2": {1: "910", 2: "432", 3: "22"}, "S3": {2: "436", 3: "19.20"}},
+    )
+    items = {i["line"]: i for i in negotiation_map.build(shop, rfq, TODAY, can_send=True)["items"]}
+    assert not items[1]["open"] and not any(lane["tick"] for lane in items[1]["lanes"])
+    assert all(any(lane["tick"] for lane in items[n]["lanes"]) for n in (2, 3))
+
+    # and an item the company does not negotiate has no ticks either
+    shop.execute(text("update item set abc_class = 'C' where code = 'GK'"))
+    shop.execute(
+        text(
+            "insert into org_setting (key, value) values ('negotiation_line_value', '1000000') on conflict (key) do update set value = excluded.value"
+        )
+    )
+    shop.execute(
+        text(
+            "insert into org_setting (key, value) values ('negotiation_rfq_value', '100000000') on conflict (key) do update set value = excluded.value"
+        )
+    )
+    shop.commit()
+    items = {i["line"]: i for i in negotiation_map.build(shop, rfq, TODAY, can_send=True)["items"]}
+    assert not items[3]["suggested"] and not any(lane["tick"] for lane in items[3]["lanes"])
 
 
 # ---- one message a supplier, with every item ticked for it --------------------------------------------------------
@@ -583,30 +656,43 @@ def test_an_item_never_bought_with_no_target_either_asks_for_the_best_and_final_
     assert quote_no == f"{rfq}-S1-R2"
 
 
-def test_an_item_never_bought_goes_straight_to_one_best_and_final_ask_at_the_target_and_is_not_asked_again(
+def _send_message(shop: Session, rfq: str, supplier: str, message: str, **changes: Any) -> dict[str, Any]:
+    panel = _panel(shop, rfq, supplier)
+    request = ask.AskSend.model_validate(
+        {"line": 1, "supplier": supplier, "reply_by": panel["ask"]["reply_by"], "message": message, **changes}
+    )
+    done = ask.send(shop, shop.info["slug"], rfq, request, sod.user(_sender(shop)), NOW)
+    shop.commit()
+    return done
+
+
+def test_an_item_never_bought_whose_target_is_another_suppliers_quote_asks_for_its_best_and_final_price_with_no_figure(
     shop: Session,
-    outbox: Outbox,
-    monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    outbox: Outbox,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # Given never bought, S1 at 180, S3 at 195 and S2 at 170 for 500 only: the target is S2's price
     _free_band(monkeypatch)
     rfq = _single(shop, outbox, {"S1": "180", "S2": "170", "S3": "195"}, {"S2": 500})
     (item,) = negotiation_map.build(shop, rfq, TODAY, can_send=True)["items"]
-    assert item["plan"]["ask"] is None and item["plan"]["target"] == "170.00"
-    assert item["ask"] == {"kind": "best_final", "price": "170.00"}
+    assert (item["plan"]["ask"], item["plan"]["target"], item["plan"]["target_basis"]) == (None, "170.00", "quote")
+    assert item["ask"] == {"kind": "best_final", "price": None}  # a competitor's price is never sent
 
-    # When S1 is asked in round 1 (not the last round): the target is asked, in best-and-final words
+    # When S1 is asked in round 1 (not the last round)
     panel = ask.panel(shop, rfq, ask.AskRequest(line=1, supplier="S1"), _sender(shop), TODAY)
-    assert (panel["round"], panel["last_round"]) == (1, False)
-    assert "₹170.00" in panel["message"] and "best and final" in panel["message"]
-    request = ask.AskSend.model_validate({"line": 1, "supplier": "S1", "reply_by": panel["ask"]["reply_by"],
-                                          "message": panel["message"], "price": "170.00"})  # fmt: skip
-    ask.send(shop, shop.info["slug"], rfq, request, sod.user(_sender(shop)), NOW)
-    shop.commit()
-    (offer,) = negotiations.history(shop, rfq, TODAY)
-    assert offer["targets"] == {"1": "170.00"} and offer["final_round"] is False  # others may still join
+    assert (panel["round"], panel["last_round"], panel["ask"]["price"]) == (1, False, None)
+    assert "170" not in panel["message"] and "best and final price" in panel["message"]
+    assert panel["approval"]["needed"] is False  # no target or walk-away goes out, so there is nothing to approve
+    _send_message(shop, rfq, "S1", panel["message"])
 
-    # Then S1 is not asked this item again, and the next supplier is
+    # Then the round holds the item with no figure; S2's price is refused in any message
+    (offer,) = negotiations.history(shop, rfq, TODAY)
+    assert offer["targets"] == {"1": None} and offer["final_round"] is False
+    with pytest.raises(ask.AskError, match="cannot go"):
+        _send_message(shop, rfq, "S3", _panel(shop, rfq, "S3")["message"] + "\n\nSomeone is at ₹170.00.")
+    shop.rollback()
+
+    # and S1 is not asked this item again; the next supplier is
     (item,) = negotiation_map.build(shop, rfq, TODAY, can_send=True)["items"]
     assert item["ask_supplier"] == "S3"
     with pytest.raises(ask.AskError, match="already asked for its best and final price"):
@@ -616,39 +702,91 @@ def test_an_item_never_bought_goes_straight_to_one_best_and_final_ask_at_the_tar
 
 def test_an_item_never_bought_reads_award_can_award_or_drop_after_its_one_ask_is_answered(
     shop: Session,
-    outbox: Outbox,
-    monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    outbox: Outbox,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _free_band(monkeypatch)
     rfq = _single(shop, outbox, {"S1": "180", "S2": "170", "S3": "195"}, {"S2": 500})
-    panel = ask.panel(shop, rfq, ask.AskRequest(line=1, supplier="S1"), _sender(shop), TODAY)
-    request = ask.AskSend.model_validate({"line": 1, "supplier": "S1", "reply_by": panel["ask"]["reply_by"],
-                                          "message": panel["message"], "price": "170.00"})  # fmt: skip
-    ask.send(shop, shop.info["slug"], rfq, request, sod.user(_sender(shop)), NOW)
-    shop.commit()
-    _decline_all(shop, rfq)  # S1 keeps 180: above the target 170.00, within the walk-away 178.50? no, above it
+    _send_message(shop, rfq, "S1", _panel(shop, rfq, "S1")["message"])
+    _decline_all(shop, rfq)  # S1 keeps 180: above the walk-away of 178.50
     (item,) = negotiation_map.build(shop, rfq, TODAY, can_send=True)["items"]
     lane = next(x for x in item["lanes"] if x["supplier"] == "S1")
-    assert lane["outcome"]["kind"] == "drop"  # 180.00 is above the walk-away of 178.50
+    assert lane["outcome"]["kind"] == "drop"
 
 
-def test_the_walk_away_stays_secret_in_a_best_and_final_ask(
+def test_a_target_from_our_own_references_is_the_figure_of_a_best_and_final_ask_and_a_quote_is_not() -> None:
+    def plan(kind: str, ask: str | None) -> fig.Plan:
+        ref = fig.Reference(kind, D("170"), None, "x")
+        return fig.Plan(D(ask) if ask else None, D("170.00"), D("178.50"), D("180.00"), ref)
+
+    cases = [
+        # (basis, last paid, final round) -> (figure, kind)
+        ("market", None, False, ("170.00", "best_final")),  # never bought, a market benchmark: the figure is ours
+        ("last_paid", None, False, ("170.00", "best_final")),
+        ("quote", None, False, (None, "best_final")),  # never bought, a competitor's quote: no figure
+        ("quote", "165.00", True, (None, "best_final")),  # the final round asks no figure either
+        ("quote", "165.00", False, ("165.00", "last_paid")),  # round 1 asks the last price paid
+        ("market", "165.00", True, ("170.00", "target")),
+        ("last_paid", "165.00", True, ("170.00", "target")),
+    ]
+    for kind, ask_price, final, (figure, ask_kind) in cases:
+        got = fig.round_ask(plan(kind, ask_price), final)
+        assert (None if got.price is None else str(got.price), got.kind) == (figure, ask_kind), (kind, final)
+        assert got.reveals_target is (got.price is not None and got.price == D("170.00"))
+    assert fig.round_ask(None, False) == fig.RoundAsk(None, "best_final", False)
+
+
+def test_the_picks_follow_the_target_basis_of_the_map_item() -> None:
+    item = {
+        "plan": {"ask": None, "target": "170.00", "walk_away": "178.50", "best": "180.00", "target_basis": "market"}
+    }
+    assert picks_of.round_ask(item, False).price == D("170.00")
+    item["plan"]["target_basis"] = "quote"
+    assert picks_of.round_ask(item, False).price is None
+
+
+def test_an_ask_taken_from_the_target_is_refused_when_it_equals_another_suppliers_price_but_a_last_paid_ask_is_not() -> (
+    None
+):
+    secrets = leaks.Secrets(amounts={D("860.00"), D("172000.00")})
+    base = {"supplier_name": "Alpha Traders", "location": "Plant", "reply_by": date(2026, 11, 13), "secrets": secrets}
+
+    def facts(from_target: bool) -> round_words.RoundFacts:
+        return round_words.RoundFacts(
+            asks=[round_words.Ask("Copper", D("200"), "NOS", D("860.00"), from_target=from_target)], final=True, **base
+        )
+
+    message = round_words.template(facts(True))
+    assert any("price" in x for x in round_words.problems(message, facts(True)))
+    assert round_words.problems(message, facts(False)) == []  # our own last paid happening to equal a quote is no leak
+
+
+def test_a_never_bought_item_whose_lead_is_inside_its_target_still_asks_once_for_the_best_and_final_price(
     shop: Session,
-    outbox: Outbox,
-    monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    outbox: Outbox,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # Given quotes of 100 and 110 for an item never bought: the target is 110 and the lead is inside it
     _free_band(monkeypatch)
-    rfq = _single(shop, outbox, {"S1": "180", "S2": "170", "S3": "195"}, {"S2": 500})
+    rfq = _single(shop, outbox, {"S1": "100", "S2": "110"})
     (item,) = negotiation_map.build(shop, rfq, TODAY, can_send=True)["items"]
-    assert item["plan"]["walk_away"] == "178.50"  # the target plus 5%
-    panel = ask.panel(shop, rfq, ask.AskRequest(line=1, supplier="S1"), _sender(shop), TODAY)
-    request = ask.AskSend.model_validate({
-        "line": 1, "supplier": "S1", "reply_by": panel["ask"]["reply_by"], "price": "170.00",
-        "message": panel["message"] + "\n\nWe would go to ₹178.50 at most.",
-    })  # fmt: skip
-    with pytest.raises(ask.AskError, match="cannot go"):
-        ask.send(shop, shop.info["slug"], rfq, request, sod.user(_sender(shop)), NOW)
-    shop.rollback()
+    assert (item["plan"]["target"], item["above_target"], item["open"], item["can_draft"]) == (
+        "110.00",
+        False,
+        True,
+        True,
+    )
+    assert negotiation_map.build(shop, rfq, TODAY, can_send=True)["tiles"]["open_lines"] == []  # not above a target
+
+    # When the lead is asked, then the other supplier is, each once
+    _send_message(shop, rfq, "S1", _panel(shop, rfq, "S1")["message"])
+    (item,) = negotiation_map.build(shop, rfq, TODAY, can_send=True)["items"]
+    assert item["ask_supplier"] == "S2"
+    _send_message(shop, rfq, "S2", _panel(shop, rfq, "S2")["message"])
+
+    # Then nobody is left to ask
+    (item,) = negotiation_map.build(shop, rfq, TODAY, can_send=True)["items"]
+    assert item["ask_supplier"] is None and not item["can_draft"]
 
 
 def test_in_a_mixed_rfq_the_item_never_bought_is_asked_at_its_target_in_round_one_and_the_rest_at_last_paid(
@@ -669,7 +807,7 @@ def test_in_a_mixed_rfq_the_item_never_bought_is_asked_at_its_target_in_round_on
     assert kinds == {
         "Copper winding wire": ("last_paid", "858.00"),
         "Bearing 6205": ("last_paid", "415.00"),
-        "Gasket set": ("best_final", "19.20"),  # the part-quantity quote is the target
+        "Gasket set": ("best_final", None),  # the target is Deccan's part-quantity quote: no figure
     }
     assert "best and final" in panel["message"].lower() and "Gasket set" in panel["message"]
     _ask_send(shop, rfq, "S1")
@@ -871,3 +1009,151 @@ def test_a_late_reply_the_buyer_records_with_new_terms_enters_with_them_as_the_b
         shop.execute(text("select payment_terms_code from quote where no = :q"), {"q": quote_no}).scalar_one()
         == "NET30"
     )
+
+
+def test_the_api_lets_the_buyer_decide_on_held_terms_and_record_a_late_reply_and_nobody_else(
+    shop: Session,
+    outbox: Outbox,
+    monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+) -> None:
+    from test_orders import PASSWORD  # noqa: PLC0415
+
+    from p2p.platform import users  # noqa: PLC0415
+
+    slug = shop.info["slug"]
+    buyer = _headers(slug, _sender(shop), "Buyer")
+    rfq = _opening_quote(shop, outbox)
+    held = _send(shop, rfq)
+    _reply(shop, rfq, held["id"], action="revise", prices={1: "170"}, delivery_days=21)
+
+    keeper = users.create_user(slug, f"k{shop.info['sfx']}@x.example", PASSWORD, "Keeper", "Requester")
+    path = f"/api/rfqs/{rfq}/negotiation/offers/{held['id']}/terms"
+    assert (
+        client.post(path, json={"decision": "accept"}, headers=_headers(slug, keeper, "Requester")).status_code == 403
+    )
+    done = client.post(path, json={"decision": "accept", "note": "ok"}, headers=buyer)
+    assert (done.status_code, done.json()["quote_no"]) == (200, f"{rfq}-S1-R2")
+    assert client.post(path, json={"decision": "reject"}, headers=buyer).status_code == 409  # already decided
+    read = client.get(f"/api/rfqs/{rfq}/negotiation", headers=buyer).json()
+    (row,) = read["rounds"]["rows"]
+    assert row["terms"]["decision"] == "accepted" and "delivery 21 days" in row["terms"]["words"]
+    assert row["can_decide"] is False and row["can_record_late"] is False
+
+
+def test_the_api_records_a_late_reply_and_the_tab_offers_it_only_after_the_deadline(
+    shop: Session,
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    slug = shop.info["slug"]
+    buyer = _headers(slug, _sender(shop), "Buyer")
+    rfq = _opening_quote(shop, outbox)
+    offer = _send(shop, rfq, final_round=True)
+    rows = client.get(f"/api/rfqs/{rfq}/negotiation", headers=buyer).json()["rounds"]["rows"]
+    assert [r["can_record_late"] for r in rows] == [False]  # the reply-by day itself: the supplier may still answer
+    shop.execute(
+        text("update rfq_counter_offer set reply_by = :d where id = :i"),
+        {"d": TODAY - timedelta(days=1), "i": offer["id"]},
+    )
+    shop.commit()
+    rows = client.get(f"/api/rfqs/{rfq}/negotiation", headers=buyer).json()["rounds"]["rows"]
+    assert [r["can_record_late"] for r in rows] == [True]
+    done = client.post(
+        f"/api/rfqs/{rfq}/negotiation/offers/{offer['id']}/late-reply",
+        json={"action": "revise", "prices": {"1": "170"}, "how": "phone", "note": "rang"}, headers=buyer,
+    )  # fmt: skip
+    assert (done.status_code, done.json()["quote_no"]) == (200, f"{rfq}-S1-R2")
+
+
+# ---- a target that is another supplier's quote is never sent --------------------------------------------------------
+
+
+def test_the_final_round_names_no_figure_for_an_item_whose_target_is_a_competitors_part_quantity_quote(
+    shop: Session,
+    outbox: Outbox,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Given Deccan quoted copper at 860.00 for 50 kg of the 200: below Shree's last paid plus 2%, so it sets the target
+    _free_band(monkeypatch)
+    quoted = {**FIRST, "S3": {1: "860", 2: "436", 3: "19.20"}}
+    rfq = _three_items(shop, outbox, quoted)
+    shop.execute(text("update quote_line set qty = 50 where rfq_line_no = 1 and quote_no like '%-S3-R1'"))
+    shop.commit()
+    items = {i["line"]: i for i in negotiation_map.build(shop, rfq, TODAY, can_send=True)["items"]}
+    assert (items[1]["plan"]["target"], items[1]["plan"]["target_basis"]) == ("860.00", "quote")
+    for supplier in ("S1", "S2"):
+        _ask_send(shop, rfq, supplier)
+    _decline_all(shop, rfq)
+
+    # When Shree gets the final round
+    panel = _panel(shop, rfq, "S1")
+    asks = {i["line"]: (i["kind"], i["price"]) for i in panel["items"] if i["ticked"]}
+
+    # Then copper asks for the best and final price with no figure, the other items ask their targets
+    assert asks == {1: ("best_final", None), 2: ("target", "423.30"), 3: ("target", "18.87")}
+    assert "860" not in panel["message"] and "423.30" in panel["message"]
+    with pytest.raises(ask.AskError, match="cannot go"):
+        _ask_send(shop, rfq, "S1", panel["message"] + "\n\nSomeone offered ₹860.00.")
+    shop.rollback()
+
+
+# ---- the net basis: after discount, without freight or packing ----------------------------------------------------------
+
+
+def test_every_figure_of_the_tab_is_a_net_price_without_the_freight_and_packing_of_the_quote(
+    shop: Session,
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    # Given item B last paid 150.00; S1 quotes 200 less 10% with 5,000 freight, S2 190 with 20,000 freight and packing
+    _, rfq = _sent_rfq(shop, outbox, lines=[("B", "2000", None, "C1")])
+    _history(shop, "150.00", date(2026, 10, 1))
+    _quote(shop, rfq, "S1", "200", discount="10", freight="5000")
+    _quote(shop, rfq, "S2", "190", freight="15000", packing="5000")
+    shop.execute(text("update item set abc_class = 'A' where code = 'B'"))
+    shop.commit()
+
+    (item,) = negotiation_map.build(shop, rfq, TODAY, can_send=True)["items"]
+
+    # Then S1's net is 180.00 (landed it would be 182.50) and the lead; S2's is 190.00 (landed 200.00)
+    lanes = {lane["supplier"]: lane for lane in item["lanes"]}
+    assert (lanes["S1"]["now"], lanes["S2"]["now"]) == ("180.00", "190.00")
+    assert item["plan"]["best"] == "180.00" and item["plan"]["above_pct"] == "17.6"  # (180 - 153) / 153
+    assert (lanes["S2"]["gap"]["gap"], lanes["S2"]["gap"]["value"]) == ("37.00", "74000.00")  # 190.00 - 153.00, x 2000
+    assert lanes["S1"]["is_ask"] and not lanes["S2"]["is_ask"]
+
+
+def test_the_net_price_a_unit_is_the_value_over_the_quantity_to_the_paisa() -> None:
+    assert fig.net_unit(D("1000.00"), D(3)) == D("333.33")
+    assert fig.net_unit(D("185400.00"), D(200)) == D("927.00")
+
+
+def test_the_leader_is_the_lowest_net_price_even_when_its_freight_makes_it_the_dearer_order(
+    shop: Session,
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    _, rfq = _sent_rfq(shop, outbox, lines=[("B", "2000", None, "C1")])
+    _history(shop, "150.00", date(2026, 10, 1))
+    _quote(shop, rfq, "S1", "190")
+    _quote(shop, rfq, "S2", "185", freight="40000")  # landed 205.00
+    shop.execute(text("update item set abc_class = 'A' where code = 'B'"))
+    shop.commit()
+    (item,) = negotiation_map.build(shop, rfq, TODAY, can_send=True)["items"]
+    assert [lane["supplier"] for lane in item["lanes"]] == ["S2", "S1"] and item["plan"]["best"] == "185.00"
+
+
+# ---- the round's wording: asks are net prices, freight stays as quoted --------------------------------------------------
+
+
+def test_a_message_defaults_to_freight_as_quoted_shown_separately_for_one_item_and_for_several(
+    shop: Session,
+    outbox: Outbox,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _free_band(monkeypatch)
+    rfq = _three_items(shop, outbox)
+    many = _panel(shop, rfq, "S1")
+    one = _panel(shop, rfq, "S1", lines=[2])
+    for panel in (many, one):
+        assert panel["ask"]["freight"] == "extra"
+        assert "freight and packing as quoted, shown separately" in panel["message"]
+        assert "freight and packing included" not in panel["message"]
+    assert "freight and packing included" in _panel(shop, rfq, "S1", freight="included")["message"]

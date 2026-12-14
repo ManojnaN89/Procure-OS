@@ -1,6 +1,6 @@
 """The Negotiation tab of an RFQ (owner, 12 Dec): the price map of every item, the four boxes and the rounds.
 
-Reads only. Prices are per unit, landed (the price and the quote's freight and packing share), before GST. Every figure
+Reads only. Prices are per unit, net (after discount, without freight or packing: the basis of the last price paid), before GST. Every figure
 is worked out in formulas/negotiation.py; nothing here is typed into a screen. A quote's "first" price is its first
 revision, "now" the latest revision the comparison uses.
 """
@@ -12,7 +12,6 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.formulas import comparison as rules
 from p2p.formulas import negotiation as figures
 from p2p.formulas.calendar import IST
 from p2p.formulas.money import round_money
@@ -58,24 +57,18 @@ def _p(value: Decimal | None) -> str | None:
     return None if value is None else str(value.quantize(figures.ONE_PLACE))
 
 
-def landed_by_line(db: Session, quote_no: str, qty_by_line: dict[int, Decimal]) -> dict[int, Decimal]:
-    """A quote's landed unit price per RFQ line: its freight and packing shared over the lines it prices, as the
-    comparison shares it."""
-    q = db.execute(
-        text("select freight, packing_forwarding, insurance, one_off_charge from quote where no = :q"), {"q": quote_no}
-    ).mappings().one()  # fmt: skip
-    rows = [
-        (r["rfq_line_no"], round_money(qty_by_line[r["rfq_line_no"]] * net_unit_price(r["unit_price"], r["discount_pct"])))
+def net_by_line(db: Session, quote_no: str, qty_by_line: dict[int, Decimal]) -> dict[int, Decimal]:
+    """A quote's net unit price per RFQ line: after its discount, without freight or packing."""
+    return {
+        r["rfq_line_no"]: figures.net_unit(
+            round_money(qty_by_line[r["rfq_line_no"]] * net_unit_price(r["unit_price"], r["discount_pct"])),
+            qty_by_line[r["rfq_line_no"]],
+        )
         for r in db.execute(
-            text("select rfq_line_no, unit_price, discount_pct from quote_line where quote_no = :q order by rfq_line_no"),
+            text("select rfq_line_no, unit_price, discount_pct from quote_line where quote_no = :q"),
             {"q": quote_no},
         ).mappings()
         if r["rfq_line_no"] in qty_by_line
-    ]  # fmt: skip
-    charges = rules.delivered_charges(q["freight"], q["packing_forwarding"], q["insurance"], q["one_off_charge"])
-    shares = rules.allocate(charges, [value for _, value in rows])
-    return {
-        no: figures.landed_unit(value, share, qty_by_line[no]) for (no, value), share in zip(rows, shares, strict=True)
     }
 
 
@@ -84,7 +77,7 @@ def _short(name: str) -> str:
 
 
 def _first_quotes(db: Session, no: str, qty: dict[int, Decimal]) -> dict[tuple[str, int], Decimal]:
-    """The first revision's landed price of every supplier that revised its quote."""
+    """The first revision's net price of every supplier that revised its quote."""
     out: dict[tuple[str, int], Decimal] = {}
     for quote_no, supplier in db.execute(
         text(
@@ -93,7 +86,7 @@ def _first_quotes(db: Session, no: str, qty: dict[int, Decimal]) -> dict[tuple[s
         ),
         {"n": no},
     ):
-        for line, price in landed_by_line(db, quote_no, qty).items():
+        for line, price in net_by_line(db, quote_no, qty).items():
             out[(supplier, line)] = price
     return out
 
@@ -124,7 +117,7 @@ def _lane(  # noqa: PLR0913 - one lane of the map
     o: quotes.Offer, line: quotes.LineComparison, first: Decimal | None, plan: figures.Plan | None,
     asked: dict[str, Any] | None, valid_until: date | None, today: date,
 ) -> dict[str, Any]:  # fmt: skip
-    now = figures.landed_unit(o.value, o.charges, line.qty)
+    now = figures.net_unit(o.value, line.qty)
     expired = valid_until is not None and valid_until < today
     reason = None
     if not (o.compliant and o.counts) or o.partial:
@@ -146,11 +139,11 @@ def _lane(  # noqa: PLR0913 - one lane of the map
     }  # fmt: skip
 
 
-def _offer_landed(o: quotes.Offer, qty: Decimal) -> Decimal:
-    """An offer's landed price a unit; a part-quantity offer over the quantity it offers."""
+def _offer_net(o: quotes.Offer, qty: Decimal) -> Decimal:
+    """An offer's net price a unit; a part-quantity offer over the quantity it offers."""
     if o.qty_offered is None:
-        return figures.landed_unit(o.value, o.charges, qty)
-    return figures.landed_unit(round_money(o.qty_offered * o.net_price), o.charges, o.qty_offered)
+        return figures.net_unit(o.value, qty)
+    return figures.net_unit(round_money(o.qty_offered * o.net_price), o.qty_offered)
 
 
 def _markets(db: Session, line: quotes.LineComparison, ctx: dict[str, Any]) -> list[figures.Reference]:
@@ -180,7 +173,7 @@ def _candidates(
     out = [figures.Reference("last_paid", paid.price, paid.on, paid.po_no)] if paid else []
     out += _markets(db, line, ctx)
     others = [
-        (_offer_landed(o, line.qty), o)
+        (_offer_net(o, line.qty), o)
         for o in line.offers
         if o.compliant and o.supplier_code != best_supplier
         and not (ctx["valid"].get(o.quote_no) and ctx["valid"][o.quote_no] < ctx["today"])
@@ -217,9 +210,7 @@ def _item(  # noqa: PLR0913
     asked = ctx["asked"]
     paid = price_history.last_paid_at(db, line.item_code, ctx["location"], line.uom, today) if line.item_code else None
     probe = [
-        (o, figures.landed_unit(o.value, o.charges, line.qty))
-        for o in line.offers
-        if o.compliant and o.counts and not o.partial
+        (o, figures.net_unit(o.value, line.qty)) for o in line.offers if o.compliant and o.counts and not o.partial
     ]
     leader = min(probe, key=lambda p: (p[1], p[0].supplier_code), default=None)
     best = leader[1] if leader else None
@@ -234,14 +225,15 @@ def _item(  # noqa: PLR0913
         if best is not None
         else None
     )  # fmt: skip
+    above = bool(plan and figures.above_target(plan))
+    once = plan is None or plan.ask is None  # never bought here: it always has its one best-and-final ask
+    open_ = best is not None if once else above
     lanes = [
         _lane(o, line, firsts.get((o.supplier_code, line.rfq_line_no)), plan, asked.get((o.supplier_code, line.rfq_line_no)),
               valid.get(o.quote_no), today)
         for o in sorted(line.offers, key=lambda x: (x.supplier_name, x.supplier_code))
     ]  # fmt: skip
-    lanes.sort(
-        key=lambda lane: (not lane["eligible"], Decimal(lane["now"]), lane["supplier"])
-    )  # the lowest landed first
+    lanes.sort(key=lambda lane: (not lane["eligible"], Decimal(lane["now"]), lane["supplier"]))  # the lowest net first
     eligible = [lane for lane in lanes if lane["eligible"]]
     ask = min(eligible, key=lambda lane: (Decimal(lane["now"]), lane["supplier"]), default=None)
     if ask:
@@ -250,9 +242,8 @@ def _item(  # noqa: PLR0913
     ticked = set(figures.default_ticks([(lane["supplier"], Decimal(lane["now"])) for lane in eligible]))
     for lane in eligible:
         lane["tick"] = lane["supplier"] in ticked
-    # who a new draft goes to: the lowest landed quote that is not waiting to answer; an item that goes straight to its
+    # who a new draft goes to: the lowest net quote that is not waiting to answer; an item that goes straight to its
     # best-and-final ask is asked of a supplier only once
-    once = plan is None or plan.ask is None
     free = next(
         (
             lane
@@ -274,12 +265,11 @@ def _item(  # noqa: PLR0913
                           "valid_until": None, "days_left": None, "status": "Reply to check", "is_ask": False,
                           "inside": False, "outcome": None, "asked_before": False, "tick": False})  # fmt: skip
     value = round_money((best or Decimal(0)) * line.qty)
-    open_ = figures.above_target(plan) if plan else best is not None  # no target: open to a best-and-final ask
     item: dict[str, Any] = {
         "line": line.rfq_line_no, "name": line.name, "qty": f"{line.qty.normalize():f}", "uom": line.uom,
         "item_code": line.item_code, "abc_class": ctx["abc"].get(line.item_code or ""), "value": _s(value),
         "last_paid": _last_paid(paid, today, ctx["paid_max_days"]),
-        "plan": None, "open": open_, "awarded": bool(line.awarded), "lanes": lanes,
+        "plan": None, "open": open_, "above_target": above, "awarded": bool(line.awarded), "lanes": lanes,
         "ask_supplier": free["supplier"] if free else None,
     }  # fmt: skip
     if plan:
@@ -292,7 +282,7 @@ def _item(  # noqa: PLR0913
             "walk_default": _s(plan.default_walk_away),
             "best": _s(plan.best),
             "walk_away_set": _walk_set(chosen, plan, ctx["names"]),
-            "above_pct": _p(figures.pct_of(plan.best - plan.target, plan.target)) if open_ else None,
+            "above_pct": _p(figures.pct_of(plan.best - plan.target, plan.target)) if above else None,
             "saving_at_target": _s(figures.saving_at_target(plan, line.qty)),
             "saving_at_ask": _s(figures.saving_at_ask(plan, line.qty)),
             "against_last_paid_pct": _p(figures.pct_of(plan.best - plan.ask, plan.ask)) if plan.ask else None,
@@ -322,7 +312,7 @@ def _walk_set(chosen: dict[str, Any] | None, plan: figures.Plan, names: dict[str
 
 def _outcomes(eligible: list[dict[str, Any]], plan: figures.Plan, final: list[dict[str, Any]],
               asked: dict[tuple[str, int], dict[str, Any]], line: int) -> None:  # fmt: skip
-    """After the final round, what each supplier's latest landed price comes to (formulas/negotiation.py `outcome`):
+    """After the final round, what each supplier's latest net price comes to (formulas/negotiation.py `outcome`):
     on a lane whose supplier answered it, and on every lane once nothing of the round is still waiting."""
     if not final:
         return
@@ -413,13 +403,12 @@ def _round_rows(db: Session, no: str, qty: dict[int, Decimal], history: list[dic
         for r in db.execute(text("select id, base_quote_no from rfq_counter_offer where rfq_no = :n"), {"n": no})
     }
     rows = []
-    latest = max((r["round"] for r in history), default=0)
     for row in history:
         moved, total = 0, Decimal(0)
         if row["response_quote_no"]:
             asked = {int(k): qty[int(k)] for k in row["targets"] if int(k) in qty}
-            before = landed_by_line(db, base[row["id"]], asked)
-            after = landed_by_line(db, row["response_quote_no"], asked)
+            before = net_by_line(db, base[row["id"]], asked)
+            after = net_by_line(db, row["response_quote_no"], asked)
             for line, now in after.items():
                 if line in before and before[line] != now:
                     moved += 1
@@ -432,7 +421,7 @@ def _round_rows(db: Session, no: str, qty: dict[int, Decimal], history: list[dic
             "moved_value": _s(total) if moved else None, "id": row["id"], "reply_by": row["reply_by"].isoformat(),
             "lines": [int(k) for k in row["targets"]],
             "terms": _held_terms(row), "can_decide": can_record and row["status"] == "review",
-            "can_record_late": can_record and row["status"] == "expired" and row["round"] == latest,
+            "can_record_late": can_record and row["status"] == "expired",
         })  # fmt: skip
     return rows
 
@@ -547,6 +536,9 @@ def build(db: Session, no: str, today: date, *, can_send: bool) -> dict[str, Any
                 rfq_min=rfq_min, line_min=line_min,
             )
         )  # fmt: skip
+        if not (item["suggested"] and item["open"] and not item["awarded"]):  # nothing to ask: nothing is ticked
+            for lane in item["lanes"]:
+                lane["tick"] = False
     summary = negotiations.summary(db, comp, rfq["status"], today, can_send=can_send)
     moved_total, moved_items = Decimal(0), set()
     for item in items:
@@ -580,7 +572,7 @@ def build(db: Session, no: str, today: date, *, can_send: bool) -> dict[str, Any
             "at_target": _s(tile.at_target),
             "saving_at_target": _s(tile.saving_at_target),
             "above_target_pct": _p(tile.above_target_pct),
-            "open_lines": [i["line"] for i in items if i["open"] and i["plan"]],
+            "open_lines": [i["line"] for i in items if i["above_target"]],
             "moved": _s(moved_total) if moved_items else None,
             "moved_items": len(moved_items),
             "moved_round": answered[-1] if answered else None,

@@ -28,6 +28,7 @@ class Ask:
     uom: str | None
     price: Decimal | None  # None: its best and final price, no figure
     best_final: bool = False  # asked for its best and final price whatever the round
+    from_target: bool = False  # the price is the item's target, not the last price paid
 
 
 @dataclass
@@ -36,7 +37,7 @@ class RoundFacts:
     location: str
     reply_by: date
     asks: list[Ask]
-    freight: str = "included"
+    freight: str = "extra"  # the asks are net prices: freight and packing stay as quoted
     final: bool = False  # the round is the last one
     buyer: str = ""
     company: str = ""
@@ -82,10 +83,19 @@ def template(f: RoundFacts) -> str:
     return f"{opening}{body}{closing}"
 
 
+def _may_say(a: Ask, s: leaks.Secrets) -> list[Decimal]:
+    """The asked price and its line total. A price taken from the target is never allowed when it equals a figure the
+    buyer keeps back (another supplier's quote, a walk-away): the check then refuses the message."""
+    if a.price is None:
+        return []
+    out = [a.price, round_money(a.price * a.qty)]
+    return [x for x in out if not (a.from_target and x in s.amounts)]
+
+
 def problems(message: str, f: RoundFacts) -> list[str]:
     """Why a message may not go to the supplier: it gives something away, or it no longer asks."""
     s = f.secrets
-    amounts = {x for a in f.asks for x in (a.qty, a.price, round_money(a.price * a.qty) if a.price else None) if x}
+    amounts = {x for a in f.asks for x in (a.qty, *_may_say(a, s))}
     may = replace(
         s,
         allowed_amounts={*amounts, *s.allowed_amounts},
