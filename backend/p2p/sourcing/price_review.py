@@ -217,7 +217,9 @@ def assess(db: Session, price_record_id: int, on: date) -> Assessment:
         raise ReviewError(f"price record {price_record_id} does not exist", 404)
     scope = regions.price_scope(dict(pr))
     rule = rule_for(db, pr["category_code"], on)
-    found = counting_markets(db, str(pr["item_code"]), str(pr["uom"]), scope, on, rule.evidence_max_age_days)
+    found = counting_markets(
+        db, str(pr["item_code"]), str(pr["uom"]), scope, on, rule.evidence_max_age_days, basis_of(pr["price_basis"])
+    )
     markets = [p for p, _ in found.prices]
     qty = relevant_qty(db, str(pr["item_code"]), scope, on)
     return Assessment(
@@ -231,12 +233,26 @@ class Markets:
     prices: list[tuple[Decimal, dict[str, Any]]]  # the counting ones, in the unit asked, with their record
 
 
-def counting_markets(db: Session, item: str, uom: str, scope: Scope, on: date, max_age_days: int) -> Markets:
-    """The benchmarks of an item that count as market evidence for a price in `uom` within `scope` (D41: verified,
-    fresh, in region, in a convertible unit, on the delivered basis of a landed quote price; an ex-works one is left out
-    with its reason in `described`, never converted), with their prices in that unit."""
+def basis_of(price_basis: str | None) -> str:
+    """The benchmark basis a contract price compares on: ex works stays ex works; for destination, and anything
+    else or nothing recorded, is delivered (the price is landed at the buyer unless it says it is not)."""
+    return bench_rules.EX_WORKS if price_basis == "ex_works" else bench_rules.DELIVERED
+
+
+def counting_markets(
+    db: Session,
+    item: str,
+    uom: str,
+    scope: Scope,
+    on: date,
+    max_age_days: int,
+    basis: str = bench_rules.DELIVERED,
+) -> Markets:
+    """The benchmarks of an item that count as market evidence for a price in `uom` on `basis` within `scope` (D41:
+    verified, fresh, in region, in a convertible unit, on the same basis; a quote's landed price is delivered, so an
+    ex-works benchmark is left out with its reason in `described`, never converted), with their prices in that unit."""
     rows = benchmarks.records(db, item=item)
-    described = benchmarks.described(db, rows, on=on, max_age_days=max_age_days, scope=scope, uom=uom)
+    described = benchmarks.described(db, rows, on=on, max_age_days=max_age_days, scope=scope, uom=uom, basis=basis)
     conv = benchmarks.conversions(db, item)
     prices = [
         (p, d)
