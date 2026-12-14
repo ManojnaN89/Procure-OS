@@ -19,11 +19,12 @@ PAISE = Decimal("0.01")
 
 @dataclass(frozen=True)
 class Reference:
-    kind: str  # last_paid or market
+    kind: str  # last_paid, market or quote
     price: Decimal
     on: date | None
-    ref: str  # the order number, or the benchmark's source name
+    ref: str  # the order number, the benchmark's source name, or the supplier's name
     ref_id: int | None = None  # the benchmark id
+    code: str | None = None  # the supplier's code, for a quote
 
 
 @dataclass(frozen=True)
@@ -68,18 +69,40 @@ def brief(
     return Brief(triggers, target, _paise((l1 - target) * qty))
 
 
-# ---- the negotiation tab (owner, 12 Dec): ask, target and walk-away, and the figures beside each quote -------------
+# ---- the negotiation tab (owner, 12 Dec; target N-a, 14 Dec): ask, target and walk-away, and the figures beside each quote
 # Every price here is per unit, landed (price and the quote's freight and packing, before GST). The ask is the last
 # price paid and is the only number a supplier is ever sent; the target and the walk-away stay with the buyer.
+# The target is the lowest of the candidates that exist (N-a): the last price paid plus the tolerance, the lowest
+# counting market benchmark plus the tolerance, and the best other quote that passed the must-haves (as it stands).
+# A tie goes to the earlier kind in KINDS. The walk-away is the best landed offer now, or lower when the buyer lowered it.
 
 ONE_PLACE = Decimal("0.1")
+KINDS = ("last_paid", "market", "quote")  # also the order a tie is settled in
 
 
 @dataclass(frozen=True)
 class Plan:
-    ask: Decimal  # the last price paid
-    target: Decimal  # the last price paid plus the tolerance
-    walk_away: Decimal  # the best landed offer now
+    ask: Decimal | None  # the last price paid; None for an item never bought here
+    target: Decimal  # the lowest candidate
+    walk_away: Decimal  # the best landed offer now, or the buyer's lower figure
+    basis: Reference | None = None  # the candidate that set the target
+    best: Decimal | None = None  # the best landed offer now (the walk-away before the buyer lowered it)
+
+
+def candidate_price(c: Reference, tolerance_pct: Decimal) -> Decimal:
+    """A candidate's target: our own references take the tolerance, a quote stands as quoted. To the paisa, half up."""
+    if c.kind not in KINDS:
+        raise ValueError(f"unknown candidate {c.kind}")
+    return _paise(c.price if c.kind == "quote" else c.price * (1 + tolerance_pct / 100))
+
+
+def lowest(candidates: list[Reference], tolerance_pct: Decimal) -> tuple[Decimal, Reference] | None:
+    """The target and the candidate that set it, or None when there is none."""
+    usable = [c for c in candidates if c.price > 0]
+    if not usable:
+        return None
+    best = min(usable, key=lambda c: (candidate_price(c, tolerance_pct), KINDS.index(c.kind)))
+    return candidate_price(best, tolerance_pct), best
 
 
 @dataclass(frozen=True)
@@ -139,12 +162,33 @@ def tolerance(value: str | None, default: Decimal = Decimal(2)) -> Decimal:
     return got if got.is_finite() and 0 <= got <= 100 else default
 
 
-def plan(last_paid: Decimal, best_landed: Decimal, tolerance_pct: Decimal) -> Plan:
-    """The ask is the last price paid, the target adds the tolerance (to the paisa, half up), the walk-away is the best
-    landed offer now."""
-    if last_paid <= 0 or best_landed <= 0:
+def plan(
+    best_landed: Decimal, tolerance_pct: Decimal, candidates: list[Reference], *, lowered: Decimal | None = None
+) -> Plan | None:
+    """The ask is the last price paid (when there is one), the target the lowest candidate, the walk-away the best
+    landed offer now or the buyer's lower figure (never above the best offer). None when no candidate exists."""
+    if best_landed <= 0:
         raise ValueError("prices must be above zero")
-    return Plan(_paise(last_paid), _paise(last_paid * (1 + tolerance_pct / 100)), _paise(best_landed))
+    got = lowest(candidates, tolerance_pct)
+    if got is None:
+        return None
+    target, basis = got
+    paid = next((c.price for c in candidates if c.kind == "last_paid" and c.price > 0), None)
+    best = _paise(best_landed)
+    walk = min(_paise(lowered), best) if lowered is not None and lowered > 0 else best
+    return Plan(_paise(paid) if paid is not None else None, target, walk, basis, best)
+
+
+def lower_problem(price: Decimal, target: Decimal, best: Decimal) -> str | None:
+    """Why the buyer's walk-away cannot stand, or None. It is never above the best landed offer now, and it stays above
+    the target (at or below it the item would count as already met)."""
+    if price != price.quantize(PAISE):
+        return "paise"
+    if price > best:
+        return "above_best"
+    if price <= target:
+        return "not_above_target"
+    return None
 
 
 def standing(price: Decimal, target: Decimal, qty: Decimal) -> Standing:
@@ -157,8 +201,10 @@ def saving_at_target(p: Plan, qty: Decimal) -> Decimal:
     return max(_paise((p.walk_away - p.target) * qty), Decimal("0.00"))
 
 
-def saving_at_ask(p: Plan, qty: Decimal) -> Decimal:
-    """What getting the ask (the last price paid) would save against the walk-away."""
+def saving_at_ask(p: Plan, qty: Decimal) -> Decimal | None:
+    """What getting the ask (the last price paid) would save against the walk-away; None with no ask."""
+    if p.ask is None:
+        return None
     return max(_paise((p.walk_away - p.ask) * qty), Decimal("0.00"))
 
 

@@ -41,8 +41,8 @@ client = TestClient(app)
     ],
 )
 def test_the_target_is_the_last_price_paid_plus_two_percent_to_the_paisa_half_up(last: str, target: str) -> None:
-    got = fig.plan(D(last), D("1000"), D(2))
-    assert (got.ask, got.target) == (D(last), D(target))
+    got = fig.plan(D("1000"), D(2), [fig.Reference("last_paid", D(last), None, "PO-1")])
+    assert got is not None and (got.ask, got.target) == (D(last), D(target))
 
 
 @pytest.mark.parametrize(

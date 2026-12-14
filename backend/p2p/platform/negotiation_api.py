@@ -14,6 +14,7 @@ from p2p.platform.permissions import PermissionDenied, reads, require
 from p2p.platform.sod import user
 from p2p.sourcing import negotiation_ask as ask
 from p2p.sourcing import negotiation_map
+from p2p.sourcing import negotiation_walk_away as walk_away
 
 router = APIRouter(prefix="/api", tags=["negotiation"])
 Db = Annotated[Session, Depends(routing.tenant_session)]
@@ -39,6 +40,7 @@ def negotiation(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     today = business_today()
     can_send = permissions.can(db, ctx.user_id, "rfq.send", location=rfq["delivery_location"])
     data = negotiation_map.build(db, no, today, can_send=can_send)
+    data["can_lower"] = walk_away.may_lower(db, no, ctx.user_id)
     for item in data["items"]:
         item["approval"] = None
         if item["plan"] and item["open"] and item["suggested"]:
@@ -69,6 +71,18 @@ def send(no: str, payload: ask.AskSend, db: Db, ctx: Sender) -> dict[str, Any]:
     except ask.AskError as exc:
         raise _fail(db, exc) from None
     emails.commit_and_send(db)
+    return done
+
+
+@router.post("/rfqs/{no}/negotiation/walk-away")
+def lower_walk_away(no: str, payload: walk_away.LowerRequest, db: Db, ctx: Ctx) -> dict[str, Any]:
+    """The buyer lowers an item's walk-away, with a reason (never above the best offer now)."""
+    _rfq(db, no)
+    try:
+        done = walk_away.lower(db, no, payload, user(ctx.user_id), business_today())
+    except ask.AskError as exc:
+        raise _fail(db, exc) from None
+    db.commit()
     return done
 
 

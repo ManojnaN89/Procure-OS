@@ -23,7 +23,8 @@ const view = vm.runInNewContext(`${source}\n({ render, panelHtml, negotiationHos
 const lane = (over) => ({ supplier: "S1", name: "Shree Wires", short: "Shree", eligible: true, reason: null, now: "927.00", first: null, moved: null,
   gap: { gap: "51.84", pct: "5.9", value: "10368.00" }, valid_until: "2027-01-08", days_left: 29, status: "First quote", inside: false, is_ask: false, ...over });
 const item = (over) => ({ line: 1, name: "Copper winding wire", qty: "200", uom: "kg", suggested: true, open: true, can_draft: true, approval: null,
-  plan: { ask: "858.00", target: "875.16", walk_away: "927.00", above_pct: "5.9", saving_at_target: "10368.00", saving_at_ask: "13800.00", against_last_paid_pct: "8.0" },
+  plan: { ask: "858.00", target: "875.16", target_basis: "last_paid", basis_ref: { price: "858.00", on: "2026-11-12", po_no: "PO-2627-00007" },
+    walk_away: "927.00", best: "927.00", walk_away_set: null, above_pct: "5.9", saving_at_target: "10368.00", saving_at_ask: "13800.00", against_last_paid_pct: "8.0" },
   lanes: [lane({ is_ask: true }), lane({ supplier: "S2", name: "Pune Copper", short: "Pune", now: "941.50", gap: { gap: "66.34", pct: "7.6", value: "13268.00" } }),
     lane({ supplier: "S3", name: "Vatrak Enamel", short: "Vatrak", eligible: false, reason: "Not set up as supplier", gap: null, now: "977.42" })], ...over });
 const data = (items) => ({ items, suggested: true, tolerance_pct: "2.00",
@@ -104,4 +105,39 @@ test("above the buyer's band the primary button asks the Manager first, and wait
   const waiting = view.panelHtml({ ...base, approval: { needed: true, state: "pending" } });
   assert.match(waiting, /Waiting for the Manager/);
   assert.match(waiting, /data-panel-primary[^>]*disabled/);
+});
+
+test("under the item: the target with its basis in words, the walk-away, and Lower for a buyer who may change it", () => {
+  const h = host();
+  view.render(h, { ...data([item()]), can_lower: true });
+  assert.match(h.innerHTML, /Basis: last paid, PO-2627-00007 12 Nov/);
+  assert.match(h.innerHTML, /best offer now/);
+  assert.match(h.innerHTML, /data-neg-lower="1"/);
+  const plain = host();
+  view.render(plain, data([item()]));
+  assert.doesNotMatch(plain.innerHTML, /data-neg-lower=/, "no Lower without the right to change it");
+  for (const code of ["last_paid", "target_basis"]) assert.doesNotMatch(h.innerHTML, new RegExp(`>[^<]*${code}`), "no codes on the screen");
+});
+
+test("a market or quote basis reads in words; a lowered walk-away says from what, who, when and why", () => {
+  const market = { ...item().plan, target: "844.56", target_basis: "market", basis_ref: { price: "828.00", on: "2026-11-16", source: "Copper wire rate, Pune bulletin", benchmark_id: 4 } };
+  const h = host();
+  view.render(h, data([item({ plan: market })]));
+  assert.match(h.innerHTML, /Basis: market index \(Copper wire rate, Pune bulletin, Nov\)/);
+  const quoted = { ...item().plan, target: "915.00", target_basis: "quote", basis_ref: { price: "915.00", on: null, supplier: "S9", name: "Chakan Enamel Wires" },
+    walk_away: "920.00", walk_away_set: { price: "920.00", reason: "Budget", by: "Asha Buyer", on: "2026-12-14" } };
+  const q = host();
+  view.render(q, data([item({ plan: quoted })]));
+  assert.match(q.innerHTML, /Basis: best other quote, Chakan Enamel Wires/);
+  assert.match(q.innerHTML, /lowered from ₹927\.00 · Asha Buyer, 14 Dec · Budget/);
+});
+
+test("an item never bought here shows its target without a Last paid line or saving at last paid", () => {
+  const plan = { ...item().plan, ask: null, saving_at_ask: null, against_last_paid_pct: null, target: "844.56", target_basis: "market",
+    basis_ref: { price: "828.00", on: "2026-11-16", source: "Copper index", benchmark_id: 4 } };
+  const h = host();
+  view.render(h, data([item({ plan, can_draft: false })]));
+  assert.doesNotMatch(h.innerHTML, /Last paid<b>/);
+  assert.doesNotMatch(h.innerHTML, /At last paid/);
+  assert.match(h.innerHTML, /Target<b>/);
 });

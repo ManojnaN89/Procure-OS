@@ -58,7 +58,9 @@ def _find(db: Session, no: str, line: int, supplier: str, today: date) -> tuple[
     data = negotiation_map.build(db, no, today, can_send=True)
     item = next((i for i in data["items"] if i["line"] == line), None)
     if item is None or not item["plan"]:
-        raise AskError("This item has no last price paid to negotiate from.", 422)
+        raise AskError("This item has no target to negotiate to: no last price paid, market price or other quote.", 422)
+    if item["plan"]["ask"] is None:
+        raise AskError("This item has no last price paid, so there is no ask to send yet.", 422)
     lane = next((x for x in item["lanes"] if x["supplier"] == supplier and x["eligible"]), None)
     if lane is None:
         raise AskError("That supplier has no quote that can be awarded for this item.", 422)
@@ -337,7 +339,7 @@ def _stale_reason(items: list[dict[str, Any]], payload: dict[str, Any]) -> str |
     item = next((i for i in items if i["line"] == int(payload["line"])), None)
     plan = item["plan"] if item else None
     if not plan:
-        return "the item has no last price paid to negotiate from any more"
+        return "the item has no target any more"
     if (plan["target"], plan["walk_away"]) == (payload["target"], payload["walk_away"]):
         return None
     return (

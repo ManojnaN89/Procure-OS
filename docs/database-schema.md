@@ -37,7 +37,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 ## Tenant database (one per company)
 
-262 tables.
+263 tables.
 
 **accounting_export** · id* bigint, period text, format text, vouchers int, debit num, credit num, content text, file_hash text, made_by text, made_at timestamptz
 
@@ -440,6 +440,8 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 **rfq_line** · rfq_no* text, line_no* int, request_no? text, request_line_no? int, item_code? text, description? text, qty num, uom? text, need_by? date, period_line_id? bigint
 
 **rfq_supplier** · rfq_no* text, supplier_code* text, email? text, invited_at? timestamptz, send_error? text, reminders_sent int, responded_at? timestamptz, declined bool, decline_reason? text, last_reminded_at? timestamptz, invited_by? text, message_id? text, viewed_at? timestamptz, line_nos? ARRAY
+
+**rfq_walk_away** · id* bigint, rfq_no text, rfq_line_no int, price num, best num, reason text, set_by text, set_at timestamptz
 
 **role_permission** · role* text, action* text
 

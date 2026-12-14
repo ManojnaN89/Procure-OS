@@ -33,10 +33,11 @@ function scaleOf(item) {
 
 function guides(at, plan) {
   if (!plan) return "";
-  const last = at(plan.ask);
   const target = at(plan.target);
-  return `<span class="zone" style="left:${last}%;width:${Math.max(target - last, 0)}%"></span>
-    <span class="gd last" style="left:calc(${last}% - 1px)"></span>
+  const last = plan.ask == null ? null : at(plan.ask);
+  const paid = last == null ? "" : `<span class="zone" style="left:${last}%;width:${Math.max(target - last, 0)}%"></span>
+    <span class="gd last" style="left:calc(${last}% - 1px)"></span>`;
+  return `${paid}
     <span class="gd target" style="left:calc(${target}% - 1px)"></span>
     <span class="gd walk" style="left:calc(${at(plan.walk_away)}% - 1px)"></span><span class="ln"></span>`;
 }
@@ -44,9 +45,10 @@ function guides(at, plan) {
 /** The three reference labels over the map; two close ones lean apart, three close ones lift the middle one. */
 function referenceRefs(at, plan) {
   const refs = [["last", "Last paid", plan.ask], ["target", "Target", plan.target], ["walk", "Walk-away", plan.walk_away]]
-    .map(([key, label, value]) => ({ key, label, value, pos: at(value), side: "" }));
+    .filter(([, , value]) => value != null).map(([key, label, value]) => ({ key, label, value, pos: at(value), side: "" }));
   refs.sort((a, b) => a.pos - b.pos);
-  const near = (i) => refs[i + 1].pos - refs[i].pos < 24;
+  const near = (i) => refs[i + 1] !== undefined && refs[i + 1].pos - refs[i].pos < 24;
+  if (refs.length < 3) { if (near(0)) { refs[0].side = "e"; refs[1].side = "s"; } return refs; }
   if (near(0) && near(1)) { refs[0].side = "e"; refs[1].side = "up"; refs[2].side = "s"; }
   else if (near(0)) { refs[0].side = "e"; refs[1].side = "s"; }
   else if (near(1)) { refs[1].side = "e"; refs[2].side = "s"; }
@@ -120,14 +122,14 @@ function laneRow(lane, item, at, last) {
 function itemHead(item, many, sendable) {
   const plan = item.plan;
   const q = `${esc(item.qty)} ${esc(unit(item.uom))}`.trim();
-  const pill = !plan ? '<span class="pill">No last price paid</span>'
+  const pill = !plan ? '<span class="pill">No target</span>'
     : item.open ? `<span class="pill amber" title="Best offer ${esc(money(plan.walk_away))} against the target ${esc(money(plan.target))}">${esc(plan.above_pct)}% above target</span>`
       : '<span class="pill green">Within target</span>';
   let facts = "";
   if (plan && item.open) {
     facts = `<div class="fact" title="Walk-away less target, on the quantity"><span>Saving at target</span><b class="grn">${money(plan.saving_at_target)}</b></div>
-      <div class="fact" title="Walk-away less last paid, on the quantity"><span>At last paid</span><b>${money(plan.saving_at_ask)}</b></div>`;
-  } else if (plan) {
+      ${plan.saving_at_ask == null ? "" : `<div class="fact" title="Walk-away less last paid, on the quantity"><span>At last paid</span><b>${money(plan.saving_at_ask)}</b></div>`}`;
+  } else if (plan?.against_last_paid_pct != null) {
     facts = `<div class="fact"><span>Against last paid</span><b>${esc(plan.against_last_paid_pct)}%</b></div>`;
   }
   let action = "";
@@ -145,7 +147,44 @@ function itemHead(item, many, sendable) {
     ${pill}<span class="sp"></span>${facts}${action}</div>`;
 }
 
-function itemCard(item, many) {
+/** "Basis: last paid, PO-1 12 Nov", "Basis: market index (Copper wire rate, Nov)", "Basis: best other quote, Shree Wires". */
+function basisWords(plan) {
+  const ref = plan?.basis_ref;
+  if (!ref) return "";
+  const month = ref.on ? UI.date(ref.on, { short: true }).replace(/^\d+\s*/, "") : "";
+  if (plan.target_basis === "last_paid") return `Basis: last paid, ${ref.po_no}${ref.on ? ` ${UI.listDate(ref.on)}` : ""}`;
+  if (plan.target_basis === "market") return `Basis: market index (${ref.source}${month ? `, ${month}` : ""})`;
+  return `Basis: best other quote, ${ref.name}`;
+}
+
+/** The walk-away in words: the best offer now, or the buyer's lower figure with who, when and why. */
+function walkWords(plan) {
+  const set = plan.walk_away_set;
+  if (!set) return "best offer now";
+  return `lowered from ${money(plan.best)} · ${set.by ? `${set.by}, ` : ""}${UI.listDate(set.on)} · ${set.reason}`;
+}
+
+/** The target with its basis and the walk-away under the item's name; the buyer may lower the walk-away. */
+function planRow(item, canLower) {
+  const plan = item.plan;
+  if (!plan) return "";
+  const lower = canLower && !item.awarded
+    ? `<button type="button" class="btn btn-sm" data-neg-lower="${esc(item.line)}">Lower</button>` : "";
+  return `<div class="pm-b" data-neg-plan="${esc(item.line)}"><span class="tg">Target <b>${money(plan.target)}</b> · ${esc(basisWords(plan))}</span>
+    <span class="wk"><span>Walk-away <b>${money(plan.walk_away)}</b> · <span title="${esc(walkWords(plan))}">${esc(walkWords(plan))}</span></span>${lower}</span></div>`;
+}
+
+/** The inline edit of the walk-away: a lower price and the reason, both required. */
+function lowerForm(item) {
+  const plan = item.plan;
+  return `<form class="pm-lw" data-neg-lower-form="${esc(item.line)}" novalidate>
+    <label>Walk-away ${esc(perUnit(item.uom))}<input type="number" name="price" min="0.01" step="0.01" max="${esc(plan.best)}" inputmode="decimal" required value="${esc(plan.walk_away)}"></label>
+    <label class="why">Reason<input type="text" name="reason" maxlength="500" required></label>
+    <button type="submit" class="btn btn-primary btn-sm">Save</button><button type="button" class="btn btn-sm" data-neg-lower-cancel>Cancel</button>
+    <span class="note" data-neg-lower-note role="status">Up to ${money(plan.best)}, the best offer now</span></form>`;
+}
+
+function itemCard(item, many, canLower = false) {
   const at = scaleOf(item);
   const tall = item.plan && referenceRefs(at, item.plan).some((ref) => ref.side === "up");
   const quoted = item.lanes.filter((lane) => lane.now);
@@ -155,7 +194,7 @@ function itemCard(item, many) {
     <div class="cell map all">${guides(at, item.plan)}${allQuotes(item, at)}</div>
     <div class="cell all"></div><div class="cell all"></div><div class="cell all"></div><div class="cell all c6"></div>` : "";
   const lanes = item.lanes.map((lane, i) => laneRow(lane, item, at, i === item.lanes.length - 1)).join("");
-  return `<section class="pm" data-neg-item="${esc(item.line)}">${itemHead(item, many)}
+  return `<section class="pm" data-neg-item="${esc(item.line)}">${itemHead(item, many)}${planRow(item, canLower)}
     <div class="pm-g${tall ? " tall" : ""}"><div class="hd c1">Supplier</div><div class="hd map">${referenceLabels(at, item.plan)}</div>
       <div class="hd r">Quote now</div><div class="hd r">Moved</div><div class="hd r">Gap to target</div><div class="hd c c6">Valid until</div>
       ${strip}${lanes}</div></section>`;
@@ -172,7 +211,7 @@ function tiles(data) {
     <div class="kpi-label">${esc(label)}</div><div class="kpi-value">${esc(value)}</div><div class="kpi-sub">${esc(sub)}</div></div>`;
   return `<section class="suite-kpi-row" aria-label="Negotiation figures">${[
     { label: "Best offers now", value: some ? money(t.best_offers) : "—", sub: items, title: "The walk-away: award here if nobody moves" },
-    { label: "At target", value: some ? money(t.at_target) : "—", sub: `last paid + ${Number(data.tolerance_pct)}%`, title: "Last paid plus the company's tolerance" },
+    { label: "At target", value: some ? money(t.at_target) : "—", sub: "each item's target", title: `The lowest of last paid + ${Number(data.tolerance_pct)}%, the market index + ${Number(data.tolerance_pct)}% and the best other quote` },
     { label: "Saving at target", value: some ? money(t.saving_at_target) : "—", tone: some ? "success" : "",
       sub: some && t.above_target_pct ? `${t.above_target_pct}% above target now` : "" },
     { label: "Moved so far", value: t.moved ? absMoney(t.moved) : "—", sub: t.moved ? `round ${t.moved_round ?? 1} · ${t.moved_items} ${t.moved_items === 1 ? "item" : "items"}` : "no round sent yet" },
@@ -210,7 +249,7 @@ function render(host, data) {
   // as the mock: the items still above their target, and those a round has moved (an item met stays, "Within target")
   const shown = data.items.filter((item) => (item.suggested && item.open) || item.lanes.some((lane) => lane.moved));
   const order = [...shown].sort((a, b) => Number(b.open) - Number(a.open) || a.line - b.line);
-  host.innerHTML = `${tiles(data)}${legend()}${order.map((item) => itemCard(item, many)).join("")}${rounds(data)}`;
+  host.innerHTML = `${tiles(data)}${legend()}${order.map((item) => itemCard(item, many, data.can_lower)).join("")}${rounds(data)}`;
 }
 
 // ---- the Draft negotiation panel
@@ -380,7 +419,29 @@ async function reload(view, host, r) {
     }
     const approve = event.target.closest("[data-neg-approve]");
     if (approve) void approvePlan(view, host, r, approve);
+    const lower = event.target.closest("[data-neg-lower]");
+    if (lower) openLower(view, host, r, data.items.find((entry) => String(entry.line) === lower.dataset.negLower));
+    if (event.target.closest("[data-neg-lower-cancel]")) void reload(view, host, r);
   };
+}
+
+function openLower(view, host, r, item) {
+  const row = host.querySelector(`[data-neg-plan="${item.line}"] .wk`);
+  if (!row) return;
+  row.innerHTML = lowerForm(item);
+  const form = row.querySelector("form");
+  form.elements.price.focus();
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const note = form.querySelector("[data-neg-lower-note]");
+    const reason = form.elements.reason.value.trim();
+    if (!reason) { note.textContent = "Say why the walk-away is lowered."; form.elements.reason.focus(); return; }
+    const res = await API.postJSON(`/api/rfqs/${encodeURIComponent(r.id)}/negotiation/walk-away`,
+      { line: item.line, price: form.elements.price.value, reason });
+    if (!res.ok) { note.textContent = view.failWords(res, "The walk-away was not changed."); return; }
+    UI.toast(`${r.id} · Walk-away of ${item.name} set to ${money(res.data.walk_away)}`, "success");
+    await reload(view, host, r);
+  });
 }
 
 async function approvePlan(view, host, r, button) {

@@ -151,3 +151,16 @@
 .sp-body textarea.neg-message { display: block; inline-size: 100%; min-height: 260px; font: inherit; line-height: 20px; padding: 10px 12px; border: 1px solid var(--color-border-strong); border-radius: 8px; resize: vertical; }
 .neg-gate { font-size: 14px; }
 .neg-gate b { font-weight: 600; }
+/* the target's basis and the walk-away under the item's name; the inline edit that lowers the walk-away */
+.neg .pm-b {display:flex;align-items:center;gap:16px;min-height:40px;padding:4px 16px;border-bottom:1px solid var(--color-border);font-size:12px;line-height:16px;color:var(--color-text-muted)}
+.neg .pm-b b {font-size:14px;font-weight:600;color:var(--color-text);font-variant-numeric:tabular-nums}
+.neg .pm-b .tg b {color:var(--color-success-text)}
+.neg .pm-b .wk {display:flex;align-items:center;gap:12px;margin-left:auto;min-width:0}
+.neg .pm-b .wk > span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.neg .pm-b .wk > span b {color:var(--color-danger-text)}
+.neg .pm-lw {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.neg .pm-lw label {display:flex;align-items:center;gap:6px;font-weight:500;color:var(--color-text-secondary)}
+.neg .pm-lw input {min-height:32px;padding:4px 8px;border:1px solid var(--color-input-border);border-radius:var(--radius-md);font:inherit;font-size:14px}
+.neg .pm-lw input[name="price"] {width:112px;text-align:right}
+.neg .pm-lw .why input {width:240px}
+.neg .pm-lw .note {color:var(--color-text-muted)}

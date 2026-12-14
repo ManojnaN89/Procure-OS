@@ -14,10 +14,12 @@ from sqlalchemy.orm import Session
 
 from p2p.formulas import comparison as rules
 from p2p.formulas import negotiation as figures
+from p2p.formulas.calendar import IST
 from p2p.formulas.money import round_money
 from p2p.formulas.orders import net_unit_price
+from p2p.formulas.scope import Scope
 from p2p.orders import quotes
-from p2p.sourcing import negotiations, price_history
+from p2p.sourcing import negotiations, price_history, price_review
 
 ASKING = ("pending", "needs_person")
 
@@ -132,6 +134,66 @@ def _lane(  # noqa: PLR0913 - one lane of the map
     }  # fmt: skip
 
 
+def _offer_landed(o: quotes.Offer, qty: Decimal) -> Decimal:
+    """An offer's landed price a unit; a part-quantity offer over the quantity it offers."""
+    if o.qty_offered is None:
+        return figures.landed_unit(o.value, o.charges, qty)
+    return figures.landed_unit(round_money(o.qty_offered * o.net_price), o.charges, o.qty_offered)
+
+
+def _markets(db: Session, line: quotes.LineComparison, ctx: dict[str, Any]) -> list[figures.Reference]:
+    """The lowest counting market benchmark of the item (verified, fresh, in the region, in the line's unit), as the
+    negotiation brief reads it (sourcing/notes.py): none without a price threshold rule or with too few sources."""
+    rule = ctx["rule"]
+    if rule is None or not line.item_code or not line.uom:
+        return []
+    found = price_review.counting_markets(
+        db, line.item_code, line.uom, Scope.of([ctx["location"]]), ctx["today"], rule.evidence_max_age_days
+    )
+    if not found.prices or len(found.prices) < rule.min_sources:
+        return []
+    price, d = min(found.prices, key=lambda p: (p[0], int(p[1]["id"])))
+    return [
+        figures.Reference("market", price, date.fromisoformat(d["effective_date"]), str(d["source_name"]), int(d["id"]))
+    ]
+
+
+def _candidates(
+    db: Session, line: quotes.LineComparison, ctx: dict[str, Any], paid: price_history.LastPaid | None,
+    best_supplier: str | None,
+) -> list[figures.Reference]:  # fmt: skip
+    """N-a: the last price paid, the market, and the best quote that passed the must-haves from a supplier other than
+    the one holding the best offer (a quote still valid; it may be one that cannot be awarded, such as part of the
+    quantity or a supplier not yet cleared, which is how it can be below the best offer)."""
+    out = [figures.Reference("last_paid", paid.price, paid.on, paid.po_no)] if paid else []
+    out += _markets(db, line, ctx)
+    others = [
+        (_offer_landed(o, line.qty), o)
+        for o in line.offers
+        if o.compliant and o.supplier_code != best_supplier
+        and not (ctx["valid"].get(o.quote_no) and ctx["valid"][o.quote_no] < ctx["today"])
+    ]  # fmt: skip
+    if others:
+        price, o = min(others, key=lambda p: (p[0], p[1].supplier_code))
+        out.append(figures.Reference("quote", price, None, o.supplier_name, code=o.supplier_code))
+    return out
+
+
+def _basis(p: figures.Plan) -> dict[str, Any] | None:
+    """What set the target: the order and its day, the benchmark's source and day, or the supplier."""
+    b = p.basis
+    if b is None:
+        return None
+    ref: dict[str, Any] = {"price": _s(b.price), "on": b.on.isoformat() if b.on else None}
+    if b.kind == "last_paid":
+        ref["po_no"] = b.ref
+    elif b.kind == "market":
+        ref |= {"source": b.ref, "benchmark_id": b.ref_id}
+    else:
+        ref |= {"supplier": b.code, "name": b.ref}
+    return ref
+
+
 def _item(  # noqa: PLR0913
     db: Session, comp: quotes.Comparison, line: quotes.LineComparison, ctx: dict[str, Any],
 ) -> dict[str, Any]:  # fmt: skip
@@ -145,8 +207,17 @@ def _item(  # noqa: PLR0913
         for o in line.offers
         if o.compliant and o.counts and not o.partial
     ]
-    best = min((p for _, p in probe), default=None)
-    plan = figures.plan(paid.price, best, ctx["tolerance"]) if paid and best is not None else None
+    leader = min(probe, key=lambda p: (p[1], p[0].supplier_code), default=None)
+    best = leader[1] if leader else None
+    lowered = ctx["lowered"].get(line.rfq_line_no)
+    plan = (
+        figures.plan(
+            best, ctx["tolerance"], _candidates(db, line, ctx, paid, leader[0].supplier_code if leader else None),
+            lowered=lowered["price"] if lowered else None,
+        )
+        if best is not None
+        else None
+    )  # fmt: skip
     lanes = [
         _lane(o, line, firsts.get((o.supplier_code, line.rfq_line_no)), plan, asked.get((o.supplier_code, line.rfq_line_no)),
               valid.get(o.quote_no), today)
@@ -182,14 +253,56 @@ def _item(  # noqa: PLR0913
         item["plan"] = {
             "ask": _s(plan.ask),
             "target": _s(plan.target),
+            "target_basis": plan.basis.kind if plan.basis else None,
+            "basis_ref": _basis(plan),
             "walk_away": _s(plan.walk_away),
+            "best": _s(plan.best),
+            "walk_away_set": _walk_set(lowered, plan, ctx["names"]),
             "above_pct": _p(figures.pct_of(plan.walk_away - plan.target, plan.target)) if open_ else None,
             "saving_at_target": _s(figures.saving_at_target(plan, line.qty)),
             "saving_at_ask": _s(figures.saving_at_ask(plan, line.qty)),
-            "against_last_paid_pct": _p(figures.pct_of(plan.walk_away - plan.ask, plan.ask)),
+            "against_last_paid_pct": _p(figures.pct_of(plan.walk_away - plan.ask, plan.ask)) if plan.ask else None,
         }
     item["_figures"] = figures.ItemFigures(line.qty, plan) if plan else None
     return item
+
+
+def _walk_set(lowered: dict[str, Any] | None, plan: figures.Plan, names: dict[str, str]) -> dict[str, Any] | None:
+    """The buyer's lower walk-away while it is the one in force (a best offer that fell below it takes over)."""
+    if lowered is None or plan.best is None or plan.walk_away >= plan.best:
+        return None
+    return {
+        "price": _s(lowered["price"]), "reason": lowered["reason"], "by": names.get(lowered["set_by"], ""),
+        "on": lowered["set_at"].astimezone(IST).date().isoformat(),
+    }  # fmt: skip
+
+
+def lowered_walk_aways(db: Session, no: str) -> dict[int, dict[str, Any]]:
+    """The latest walk-away the buyer set on each line of the RFQ."""
+    return {
+        int(r["rfq_line_no"]): dict(r)
+        for r in db.execute(
+            text(
+                "select distinct on (rfq_line_no) rfq_line_no, price, reason, set_by, set_at from rfq_walk_away "
+                "where rfq_no = :n order by rfq_line_no, id desc"
+            ),
+            {"n": no},
+        ).mappings()
+    }
+
+
+def _setters(db: Session, lowered: dict[int, dict[str, Any]]) -> dict[str, str]:
+    ids = {
+        int(str(r["set_by"]).removeprefix("user:")) for r in lowered.values() if str(r["set_by"]).startswith("user:")
+    }
+    if not ids:
+        return {}
+    return {
+        f"user:{u}": str(n)
+        for u, n in db.execute(
+            text("select user_id, display_name from user_profile where user_id = any(:u)"), {"u": list(ids)}
+        )
+    }
 
 
 def _day(value: Any) -> str:
@@ -262,7 +375,10 @@ def _steps(rows: list[dict[str, Any]], quoted: int, invited: int, first_on: date
 
 def build(db: Session, no: str, today: date, *, can_send: bool) -> dict[str, Any]:
     rfq = (
-        db.execute(text("select status, delivery_location, request_no, due_date from rfq where no = :n"), {"n": no})
+        db.execute(
+            text("select status, delivery_location, request_no, due_date, category_code from rfq where no = :n"),
+            {"n": no},
+        )
         .mappings()
         .one()
     )
@@ -292,7 +408,15 @@ def build(db: Session, no: str, today: date, *, can_send: bool) -> dict[str, Any
         )
     }
     tolerance = tolerance_pct(db)
+    try:
+        rule: Any = price_review.rule_for(db, rfq["category_code"], today)
+    except price_review.ReviewError:
+        rule = None  # no market reference without the rule that says which benchmarks count
+    lowered = lowered_walk_aways(db, no)
     ctx = {
+        "rule": rule,
+        "lowered": lowered,
+        "names": _setters(db, lowered),
         "today": today,
         "location": location,
         "valid": valid,
@@ -334,6 +458,7 @@ def build(db: Session, no: str, today: date, *, can_send: bool) -> dict[str, Any
     sent = rfq["status"] == "sent"
     for item in items:
         item["can_draft"] = bool(can_send and sent and item["suggested"] and item["open"] and not item["awarded"]
+                                 and item["plan"] and item["plan"]["ask"]
                                  and item["ask_supplier"] and summary["next_round"] <= summary["limit"])  # fmt: skip
     return {
         "rfq": no,
