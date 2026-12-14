@@ -34,6 +34,7 @@ from p2p.platform.combine_api import router as combine_router
 from p2p.platform.company_api import router as company_router
 from p2p.platform.company_state import StateError
 from p2p.platform.contract_link_api import router as contract_link_router
+from p2p.platform.cost_recipe_api import router as cost_recipe_router
 from p2p.platform.demand_api import router as demand_router
 from p2p.platform.dev_switch import MarkSwitchedRequests
 from p2p.platform.dev_switch import router as dev_switch_router
@@ -175,6 +176,7 @@ app.include_router(prospect_router)
 app.include_router(price_router)
 app.include_router(quote_router)
 app.include_router(negotiation_router)
+app.include_router(cost_recipe_router)
 app.include_router(order_router)
 app.include_router(agent_router)
 app.include_router(approval_link_router)
