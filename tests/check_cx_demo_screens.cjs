@@ -356,11 +356,12 @@ test("item rows go directly to the record and operations sees stock without pric
   const view = load("views/items.js", "ItemsView", {
     Auth: { can: (...actions) => canPrice && actions.includes("price.view") },
     Router: { go: (route, params) => { opened = [route, params.id]; } },
+    ItemCostRecipe: { tab: () => null, mount() {} },
     UI: {
       backLink: (href, label) => `<a class="back-link" href="${href}">${label}</a>`,
       bindTable: (_, { onOpen }) => onOpen("PART/1"),
       dataTable: (data) => { table = data; return JSON.stringify(data); },
-      tabs: (_, tabs) => { tabNames = tabs.map(({ label }) => label); return tabs.map(({ html }) => html).join(""); },
+      tabs: (_, all) => { const tabs = all.filter(Boolean); tabNames = tabs.map(({ label }) => label); return tabs.map(({ html }) => html).join(""); },
       pill: (label) => label,
       wholeRupees: new Intl.NumberFormat("en-IN"),
       unit: (value) => value,
