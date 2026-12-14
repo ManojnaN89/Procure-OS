@@ -3,7 +3,7 @@
 The business day is pinned to Friday 6 November 2026 (conftest).
 """
 
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -17,7 +17,7 @@ from test_sourcing import PASSWORD, db  # noqa: F401 - fixtures
 from p2p.formulas import boards as rules
 from p2p.formulas.calendar import BusinessCalendar
 from p2p.main import app
-from p2p.platform import boards, proposals, routing, sod, users
+from p2p.platform import boards, proposals, routing, sod, tasks, users
 
 D = Decimal
 TODAY = date(2026, 11, 6)  # a Friday
@@ -617,6 +617,26 @@ def test_only_recent_imports_with_problems_are_counted_and_listed(db: Session) -
     tile = _figure(client.get("/api/workspace/board/admin", headers=headers).json(), "imports")
 
     assert row["reason"] == "2 rows left out" and tile["value"] == "1"
+
+
+@pytest.mark.parametrize("kind", ["replenishment", "mailbox_poll", "None"])
+def test_the_admin_board_loads_and_names_a_failed_background_job(db: Session, kind: str) -> None:  # noqa: F811
+    admin = _person(db, "Admin")
+    tasks.create_task(
+        db, admin.slug, kind="job_failed", title=f"A background job failed: {kind}", assignee=admin.user_id,
+        sla_hours=8, payload={"job_id": None, "kind": kind, "attempts": 5, "last_error": "boom", "failures": 1},
+        now=datetime(2026, 11, 6, 9, 0, tzinfo=UTC),
+    )  # fmt: skip
+    db.commit()
+
+    drawn = client.get("/api/workspace/board/admin", headers=_headers(admin.slug, admin.user_id, "Admin"))
+
+    assert drawn.status_code == 200, drawn.text
+    board = drawn.json()
+    tile = _figure(board, "jobs")
+    assert tile["value"] == "1" and tile["sub"] and tile["sub"] != "email, timers, mailbox and ERP sync ran"
+    assert kind != "replenishment" or tile["sub"] == "Daily restock"  # named after the job, as the case screen is
+    assert any(row["reason"] == "Background job" and row["title"] for row in board["queue"])
 
 
 @pytest.mark.parametrize("touchless", [True, False])
