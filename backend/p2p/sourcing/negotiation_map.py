@@ -45,6 +45,10 @@ def walk_away_pct(db: Session) -> Decimal:
     return figures.walk_away_pct(setting(db, "negotiation_walk_away_pct"))
 
 
+def last_paid_max_days(db: Session) -> int:
+    return figures.last_paid_max_days(setting(db, "negotiation_last_paid_max_days"))
+
+
 def _s(value: Decimal | None) -> str | None:
     return None if value is None else str(round_money(value))
 
@@ -253,7 +257,7 @@ def _item(  # noqa: PLR0913
     item: dict[str, Any] = {
         "line": line.rfq_line_no, "name": line.name, "qty": f"{line.qty.normalize():f}", "uom": line.uom,
         "item_code": line.item_code, "abc_class": ctx["abc"].get(line.item_code or ""), "value": _s(value),
-        "last_paid": {"price": _s(paid.price), "po_no": paid.po_no, "on": paid.on.isoformat()} if paid else None,
+        "last_paid": _last_paid(paid, today, ctx["paid_max_days"]),
         "plan": None, "open": open_, "awarded": bool(line.awarded), "lanes": lanes,
         "ask_supplier": free["supplier"] if free else None,
     }  # fmt: skip
@@ -274,6 +278,15 @@ def _item(  # noqa: PLR0913
         }
     item["_figures"] = figures.ItemFigures(line.qty, plan) if plan else None
     return item
+
+
+def _last_paid(paid: price_history.LastPaid | None, today: date, max_days: int) -> dict[str, Any] | None:
+    """The last price paid, with its age: `aged` only warns (the price is not changed)."""
+    if paid is None:
+        return None
+    age = figures.last_paid_age(paid.on, today)
+    return {"price": _s(paid.price), "po_no": paid.po_no, "on": paid.on.isoformat(), "age_days": age,
+            "aged": figures.aged(age, max_days), "max_days": max_days}  # fmt: skip
 
 
 def _walk_set(chosen: dict[str, Any] | None, plan: figures.Plan, names: dict[str, str]) -> dict[str, Any] | None:
@@ -462,6 +475,7 @@ def build(db: Session, no: str, today: date, *, can_send: bool) -> dict[str, Any
         "firsts": _first_quotes(db, no, qty),
         "asked": _answers(db, no, today),
         "tolerance": tolerance,
+        "paid_max_days": last_paid_max_days(db),
         "abc": abc,
         "checking": checking,
     }

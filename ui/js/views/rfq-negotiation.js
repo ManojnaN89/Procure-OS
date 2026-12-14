@@ -178,13 +178,20 @@ function walkWords(plan) {
   return `changed from ${money(plan.walk_default)} · ${set.by ? `${set.by}, ` : ""}${UI.listDate(set.on)} · ${set.reason}`;
 }
 
+/** "Last paid is 120 days old": a warning only, the price is not changed. */
+function agedNote(item) {
+  const paid = item.last_paid;
+  if (!paid?.aged) return "";
+  return ` <span class="pill amber" data-neg-aged title="The last price paid is older than ${esc(paid.max_days)} days">Last paid is ${esc(paid.age_days)} days old</span>`;
+}
+
 /** The target with its basis and the walk-away under the item's name; the buyer may change the walk-away. */
 function planRow(item, canLower) {
   const plan = item.plan;
   if (!plan) return "";
   const lower = canLower && !item.awarded
     ? `<button type="button" class="btn btn-sm" data-neg-lower="${esc(item.line)}" title="Change the walk-away: the target or more">Lower</button>` : "";
-  return `<div class="pm-b" data-neg-plan="${esc(item.line)}"><span class="tg" title="${esc(basisWords(plan))}">Target <b>${money(plan.target)}</b> · ${esc(basisWords(plan))}</span>
+  return `<div class="pm-b" data-neg-plan="${esc(item.line)}"><span class="tg" title="${esc(basisWords(plan))}">Target <b>${money(plan.target)}</b> · ${esc(basisWords(plan))}${agedNote(item)}</span>
     <span class="wk"><span>Walk-away <b>${money(plan.walk_away)}</b> · <span title="${esc(walkWords(plan))}">${esc(walkWords(plan))}</span></span>${lower}</span></div>`;
 }
 

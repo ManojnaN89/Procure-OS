@@ -177,6 +177,25 @@ def walk_away_pct(value: str | None, default: Decimal = Decimal(5)) -> Decimal:
     return _percent(value, default)
 
 
+def last_paid_max_days(value: str | None, default: int = 90) -> int:
+    """How old the last price paid may be before the tab warns of it (the setting `negotiation_last_paid_max_days`)."""
+    try:
+        got = int(str(value)) if value not in (None, "") else default
+    except ValueError:
+        return default
+    return got if got > 0 else default
+
+
+def last_paid_age(paid_on: date, today: date) -> int:
+    """Whole days since the last price was paid."""
+    return (today - paid_on).days
+
+
+def aged(age_days: int, max_days: int) -> bool:
+    """Older than the limit: exactly the limit is not yet old (90 days is fine, 91 is not)."""
+    return age_days > max_days
+
+
 def default_walk_away(last_paid: Decimal | None, target: Decimal | None, pct: Decimal) -> Decimal | None:
     """The most we will pay with no figure from the buyer: the last price paid plus `pct` (the target plus it when
     nothing was paid; None with neither), to the paisa half up. Never below the target."""
