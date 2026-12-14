@@ -11,6 +11,7 @@ from p2p.platform import routing, settings, worker
 from p2p.sourcing import (  # noqa: F401 - their event routes
     autopilot_buying,
     award_approval,
+    cost_recipe_jobs,
     notes,
     price_review,
     reminders,
@@ -37,6 +38,7 @@ def _run(ctx: worker.JobContext) -> None:
     reminders.schedule(ctx.tenant)  # the daily reminder job keeps itself going once it has started
     schedule_reviews(ctx.tenant)  # so do the strategic review detectors
     schedule_expiry(ctx.tenant)  # and the daily lapse of consolidation proposals
+    cost_recipe_jobs.schedule(ctx.tenant)  # and the daily look at the cost drivers of open RFQs
 
 
 @worker.register("award_note")

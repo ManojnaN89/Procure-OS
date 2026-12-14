@@ -37,7 +37,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 ## Tenant database (one per company)
 
-263 tables.
+266 tables.
 
 **accounting_export** · id* bigint, period text, format text, vouchers int, debit num, credit num, content text, file_hash text, made_by text, made_at timestamptz
 
@@ -165,6 +165,8 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **cost_centre** · code* text, name? text, department_code? text, location_code? text, owner_user? text, active? bool, source_owner text
 
+**cost_recipe** · id* bigint, item_code? text, category_code? text, version int, status text, source text, drivers jsonb, fixed_share num, effective_from? date, effective_to? date, reason? text, model? text, prompt_version? text, created_by? text, created_at timestamptz, decided_by? text, decided_at? timestamptz
+
 **cutover_import** · id* int, at timestamptz, imported_by int, files jsonb, dry_run bool, loaded jsonb, already jsonb, rejected int, control jsonb, control_ok bool
 
 **cutover_supplier_ytd** · supplier_code* text, fy* text, taxable num, section* text
@@ -188,6 +190,8 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 **display_label** · term* text, singular text, plural text, note? text, updated_by? text, updated_at? timestamptz
 
 **document** · id* int, doc_type text, filename text, content_type text, size bigint, sha256 text, storage_key text, linked_type? text, linked_id? text, uploaded_by? int, created_at timestamptz
+
+**driver_move** · id* bigint, driver text, iso_week text, since date, status text, change_pct? num, from_date? date, to_date? date, sources jsonb, reason? text, model? text, prompt_version? text, checked_at timestamptz
 
 **email_inbox_read** · email_id* int, principal_kind* text, principal_id* bigint, read_at timestamptz
 
@@ -434,6 +438,8 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 **reservation_post** · mr_line_id* bigint, mr_no text, line_no int, item_code text, location_code text, qty num, state text, erp_ref? text, attempts int, advised_by? text, advised_at timestamptz, posted_at? timestamptz
 
 **rfq** · no* text, buyer? text, request_no? text, category_code? text, created_at timestamptz, due_date date, type text, delivery_terms? text, payment_terms_proposed? text, status text, sent_at? timestamptz, proposal_id? bigint, note? text, min_quotes? int, min_quotes_rule? text, delivery_location? text, kind text, period_from? date, period_to? date, review_task_id? int, confirmed_by? int, confirmed_at? timestamptz, confirmed_via? text, legal_entity_code? text, autopilot_policy_revision? int, autopilot_cutoff? timestamptz, autopilot_closed_at? timestamptz, autopilot_recommendation_id? int, portal_id bigint
+
+**rfq_cost_target** · id* bigint, rfq_no text, rfq_line_no int, recipe_id bigint, last_paid num, last_paid_date date, move_pct num, adjusted num, target num, walk_away num, working text, sources jsonb, applied_by text, applied_at timestamptz
 
 **rfq_counter_offer** · id* bigint, rfq_no text, supplier_code text, round int, base_quote_no text, targets jsonb, sent_by text, sent_at timestamptz, reply_by date, final_round bool, note text, response? text, responded_at? timestamptz, response_quote_no? text, response_email_id? bigint
 
