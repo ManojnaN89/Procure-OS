@@ -491,7 +491,7 @@ def nothing_in_work(d: Demo, key: str, section: str, *, what: str) -> None:
         expect(page.locator("#myWorkPane")).not_to_contain_text(section)
 
 
-def decide_in_approvals(d: Demo, key: str, section: str, fragment: str, *, what: str) -> None:
+def decide_in_approvals(d: Demo, key: str, section: str, fragment: str, *, what: str, reads: str = "") -> None:
     """The person finds the decision in the Approvals inbox, opens it as its own page and approves it there."""
     from playwright.sync_api import expect
 
@@ -502,6 +502,8 @@ def decide_in_approvals(d: Demo, key: str, section: str, fragment: str, *, what:
         href = str(row.get_attribute("data-row-key"))
     with d.step(key, what) as page:
         d.go(key, href.removeprefix("#/"))
+        if reads:
+            expect(page.locator("#appContent")).to_contain_text(reads)  # the reason is on the decision page
         page.locator("#appContent [data-decide=approve]").click()
         dialog = page.locator("dialog.dec-dialog")
         expect(dialog.locator("[data-code-box]")).to_have_count(0)  # a proposal is decided without an emailed code
@@ -511,7 +513,11 @@ def decide_in_approvals(d: Demo, key: str, section: str, fragment: str, *, what:
         click_post(page, dialog.locator("button[type=submit]"), "/approve")
         d.go(key, "decisions")  # the page moves on to the next decision; the inbox no longer lists this one
         expect(page.locator(".apr-list")).to_be_visible()
-        expect(page.locator(".apr-list [data-row-key]", has_text=fragment)).to_have_count(0)
+        # that decision is gone (the order it was about may now wait for its own approval, under its own link)
+        row_gone = page.locator(".apr-list [data-row-key]", has_text=fragment).and_(
+            page.locator(f"[data-row-key='{href}']")
+        )
+        expect(row_gone).to_have_count(0)
     d.sync()
 
 
@@ -815,6 +821,9 @@ def enter_invoice(
         d.go("finance", "my-work")
         expect(page.locator("#myWorkPane")).to_contain_text("Goods received, waiting for an invoice")
         d.go("finance", "invoices/new")
+        if on != TODAY:  # the page learns the business date when it loads: after the clock moved, it is opened afresh
+            page.reload()
+            page.wait_for_load_state("networkidle")
         page.locator("#invSupplierPick").fill(supplier)  # the supplier is a type-ahead over the hidden select
         page.locator("#invNo").fill(number)
         page.locator("#invDate").fill(on.isoformat())
@@ -825,6 +834,7 @@ def enter_invoice(
         if price is not None:
             row.locator(".il-price").fill(str(price))
         page.locator("#invSave").click()
+        expect(page).to_have_url(re.compile(r"#/invoices/(?!new)[^/?]+$"))  # the form shows a Taxable preview too
         expect(page.locator("#appContent")).to_contain_text("Taxable")
     d.sync()
 
@@ -944,9 +954,9 @@ def pay_many(
 
     with d.step("finance", "makes the bank file for the approved run") as page:
         d.go("finance", f"payments/{run}")
-        page.locator("#makeFile").click()
-        page.locator("#showFile").click()
-        expect(page.locator("#fileText")).to_contain_text("payment_no")
+        click_post(page, page.locator("#makeFile"), f"/api/payment-runs/{run}/file")
+        page.locator("#runTabs-tab-file").click()  # the file reads as a table (account numbers masked), not as raw text
+        expect(page.locator("[data-run-file]")).to_contain_text("Payment no.")
     d.sync()
     bank = {r["supplier_code"]: r for r in rows("master", "supplier_bank_account")}[supplier]
     lines = str(one(db, "select file_text from payment_run where no = :n", n=run)).strip().splitlines()
@@ -1010,9 +1020,17 @@ def pay_many(
         for r in rows("master", "supplier_contact")
         if r["supplier_code"] == supplier and r["is_primary"] == "true"
     )
-    told = [m for m in supplier_mails(d) if "Bank reference" in m["body"] and m["to"].lower() == contact.lower()]
+    # the payment advice quotes the bank's own reference (the UTR of the statement line) once the bank has paid
+    utrs = [f"UTR{run_date:%y%m%d}{n:04d}" for n, _ in enumerate(paid_rows, start=1)]
+    told = [
+        m
+        for m in supplier_mails(d)
+        if m["subject"].startswith("Payment advice")
+        and m["to"].lower() == contact.lower()
+        and any(f"UTR: {u}." in m["body"] for u in utrs)
+    ]
     c.same(
-        "the supplier was told what was paid, with the bank reference (mails)",
+        "the supplier was told what was paid, with the bank reference (the UTR) (mails)",
         len(told),
         1,
     )
@@ -1440,10 +1458,14 @@ def upload_invoice(
         d.go("finance", "my-work")
         expect(page.locator("#myWorkPane")).to_contain_text("Goods received, waiting for an invoice")
         d.go("finance", "invoices")
+        if on != TODAY:  # the page learns the business date when it loads: after the clock moved, it is opened afresh
+            page.reload()
+            page.wait_for_load_state("networkidle")
         page.set_input_files("#invFile", str(path))
-        expect(page.locator("#invDrafts")).to_contain_text("Invoices read from documents")
-        expect(page.locator("#invDrafts")).to_contain_text("Read from its QR code" if qr else "Read by the assistant")
-        expect(page.locator("#invDrafts")).to_contain_text(number)
+        # the upload opens the draft's own page: what was read, beside the document
+        expect(page.locator("#appContent")).to_contain_text("Check what was read")
+        expect(page.locator("#draftReviewForm")).to_contain_text("Read from QR" if qr else "Read by the assistant")
+        expect(page.locator("#draftReviewForm #drNumber")).to_have_value(number)
     d.sync()
     draft = d.db.execute(
         text("select id, status, path, source, supplier_code from invoice_draft order by id desc limit 1")
@@ -1461,9 +1483,12 @@ def upload_invoice(
         0 if qr else 1,
     )
     with d.step("finance", "checks what was read against the invoice and enters it") as page:
-        page.locator(f"#invDrafts [data-review='{draft_id}']").click()
         expect(page.locator("#draftReviewForm #drNumber")).to_have_value(number)
-        entered = click_post(page, page.locator("#draftConfirm"), f"/api/invoice-drafts/{draft_id}/confirm")
+        page.locator("#draftConfirm").click()
+        dialog = page.locator("dialog.suite-confirm")
+        entered = click_post(
+            page, dialog.get_by_role("button", name="Confirm", exact=True), f"/api/invoice-drafts/{draft_id}/confirm"
+        )
         expect(page).to_have_url(re.compile(rf"#/invoices/{re.escape(entered.json()['invoice'])}$"))
         expect(page.locator("#appContent")).to_contain_text("Taxable")
     d.sync()
@@ -2051,10 +2076,17 @@ def run_blocked_invoice(d: Demo, c: Checks, co: Company, pick: Pick, by_document
         [("blocked", "price_variance")],
     )
     with d.step("finance", "sees the invoice is blocked and why, and what to do about it") as page:
-        expect(page.locator("#appContent")).to_contain_text("Blocked")
+        expect(page.locator("#appContent")).to_contain_text("On hold")  # the invoice's status for a blocked match
         expect(page.locator("#appContent")).to_contain_text("Price above the order price")
+        # a price hold sits with the buyer: the trail and the sentence name who it waits for
+        expect(page.locator("#appContent")).to_contain_text(f"with {person('buyer')}")
         explanation = script_the_explainer(d, inv_no, po, supplier)
-        click_post(page, page.locator("#invExplain"), f"/api/invoices/{inv_no}/explain")
+        # a price hold has no Analyse hold button for anyone (it sits with the buyer, `can_act` is false), so the
+        # agent's explanation is asked for on the API as Finance, and the page then shows it as its one AI line
+        expect(page.locator("#invExplain")).to_have_count(0)
+        asked_explain = api("POST", f"/api/invoices/{inv_no}/explain", token(co, "finance"))
+        assert asked_explain.status_code == 200, f"explain: HTTP {asked_explain.status_code}"
+        d.go("finance", f"invoices/{inv_no}")
         # the one AI line: the first sentence of the checked explanation, and the drafted query for the supplier
         expect(page.locator("#invAiLine")).to_contain_text(re.split(r"(?<=[.!?])\s", explanation.strip())[0])
     d.sync()
@@ -2078,12 +2110,26 @@ def run_blocked_invoice(d: Demo, c: Checks, co: Company, pick: Pick, by_document
     )
 
     reason = "The supplier raised its price from 1 November; the plant needs these parts for the shutdown."
-    with d.step("finance", "asks for the invoice to be paid anyway, giving a reason") as page:
-        page.locator("#invRelease").click()
-        expect(page.locator("#invWhyConfirm")).to_contain_text(f"{person('manager')} decides it")
-        page.locator("#invReason").fill(reason)
-        asked = click_post(page, page.locator("#invWhyOk"), f"/api/invoices/{inv_no}/release")
-        expect(page.locator("#appContent")).to_contain_text("Waiting for approval")
+    # the price hold sits with the buyer (owner 9 and 11 Dec): Finance has no button on the price itself
+    with d.step(
+        "finance", "has no way to accept the price: the buyer decides it (Reject and Accept are not Finance's)"
+    ) as page:
+        expect(page.locator("#invPriceAccept")).to_have_count(0)
+        expect(page.locator("#invRelease")).to_have_count(0)
+    with d.step(
+        "buyer",
+        "opens the held invoice, reads the ways to clear the hold and accepts the invoiced price, giving a reason",
+    ) as page:
+        d.go("buyer", f"invoices/{inv_no}")
+        expect(page.locator("#appContent")).to_contain_text("Ways to clear the hold")
+        page.locator("#invPriceAccept").click()
+        dialog = page.locator("dialog.suite-confirm")
+        dialog.locator("textarea").fill(reason)
+        asked = click_post(
+            page, dialog.get_by_role("button", name="Confirm", exact=True), f"/api/invoices/{inv_no}/price-decision"
+        )
+        # the hold now waits for the approver the price rule names
+        expect(page.locator("#appContent")).to_contain_text(f"with {person('manager')}")
     d.sync()
     pid = int(
         one(
@@ -2094,7 +2140,7 @@ def run_blocked_invoice(d: Demo, c: Checks, co: Company, pick: Pick, by_document
     c.same(
         "the price release is assigned to the named invoice approver",
         (asked.json()["proposal_id"], asked.json()["approver"]),
-        (pid, co.org["manager"]),
+        (pid, person("manager")),
     )
     c.same(
         "the invoice is still blocked until someone else decides",
@@ -2106,18 +2152,17 @@ def run_blocked_invoice(d: Demo, c: Checks, co: Company, pick: Pick, by_document
         api("POST", f"/api/admin/proposals/{pid}/approve", token(co, "finance"), json={}).status_code,
         403,
     )
-    c.same(
-        "and has no such decision in the approvals list",
-        api("GET", "/api/admin/proposals", token(co, "finance")).json(),
-        [],
-    )
+    with d.step("finance", "has no such decision in the Approvals inbox (Finance entered the invoice)") as page:
+        d.go("finance", "decisions")
+        expect(page.locator(".apr-list [data-row-key]", has_text="Release blocked invoice")).to_have_count(0)
 
     decide_in_approvals(
         d,
         "manager",
         "Blocked invoices to release",
-        inv_no,
+        "Release blocked invoice",  # the inbox row names the kind of decision; the invoice is on its page
         what="reads the reason and approves paying the invoice",
+        reads=inv_no,
     )
     row = db.execute(
         text("select status, payment_block, due_date, total, taxable from invoice where no = :n"),
@@ -2239,15 +2284,14 @@ def run_held_order(d: Demo, c: Checks, co: Company, pick: Pick) -> None:
     )
     with d.step("buyer", "sees the new order in the list, held: the price is above the estimate") as page:
         d.go("buyer", "purchase-orders")
-        status = page.locator(f"#tableWrap tr[data-id='{po}']").get_by_role("cell").last
-        expect(status).to_contain_text("On hold")
+        row = page.locator("#tableWrap tr", has_text=po)
+        expect(row).to_contain_text("On hold")
     with d.step(
         "buyer",
-        "opens the order: it says why it is on hold, and offers nothing to send",
+        "opens the order: it is on hold, and offers nothing to send (the reason is on the approver's page)",
     ) as page:
-        page.locator(f"#tableWrap tr[data-id='{po}']").click()
+        row.get_by_role("link", name="Review").click()  # the row's own action
         expect(page.locator("#appContent")).to_contain_text("On hold")
-        expect(page.locator("#appContent")).to_contain_text("Price above the estimate by more than")
         expect(page.locator("#poSend")).to_have_count(0)
     nothing_in_work(
         d,
@@ -2278,6 +2322,7 @@ def run_held_order(d: Demo, c: Checks, co: Company, pick: Pick) -> None:
         "Orders held for a price or ceiling",
         po,
         what="reads the reason and accepts the price",
+        reads="Price above the estimate by more than",
     )
     c.same(
         "order status: accepted, so a person other than the buyer approves it",
