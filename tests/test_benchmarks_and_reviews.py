@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from test_sourcing import PASSWORD, TODAY, _headers, _price, db  # noqa: F401 - fixtures
 
 from p2p.formulas.calendar import business_today
+from p2p.formulas.scope import Scope
 from p2p.main import app
 from p2p.platform import users
 from p2p.requests import estimates
@@ -44,11 +45,18 @@ def market(db: Session) -> Iterator[Session]:  # noqa: F811
 
 
 def _bench(
-    db_: Session, price: str, on: date, *, region: str | None = None, source: str = "OEM list", uom: str = "NOS"
+    db_: Session,
+    price: str,
+    on: date,
+    *,
+    region: str | None = None,
+    source: str = "OEM list",
+    uom: str = "NOS",
+    basis: str = "delivered",
 ) -> int:
     data = {
         "item_code": "A", "price": D(price), "uom": uom, "effective_date": on, "region_code": region,
-        "source_kind": "price_list", "source_name": source,
+        "source_kind": "price_list", "source_name": source, "basis": basis,
     }  # fmt: skip
     return benchmarks.add(db_, data, db_.info["buyer"], today=on + timedelta(days=60))
 
@@ -228,6 +236,40 @@ def test_the_api_lists_benchmarks_with_age_and_whether_each_counts(market: Sessi
         "Unverified list": (False, "unverified", 10),
     }
     assert client.get("/api/benchmarks", headers=_headers(slug, market.info["admin"], "Admin")).status_code == 403
+
+
+def test_an_ex_works_benchmark_is_listed_with_its_reason_and_never_counts_for_a_delivered_price(
+    market: Session,
+) -> None:
+    # Given a delivered and an ex-works benchmark, both verified and fresh
+    on = business_today()
+    delivered = _bench(market, "58900", on - timedelta(days=5))
+    exw = _bench(market, "52000", on - timedelta(days=5), source="Works price list", basis="ex_works")
+    _verify(market, delivered)
+    _verify(market, exw)
+    rule = price_review.rule_for(market, None, on)
+
+    # When the counting benchmarks are asked for, and when the list is shown
+    found = price_review.counting_markets(market, "A", "NOS", Scope(), on, rule.evidence_max_age_days)
+    listed = client.get(
+        "/api/benchmarks?item=A", headers=_headers(market.info["slug"], market.info["boss"], "Approver")
+    )
+
+    # Then only the delivered one counts, and the other says why
+    assert [int(d["id"]) for _, d in found.prices] == [delivered]
+    assert [p for p, _ in found.prices] == [D("58900.0000")]
+    reasons = {int(d["id"]): (d["counts"], d["why"], d["basis"]) for d in found.described}
+    assert reasons[exw] == (False, "ex works: not comparable with a delivered price", "ex_works")
+    assert {b["id"]: b["why"] for b in listed.json()["benchmarks"]}[exw] == reasons[exw][1]
+
+
+def test_with_only_an_ex_works_benchmark_no_market_evidence_is_left(market: Session) -> None:
+    on = business_today()
+    _verify(market, _bench(market, "52000", on - timedelta(days=5), basis="ex_works"))
+    rule = price_review.rule_for(market, None, on)
+    found = price_review.counting_markets(market, "A", "NOS", Scope(), on, rule.evidence_max_age_days)
+    assert found.prices == []
+    assert [d["counts"] for d in found.described] == [False]
 
 
 def test_the_price_view_keeps_each_price_type_in_its_own_section(market: Session) -> None:
