@@ -135,7 +135,7 @@ def test_a_buyer_opens_the_document_changes_cancels_and_closes_and_a_store_perso
         buyer.locator("#poChangeReason").fill("The plant no longer needs it")
         buyer.locator("#poCancelGo").click()
         order_header = buyer.locator(".suite-object").filter(has=buyer.get_by_role("heading", level=1))
-        expect(order_header.locator(".rec-head").get_by_text("Cancelled", exact=True)).to_be_visible()
+        expect(order_header.locator(".rec-head").locator(".pill").get_by_text("Cancelled", exact=True)).to_be_visible()
         expect(buyer.locator("#toastHost")).to_contain_text("View order activity")
         expect(buyer.locator("#poCancelOpen")).to_have_count(0)
         expect(buyer.locator("#appContent")).to_contain_text("The plant no longer needs it")
