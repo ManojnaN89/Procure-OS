@@ -222,3 +222,11 @@ test("a round with no answer by its deadline offers Record reply; terms a suppli
   assert.match(h.innerHTML, /data-neg-terms="reject" data-offer="8"/);
   assert.match(view.lateForm(base.rounds.rows[0], base), /name="p1"/);
 });
+
+test("a never-bought item inside its target stays open to its one ask and says Within target, not a percent above", () => {
+  const h = host();
+  view.render(h, data([item({ open: true, above_target: false, can_draft: true, plan: { ...item().plan, above_pct: null, best: "860.00" } })]));
+  assert.match(h.innerHTML, /Within target/);
+  assert.doesNotMatch(h.innerHTML, /% above target<\/span>/);
+  assert.match(h.innerHTML, /data-neg-draft=/);
+});

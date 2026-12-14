@@ -32,7 +32,10 @@ PROMPT_VERSION = "2"
 ACTOR = Actor("service", NAME)
 ENTITY = "rfq"
 
-FREIGHT = {"included": "with freight and packing included", "extra": "with freight and packing shown separately"}
+FREIGHT = {
+    "included": "with freight and packing included",
+    "extra": "with freight and packing as quoted, shown separately",
+}
 
 SYSTEM = (
     "You help a buyer in India write a short, polite message to a supplier who has quoted. You are given a draft "

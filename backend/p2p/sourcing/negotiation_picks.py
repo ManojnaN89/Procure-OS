@@ -66,8 +66,9 @@ def round_ask(item: dict[str, Any], final: bool) -> figures.RoundAsk:
     if plan is None:
         return figures.round_ask(None, final)
     ask = Decimal(plan["ask"]) if plan["ask"] else None
+    basis = figures.Reference(plan["target_basis"], Decimal(plan["target"]), None, "") if plan["target_basis"] else None
     return figures.round_ask(
-        figures.Plan(ask, Decimal(plan["target"]), Decimal(plan["walk_away"]), Decimal(plan["best"])), final
+        figures.Plan(ask, Decimal(plan["target"]), Decimal(plan["walk_away"]), Decimal(plan["best"]), basis), final
     )
 
 

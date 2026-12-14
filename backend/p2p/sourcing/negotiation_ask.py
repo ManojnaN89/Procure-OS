@@ -46,7 +46,7 @@ class AskRequest(BaseModel):
         default_factory=list, max_length=200
     )  # the items ticked; none: the supplier's default ticks
     supplier: str = Field(min_length=1, max_length=40)
-    freight: Literal["included", "extra"] = "included"
+    freight: Literal["included", "extra"] = "extra"  # asks are net prices: freight and packing stay as quoted
     reply_by: date | None = None
     final: bool = False
     price: Decimal | None = None  # the price of `line`, when the buyer sets one lower than the round's ask
@@ -180,7 +180,8 @@ def _round_facts(db: Session, no: str, picks: list[Pick], req: AskRequest, reply
     ).scalar()
     return round_words.RoundFacts(
         supplier_name=picks[0].lane["name"], location=location or "our plant", reply_by=reply_by,
-        asks=[round_words.Ask(p.item["name"], Decimal(p.item["qty"]), p.item["uom"], p.price, p.ask.kind == "best_final")
+        asks=[round_words.Ask(p.item["name"], Decimal(p.item["qty"]), p.item["uom"], p.price, p.ask.kind == "best_final",
+                        p.ask.kind != "last_paid")
               for p in picks],
         freight=req.freight, final=final, buyer=buyer, company=notifications.company_name(db),
         secrets=message_secrets(db, no, req.supplier, picks, items),
@@ -200,7 +201,7 @@ def _default_reply_by(db: Session, today: date, location: str | None) -> date:
 
 def _approvals(db: Session, no: str, picks: list[Pick], today: date) -> dict[str, Any]:
     """The Manager's approval over every item of the message: needed if any item needs it, approved when all are."""
-    states = [approval_state(db, no, p.item, today) for p in picks]
+    states = [approval_state(db, no, p.item, today) for p in picks if p.price is not None]
     needing = [x for x in states if x["needed"]]
     if not needing:
         return {"needed": False, "state": "none", "proposal_id": None}
@@ -231,7 +232,8 @@ def _item_view(db: Session, no: str, pick: Pick, ticked: bool, today: date) -> d
         "most": None if pick.ask.price is None else str(pick.ask.price),
         "plan": {"last_paid": plan["ask"], "target": plan["target"], "walk_away": plan["walk_away"],
                  "their_quote": pick.lane["now"]} if plan else {"their_quote": pick.lane["now"]},
-        "last_paid": item["last_paid"], "approval": approval_state(db, no, item, today),
+        "last_paid": item["last_paid"],
+        "approval": approval_state(db, no, item, today) if pick.price is not None else {"needed": False, "state": "none", "proposal_id": None},
     }  # fmt: skip
 
 
@@ -338,7 +340,7 @@ def ask_approval(db: Session, tenant: str, no: str, req: AskRequest, actor: Acto
     if close_stale(db, no, today):  # a plan on old figures closes before the buyer asks for the new ones
         db.commit()
     _, _, _, picks = _picks(db, no, req, today)
-    states = [(p, approval_state(db, no, p.item, today)) for p in picks]
+    states = [(p, approval_state(db, no, p.item, today)) for p in picks if p.price is not None]
     if not any(state["needed"] for _, state in states):
         raise AskError("The buyer's own band covers this item; no approval is needed.")
     for pick, state in states:
@@ -434,7 +436,7 @@ def _location(db: Session, no: str) -> str | None:
 def _unapproved(db: Session, no: str, picks: list[Pick], today: date) -> list[str]:
     return [
         p.item["name"] for p in picks
-        if (state := approval_state(db, no, p.item, today))["needed"] and state["state"] != "approved"
+        if p.price is not None and (state := approval_state(db, no, p.item, today))["needed"] and state["state"] != "approved"
     ]  # fmt: skip
 
 

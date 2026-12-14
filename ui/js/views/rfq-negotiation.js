@@ -1,6 +1,6 @@
 /**
  * The Negotiation tab of an RFQ (owner, 12 Dec; mock comparison-v3/negotiation.html): four boxes, the price map of every
- * item on one scale (landed, a unit, before GST), the rounds, and the Draft negotiation panel. Every figure comes from
+ * item on one scale (net, a unit, before GST), the rounds, and the Draft negotiation panel. Every figure comes from
  * GET /api/rfqs/{no}/negotiation; this file only lays it out and places the dots. The comparison tab is not touched.
  */
 const esc = (value) => escapeHtml(value ?? "");
@@ -114,7 +114,7 @@ function laneRow(lane, item, at, last) {
   const cls = `${lane.eligible ? "" : " dim"}${last ? " last" : ""}`;
   const guide = guides(at, item.plan);
   const stateTone = lane.reason ? (lane.reason === "Reply to check" ? "amb" : "") : "";
-  const name = `<span class="nm"><span class="tx" title="${esc(lane.name)}">${esc(lane.name)}</span>${lane.is_ask ? '<span class="pill ask" title="Lowest landed quote: the first to ask">Ask</span>' : ""}${outcomePill(lane)}</span>
+  const name = `<span class="nm"><span class="tx" title="${esc(lane.name)}">${esc(lane.name)}</span>${lane.is_ask ? '<span class="pill ask" title="Lowest net quote: the first to ask">Ask</span>' : ""}${outcomePill(lane)}</span>
     <span class="sm ${stateTone}" title="${esc([lane.reason || lane.status, nextWords(lane)].filter(Boolean).join(" · "))}">${esc([lane.reason || lane.status, nextWords(lane)].filter(Boolean).join(" · "))}</span>`;
   const moved = lane.moved
     ? `<span class="v">${absMoney(lane.moved.delta)}</span><span class="sm">${esc(lane.moved.pct)}% · from ${money(lane.first)}</span>`
@@ -136,11 +136,12 @@ function laneRow(lane, item, at, last) {
 function itemHead(item, many, sendable) {
   const plan = item.plan;
   const q = `${esc(item.qty)} ${esc(unit(item.uom))}`.trim();
+  const above = item.above_target ?? item.open; // a never-bought item stays open to its one ask inside its target
   const pill = !plan ? '<span class="pill">No target</span>'
-    : item.open ? `<span class="pill amber" title="Best offer ${esc(money(plan.best))} against the target ${esc(money(plan.target))}">${esc(plan.above_pct)}% above target</span>`
+    : above ? `<span class="pill amber" title="Best offer ${esc(money(plan.best))} against the target ${esc(money(plan.target))}">${esc(plan.above_pct)}% above target</span>`
       : '<span class="pill green">Within target</span>';
   let facts = "";
-  if (plan && item.open) {
+  if (plan && above) {
     facts = `<div class="fact" title="Best offer less target, on the quantity"><span>Saving at target</span><b class="grn">${money(plan.saving_at_target)}</b></div>
       ${plan.saving_at_ask == null ? "" : `<div class="fact" title="Best offer less last paid, on the quantity"><span>At last paid</span><b>${money(plan.saving_at_ask)}</b></div>`}`;
   } else if (plan?.against_last_paid_pct != null) {
@@ -243,7 +244,7 @@ function legend() {
   return `<div class="pm-f"><h2>Price map</h2><span class="sp"></span>
     <span class="k"><i class="d2"></i>Quote now</span><span class="k"><i class="d1"></i>First quote</span>
     <span class="k"><i class="d3"></i>Cannot be awarded</span><span class="k"><i class="z"></i>Last paid to target</span>
-    <span class="k">Landed, before GST</span></div>`;
+    <span class="k">Net, before GST</span></div>`;
 }
 
 /** The delivery and payment terms a supplier changed in its revise, and the buyer's Accept or Reject while they wait. */
@@ -272,7 +273,7 @@ function rounds(data) {
     : '<tr><td class="empty" colspan="7">No round sent yet.</td></tr>';
   return `<section class="pm"><div class="card-h"><h2>Rounds</h2></div><ol class="rn-t">${steps}</ol>
     <table class="rt"><colgroup><col style="width:100px"><col><col style="width:84px"><col style="width:96px"><col style="width:200px"><col style="width:112px"><col style="width:136px"></colgroup>
-    <thead><tr><th>Round</th><th>Supplier</th><th class="c">Sent</th><th class="c">Answered</th><th>Answer</th><th class="c">Items moved</th><th class="r">Moved, landed</th></tr></thead>
+    <thead><tr><th>Round</th><th>Supplier</th><th class="c">Sent</th><th class="c">Answered</th><th>Answer</th><th class="c">Items moved</th><th class="r">Moved, net</th></tr></thead>
     <tbody>${rows}</tbody></table></section>`;
 }
 
