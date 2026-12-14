@@ -192,7 +192,8 @@ def _k9(out: Outcome, check: b.Checker, co: e.Co8, notes: list[str]) -> tuple[li
     # Mon 7 Dec: line 1 received in full; Thu 10 Dec: line 2 late
     e.pin(e.DEC7)
     r = co.call(co.role("store"), "POST", f"/api/purchase-orders/{po}/receive",
-                {"lines": [{"line_no": 1, "qty_received": "100"}], "challan": f"DC-E142-{po[-5:]}"})  # fmt: skip
+                {"lines": [{"line_no": 1, "qty_received": "100"}], "challan": f"DC-E142-{po[-5:]}",
+                 "sod_reason": "Operations raised and receives its own goods"})  # fmt: skip
     co.work()
     check(r.status_code == 200, f"K9: store@ receiving line 1 (100) answered {r.status_code} {r.text[:200]}", "medium")
     e.pin(e.DEC10)

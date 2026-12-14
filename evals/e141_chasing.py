@@ -7,19 +7,22 @@ Independence: written from the block 8 spec (sections 5 8.8, 6, 8, 9 K7, K7b) an
 that; then every `supplier_chase_days` (3) working days; at most `supplier_chase_max` (3) per version; the overdue task
 on the day the next would be due.
 
-Given a fresh Apex reset, two administrators set `supplier.remind` to automatic; P1 and P2 approved by U08 and sent on
+Given a fresh Apex reset, the administrator sets `supplier.remind` to automatic; P1 and P2 approved by the order's approver and sent on
 Thu 26 Nov (due Sat 28 Nov), never acknowledged; the daily job each day from 27 Nov to 15 Dec at 09:45:
 - P1 (K7): chasers Mon 30 Nov, Thu 3 Dec, Mon 7 Dec, each to sales@ with a new version 1 respond link, the fixed words
   "We sent you purchase order <P1> (version 1) on 26 Nov 2026 and have not received your acceptance. Please accept it,
   or tell us what you can do, here (the link works once and asks for a code we email to you):" and version 1's stored
   PDF; none on Sun 29 Nov; a second run on 30 Nov adds nothing; on Thu 10 Dec one task `po_ack_overdue` for U03,
-  chain [U08], SLA 18, "Deccan Castings Pvt Ltd has not acknowledged <P1> version 1 after 3 reminders", audit
+  chain [the purchase manager, if the company has one], SLA 18, "Deccan Castings Pvt Ltd has not acknowledged <P1> version 1 after 3 reminders", audit
   `po.ack_overdue`; once; completed by the system when P1 is revised on 11 Dec; the exceptions row "<P1> version 1 has
   not been acknowledged by Deccan Castings Pvt Ltd" from 29 Nov (not on 28 Nov).
 - P2 (K7b): the same three chasers; on Tue 8 Dec buyer@ cuts line 3 to 140 (version 2 sent 8 Dec, due Thu 10 Dec): no
   task for version 1 on 10 Dec; version 2's first chaser on Fri 11 Dec, its second on Tue 15 Dec (not Mon 14 Dec).
 - nothing else automatic: neither order cancelled, no other order made.
 Ends with a tenant check.
+The timers are the company's delivery policy (`autopilot_delivery_policy_version`, seeded from these same settings and
+republished into them): ack due 2, chase every 3, at most 3, so the oracle's dates still come from the settings. The walk
+runs the job on each business day and keeps the worker's clock from claiming the next morning's queued job at once.
 Mutations: the count across versions; calendar days between chasers.
 """
 
@@ -77,7 +80,7 @@ def _run(ctx: Any) -> Outcome:
             check(apex.org(key) == "3", f"set-up: org_setting {key} is {apex.org(key)!r}; migration 0150 adds 3 "
                   "(section 7)", "medium")  # fmt: skip
         asked, done = apex.automation("supplier.remind", "auto")
-        check(asked.status_code == 202 and done is not None and done.status_code == 200, f"set-up: supplier.remind could "
+        check(apex.took_effect(asked, done), f"set-up: supplier.remind could "
               f"not be set to automatic ({asked.status_code} {getattr(done, 'status_code', None)})", "medium")  # fmt: skip
         orders, tokens = _k7(out, check, apex, notes)
         e.pin(e.TODAY)
@@ -250,9 +253,12 @@ def _task(check: b.Checker, co: e.Co8, p1: str, p2: str, sup: str, new: list[dic
     x = mine[0]
     title = f"{sup} has not acknowledged {p1} version 1 after 3 reminders"
     chain = s.chain_codes(co, x.get("escalation_chain"))
+    # the task escalates to the company's purchase manager (8.8.4); the four-role Apex has none, so nobody is above the buyer
+    pm = next((c for c, u in sorted(co.people.items()) if u.get("designation") == "Purchase Manager"), None)
+    above = [pm] if pm else []
     check(e.norm(title) in e.norm(x.get("title")) and s.person_is(co, x.get("assignee"), co.buyer())
-          and chain[:1] == [who], f"K7: the task {x.get('title')!r} for {co.code_of(x.get('assignee'))}, chain {chain}; "
-          f"expected '{title}' for {co.buyer()}, chain [{who}]")  # fmt: skip
+          and chain == above, f"K7: the task {x.get('title')!r} for {co.code_of(x.get('assignee'))}, chain {chain}; "
+          f"expected '{title}' for {co.buyer()}, chain {above}")  # fmt: skip
     check(float(x.get("sla_hours") or 0) == 18, f"K7: the task's SLA {x.get('sla_hours')}; the spec says 18 working "
           "hours", "medium")  # fmt: skip
     p = x.get("payload") or {}

@@ -4,12 +4,12 @@
 Independence: written from the block 8 spec (sections 5 8.4, 8, 9 P, K6, K6b) and the dataset only. The oracle decides
 which version each accepted change makes and whether it is material by the block 4/7 rule (`block4.material` from the
 last approved version: a need-by moved more than `supplier_date_days` = 3 days is material) and who approves it
-(`approval_rule.csv`, PO-02, U08).
+(`approval_rule.csv`, PO-02, the Manager).
 
 Given a fresh Apex reset on Mon 23 Nov 2026 and P sent (L1):
 - K6: with a code the contact asks line 1 7 -> 8 Dec and line 3 14 -> 21 Dec, reason "die repair": two `po_change` rows
   of version 1 sharing one task, the order untouched. buyer@ accepts line 1: version 2, 1 day, carried, and no
-  acknowledgement yet; line 3 is not stale (a sibling); accepted: version 3, material (7 days), submitted to U08;
+  acknowledgement yet; line 3 is not stale (a sibling); accepted: version 3, material (7 days), submitted to the Manager;
   approved and sent, the contact accepts version 3 with a code: `acknowledged_version` 3 via link.
 - variant: line 3 rejected with a reason: no acknowledgement; the rejection mail carries a fresh link for version 2.
 - variant: line 1 -> 8 Dec and line 3 -> 15 Dec (both within 3 days): after the second acceptance version 3 carries its
@@ -94,6 +94,7 @@ def _run(ctx: Any) -> Outcome:
 
 
 def _ask(check: b.Checker, co: e.Co8, token: str | None, label: str, **fields: Any) -> Any:
+    co.time_passes()  # four codes a contact in ten minutes: the scenarios are minutes apart
     r, code, _ = co.ask_code(token)
     check(r.status_code == 200 and code is not None, f"{label}: Email me a code answered {r.status_code}")
     r = co.answer(token, "change", code or "000000", **fields)
@@ -139,6 +140,8 @@ def _k6(out: Outcome, check: b.Checker, co: e.Co8, oracle: e.Oracle8, m: k.Mutat
     if sorted(rows) != [1, 3]:
         return po, [l1]
     _accept(check, co, po, rows[1], "K6 line 1")
+    m.case("ack_on_first_accepted", "K6: after the first of two accepted changes", co.po_row(po).get("acknowledged_version"),
+           None, 2)  # fmt: skip
     p = co.po_row(po)
     check(int(p.get("version") or 0) == 2 and p.get("status") == "sent" and p.get("approved_version") == 1
           and e.DEC8 in _line_date(co, po, 1), f"K6: after line 1 version {p.get('version')}, status {p.get('status')}, "
@@ -193,31 +196,22 @@ def _k6_reject(out: Outcome, check: b.Checker, co: e.Co8, oracle: e.Oracle8, m: 
 
 def _k6_carried(out: Outcome, check: b.Checker, co: e.Co8, oracle: e.Oracle8, m: k.Mutations, who: str,
                 notes: list[str]) -> tuple[str, list[str | None]]:  # fmt: skip
+    """The 1 Dec 2026 decision: a change of dates that every line keeps within `supplier_date_days` (3 working days) is
+    taken at once as a new version and acknowledged, with no step for the buyer."""
     po = co.p_order(check, "K6 carried", who, notes)
     if not po:
         return "", []
     l1, _ = co.send8(check, po, "K6 carried send")
     _ask(check, co, l1, "K6 carried", date_1=e.DEC8, date_3=e.DEC15, reason="die repair")
-    rows = _two_changes(check, co, po, "K6 carried")
-    if sorted(rows) != [1, 3]:
-        return po, [l1]
-    _accept(check, co, po, rows[1], "K6 carried line 1")
-    first = co.po_row(po).get("acknowledged_version")
-    m.case("ack_on_first_accepted", "K6 carried: after the first of two accepted changes", first, None, 2)
-    e.not_acked(check, co, po, "K6 carried after line 1 (8.4.4)")
-    _accept(check, co, po, rows[3], "K6 carried line 3")
+    proposed = [x for x in co.changes(po) if x.get("status") == "proposed"]
+    check(not proposed, f"K6 carried: the buyer has {[(x.get('po_line_no'), x.get('new_value')) for x in proposed]} to "
+          "decide; a slip within 3 working days waits for nobody")  # fmt: skip
     p = co.po_row(po)
-    check(int(p.get("version") or 0) == 3 and p.get("status") == "acknowledged" and p.get("approved_version") == 1,
-          f"K6 carried: after both version {p.get('version')}, status {p.get('status')}, approved_version "
-          f"{p.get('approved_version')}; expected 3, acknowledged, 1 (both within 3 days: carried, OP-10)")  # fmt: skip
-    row = e.ack_ok(check, co, po, 3, "app", "K6 carried")
-    ids = sorted(int(x) for x in (k.as_json(row.get("ack_change_ids")) or []))
-    check(ids == sorted(int(x.get("id")) for x in rows.values()), f"K6 carried: po_version 3 ack_change_ids "
-          f"{row.get('ack_change_ids', 'missing')}; expected the answer's changes {sorted(x.get('id') for x in rows.values())}",
-          "medium")  # fmt: skip
-    check(co.code_of(row.get("acknowledged_by")) == co.buyer() or str(row.get("acknowledged_by") or "").endswith(
-        str(co.user_id(co.buyer()))), f"K6 carried: acknowledged_by {row.get('acknowledged_by')}; expected the deciding "
-          "buyer (8.4.4)", "medium")  # fmt: skip
+    check(int(p.get("version") or 0) == 2 and p.get("status") == "acknowledged",
+          f"K6 carried: after the answer version {p.get('version')}, status {p.get('status')}; expected 2, acknowledged")  # fmt: skip
+    e.ack_ok(check, co, po, 2, "link", "K6 carried", address=e.SALES, code=True)
+    check(co.promised(po).get(1) == e.DEC8 and co.promised(po).get(3) == e.DEC15,
+          f"K6 carried: promised dates {co.promised(po)}; expected line 1 on 8 Dec and line 3 on 15 Dec")  # fmt: skip
     return po, [l1]
 
 

@@ -56,18 +56,18 @@ REFUSED = (400, 403, 404, 409, 410, 422)
 # section 7's figures: the oracle must give the same, else the eval or the spec is wrong
 SPEC: dict[str, dict[str, str]] = {
     "P1v1": {"taxable": "108600.00", "cgst": "9774.00", "sgst": "9774.00", "igst": "0.00", "total": "128148.00",
-             "rule": "PO-02", "approver": "U08"},
+             "rule": "PO-02", "approver": "U07"},
     "P1v2": {"taxable": "90500.00", "cgst": "8145.00", "sgst": "8145.00", "igst": "0.00", "total": "106790.00"},
     "P4v1": {"taxable": "124000.00", "cgst": "11160.00", "sgst": "11160.00", "igst": "0.00", "total": "146320.00",
-             "rule": "PO-02", "approver": "U09"},
+             "rule": "PO-02", "approver": "U07"},
     "P4v2": {"taxable": "124000.00", "cgst": "0.00", "sgst": "0.00", "igst": "22320.00", "total": "146320.00",
              "buyer_gstin": "36BRTCB0000T1ZC"},
     "P5v1": {"taxable": "1800.00", "cgst": "45.00", "sgst": "45.00", "igst": "0.00", "total": "1890.00", "rule": "PO-01"},
-    "P5v2": {"total": "1890.00", "approver": "U09"},
+    "P5v2": {"total": "1890.00", "approver": "U07"},
     "P8v1": {"taxable": "130000.00", "cgst": "11700.00", "sgst": "11700.00", "igst": "0.00", "total": "153400.00",
-             "rule": "PO-02", "approver": "U08", "unit_price": "650.00"},
+             "rule": "PO-02", "approver": "U07", "unit_price": "650.00"},
     "P8v2": {"taxable": "134400.00", "cgst": "12096.00", "sgst": "12096.00", "igst": "0.00", "total": "158592.00",
-             "rule": "PO-02", "approver": "U08", "unit_price": "672.00"},
+             "rule": "PO-02", "approver": "U07", "unit_price": "672.00"},
 }  # fmt: skip
 
 

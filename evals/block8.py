@@ -71,7 +71,7 @@ REFUSED = (400, 403, 404, 409, 410, 422)
 # section 9's figures: the oracle must give the same, else the eval or the spec is wrong
 SPEC: dict[str, dict[str, str]] = {
     "P": {"taxable": "119000.00", "cgst": "6095.00", "sgst": "6095.00", "igst": "0.00", "total": "131190.00",
-          "rule": "PO-02", "approver": "U08", "line1_taxable": "48000.00", "line1_cgst": "4320.00",
+          "rule": "PO-02", "approver": "U07", "line1_taxable": "48000.00", "line1_cgst": "4320.00",
           "line2_taxable": "44000.00", "line2_cgst": "1100.00", "line3_taxable": "27000.00", "line3_cgst": "675.00"},
     "K3": {"v2_taxable": "117200.00", "v2_cgst": "6050.00", "v2_sgst": "6050.00", "v2_total": "129300.00",
            "v2_line3_taxable": "25200.00", "v1_due": "2026-11-26", "v2_due": "2026-11-27"},
@@ -268,17 +268,18 @@ class Oracle8(t.Oracle7):
     def date_refusal(self, n: int, ordered: date, promised: date, today: date, cal: b.Calendar | None = None,
                      loc: str = LOC) -> str | None:  # fmt: skip
         """Spec 8.5.1 in its order: in the past, not a working day at the delivery place, later than ordered by more
-        than `supplier_date_days` (calendar days). None when the date is accepted."""
+        than `supplier_date_days` working days of the delivery place's calendar (the days after the ordered date up to
+        the promised date that the place works). None when the date is accepted."""
         cal = cal or self.cal(loc)
         tol = self.date_days()
         if promised < today:
             return f"line {n}: {long_date(promised)} is in the past"
         if not cal.working(promised):
             return f"line {n}: {long_date(promised)} is not a working day at {self.loc_rows[loc]['name']}"
-        later = (promised - ordered).days
+        later = sum(1 for i in range(1, (promised - ordered).days + 1) if cal.working(ordered + timedelta(days=i)))
         if later > tol:
-            return (f"line {n}: {long_date(promised)} is {count(later, 'day')} after the date ordered "
-                    f"({long_date(ordered)}), more than the {tol} accepted: ask for a change instead")  # fmt: skip
+            return (f"line {n}: {long_date(promised)} is {count(later, 'working day')} after {long_date(ordered)}, "
+                    f"above the {count(tol, 'working day')} allowed. Ask for a change instead.")  # fmt: skip
         return None
 
     def ack_score(self, versions: list[tuple[date, date | None]], as_of: date, cal: b.Calendar | None = None
@@ -459,10 +460,20 @@ class Co8(t.Co7):
         found = re.search(r"\b(\d{6})\b", str(m.get("body") or ""))
         return found.group(1) if found else None
 
+    def time_passes(self, minutes: int = 11) -> None:
+        """The portal lets a contact ask for 4 codes in 10 minutes (`code_request_limit`, `auth_window_seconds`). A walk
+        that asks for more has the time pass between its orders: the counted hits move back, the limit itself is the
+        product's and is not touched."""
+        with lib.owner_session(self.slug) as s_:
+            s_.execute(text("update supplier_portal_rate_hit set hit_at = hit_at - make_interval(mins => :m)"),
+                       {"m": minutes})  # fmt: skip
+            s_.commit()
+
     def ask_code(self, token: str | None) -> tuple[Any, str | None, list[dict[str, Any]]]:
         """Email me a code: (the page, the code the supplier reads in its mail, the code mails sent)."""
         since = self.mark()
         r = self.link_post(f"/supplier/{token}/code")
+        self.__dict__.setdefault("_shown", {})[token] = r  # its page carries the terms an acceptance ticks
         self.work()
         mails = self.code_mails(since)
         return r, (self.code_of_mail(mails[-1]) if mails else None), mails
@@ -501,7 +512,7 @@ class Co8(t.Co7):
         """A request with one need-by per line (`request_line.need_by`), submitted and approved through its chain.
         The request API takes one need-by per request: each line's own date is sent too, and a draft line that did not
         take it is given its date as the owner before submitting (set-up the spec's P needs, said in the notes)."""
-        who = by or self.login("production")
+        who = by or self.login("operations")  # Apex has one Operations person where it had a production requester
         buyer = self.login("buyer")
         body = {"lines": [{"item_code": item, "qty": str(qty), "need_by": nb.isoformat()} for _n, item, qty, nb in lines],
                 "need_by": min(x[3] for x in lines).isoformat(), "location": loc, "reason": f"{label}: eval"}  # fmt: skip
@@ -520,15 +531,7 @@ class Co8(t.Co7):
             if notes is not None:
                 notes.append(f"{label}: the request API took one need-by for every line; the eval gave the draft's lines "
                              "their own dates as the owner before submitting (spec 9 P has 7 Dec and 14 Dec)")  # fmt: skip
-        r = self.call(buyer, "POST", f"/api/requisitions/{no}/submit", {"override_reason": f"{label}: a separate case"})
-        if r.status_code == 409 and "repeat" in r.text.lower():
-            self.call(buyer, "POST", f"/api/requisitions/{no}/duplicate-override", {"reason": f"{label}: a separate case"})
-            r = self.call(buyer, "POST", f"/api/requisitions/{no}/submit", {})
-        check(r.status_code == 200, f"{label}: submitting {no} answered {r.status_code} {r.text[:200]}", "medium")
-        status = self.approve(no)
-        check(status == "approved", f"{label}: request {no} is {status} after its approvers acted, not approved", "medium")
-        self.work()
-        return no
+        return self.submit_and_source(check, no, buyer, label)
 
     def p_order(self, check: b.Checker, label: str, approver: str, notes: list[str] | None = None) -> str:
         """P (spec 9): the request, sourced on CNT-0001 by the worker, one order to SUP-001, approved by `approver` on
@@ -552,7 +555,40 @@ class Co8(t.Co7):
         k.approve_ok(check, self, approver, po, 1, f"{label} approve version 1")
         return po
 
+    def release_held(self, no: str) -> bool:
+        """An order Autopilot may issue waits out its undo window and the worker sends it after; the buyer cannot send it
+        by hand meanwhile. On a pinned clock that moment never comes, so the release runs at the end of the window, as
+        `platform/demo_cases.py` does (or finds it sent already). False when the order has no such release."""
+        from datetime import timedelta
+
+        from p2p.formulas.calendar import business_now
+        from p2p.orders import autopilot_release
+        from p2p.platform import outbox
+
+        self.db.rollback()
+        version = int(self.q("select version from po where no = :n", n=no)[0][0])
+        row = autopilot_release.find(self.db, no, version)
+        if row and row["state"] == "sent":  # the worker already issued and sent it when the buyer's approval landed
+            return True
+        if not row or row["state"] not in {"held", "releasing"}:
+            return False
+        due = max(row["available_at"], business_now()) + timedelta(minutes=1)
+        autopilot_release.release_due(self.db, self.slug, no, version, now=due)
+        self.db.commit()
+        for (message_id,) in self.q("select intent_ref from autopilot_buying_intent where channel = 'mail' and po_no = :n "
+                                    "and version = :v", n=no, v=version):  # fmt: skip
+            outbox.deliver(self.db, message_id, self.slug, now=due)
+            self.db.commit()
+        self.work()
+        return True
+
     def send8(self, check: b.Checker, no: str, label: str) -> tuple[str | None, dict[str, Any]]:
+        since = self.mark()
+        if self.release_held(no):
+            mail = self.last_order_mail(no, 0)  # sent by the system, before this call
+            token = self.token_in(mail) if mail else None
+            check(token is not None, f"{label}: the mail sending {no} carries no respond link")
+            return token, mail
         token, mail, _lm = self.send_v(check, no, label)
         return token, mail
 
@@ -563,6 +599,12 @@ class Co8(t.Co7):
         Returns (order, its respond link, its order mail)."""
         since = self.mark()
         lm = self.link_mark()
+        # SP-01 has one approved supplier: the company marks it single source (the Admin's setting), so it is bought
+        # without quotations (D37); an order bought on one quotation is stopped by Autopilot (too few quotes)
+        single = self.call(self.holders("admin")[0], "PUT", f"/api/setup/single-source/{Q_ITEM}",
+                           {"supplier_code": Q_SUP, "reason": "SUP-006 is the only approved supplier of this spare"})  # fmt: skip
+        check(single.status_code == 200, f"{label}: marking {Q_ITEM} single source answered {single.status_code} {single.text[:200]}",
+              "medium")  # fmt: skip
         req = self.ask(check, Q_ITEM, Q_QTY, Q_NEED, label)
         orders = sorted({x["po_no"] for x in self.lines_ordered(req)}) if req else []
         if req and not orders:
@@ -584,9 +626,12 @@ class Co8(t.Co7):
             for step in self.open_steps(po):
                 self.approve_po(self.code_of(step.get("approver")) or self.buyer(), po, 1)
                 self.work()
-        if str(self.po_row(po).get("status")) not in ("sent", "acknowledged"):
+        if str(self.po_row(po).get("status")) not in ("sent", "acknowledged") and not self.release_held(po):
             r = self.send(po)
-            check(r.status_code == 200, f"{label}: sending {po} answered {r.status_code} {r.text[:200]}", "medium")
+            from p2p.orders import autopilot_release
+            rel = autopilot_release.find(self.db, po, 1)
+            check(r.status_code == 200, f"{label}: sending {po} answered {r.status_code} {r.text[:200]}; release "
+                  f"{rel and {k: rel[k] for k in ('state', 'reason_code', 'available_at')}}, order {self.po_row(po).get('status')}", "medium")
         mail = self.last_order_mail(po, since)
         token = self.token_in(mail) if mail else None
         if token is None:
@@ -698,6 +743,12 @@ class Co8(t.Co7):
             return ["no handler for supplier_chase"]
         worker.enqueue(self.slug, "supplier_chase", {}, at)
         errors = aif.run_jobs(self.slug, ["supplier_chase"], now=at + timedelta(minutes=1))
+        # the job queues itself for the next morning, and the worker's own clock is later than every day of the walk:
+        # left queued, `work()` would run it at once as if it were today and chase on the wrong day
+        from block0d import control_write
+
+        control_write("update job set status = 'done', finished_at = now(), last_error = 'eval: runs on its own day' "
+                      "where tenant_slug = :t and kind = 'supplier_chase' and status = 'queued'", t=self.slug)  # fmt: skip
         self.work()
         pin(day)
         self.db.rollback()
@@ -774,16 +825,24 @@ class Co8(t.Co7):
         msg.set_content(body)
         if model is None:
             email_id = aif.ingest(self, msg.as_bytes())
-            self.work()
-            aif.run_jobs(self.slug, ["supplier_message"])
-            self.work()
+            self._read_on_the_pinned_day()
             return email_id
         with aif.no_live_models(model):
             email_id = aif.ingest(self, msg.as_bytes())
-            self.work()
-            aif.run_jobs(self.slug, ["supplier_message"])
-            self.work()
+            self._read_on_the_pinned_day()
         return email_id
+
+    def _read_on_the_pinned_day(self) -> None:
+        """The worker reads the mail on the scenario's business day: the job is brought back to that day (its own clock
+        is later than every day of the walk), so a date the supplier gives is judged against that day, not the machine's."""
+        from block0d import control_write
+        from p2p.formulas.calendar import business_today
+
+        at = datetime.combine(business_today(), time(10), tzinfo=IST)
+        control_write("update job set run_at = :a where tenant_slug = :t and kind = 'supplier_message' and status = 'queued'",
+                      a=at, t=self.slug)  # fmt: skip
+        aif.run_jobs(self.slug, ["supplier_message"], now=at + timedelta(minutes=1))
+        self.work()
 
 
 def auth_header(result: str, domain: str = "deccancastings.example", server: str = AUTHSERV) -> str:

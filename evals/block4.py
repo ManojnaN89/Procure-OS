@@ -24,6 +24,7 @@ Where the spec leaves a shape open (a person as code, user id, email or name; a 
 reasons as a list of strings), the readers accept every reasonable shape and say so in a comment.
 """
 
+import html
 import json
 import re
 from dataclasses import dataclass, field
@@ -551,15 +552,23 @@ class Co(s2.Co):
         page and read from the mail it went to, as a supplier does; a dispatch needs none."""
         self.db.rollback()
         codes: dict[str, str] = self.__dict__.setdefault("_link_codes", {})  # a code not used yet stays good
+        shown = None
         if self.AUTO_CODE and data.get("action") not in (None, "dispatch") and "code" not in data:
             if token not in codes:
                 before = len(self.box.sent)
-                self.client.post(f"/supplier/{token}/code")
+                shown = self.client.post(f"/supplier/{token}/code")
                 coded = [m for m in self.box.sent[before:] if "one-time code is " in str(m.get("body") or "")]
                 if coded:
                     codes[token] = str(coded[-1]["body"]).split("one-time code is ")[1][:6]
             if token in codes:
                 data = {**data, "code": codes[token]}
+        if data.get("action") == "accept" and "acceptor_name" not in data:
+            # an acceptance names who accepts and ticks the payment terms and the MSME agreement as the code page shows them
+            shown = shown or self.__dict__.get("_shown", {}).get(token) or self.client.get(f"/supplier/{token}")
+            data = {**data, "acceptor_name": "Sales Desk", "acceptor_designation": "Sales"}
+            for name in ("payment_terms", "msme_agreement"):
+                if hit := re.search(rf"name={name}_text value='([^']*)'", shown.text):
+                    data |= {name: "on", f"{name}_text": html.unescape(hit[1])}
         r = self.client.post(f"/supplier/{token}", data=data)
         if r.status_code == 200:
             codes.pop(token, None)

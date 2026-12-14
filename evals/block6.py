@@ -501,20 +501,29 @@ class Co6(f.Co5):
     def ask(self, check: b.Checker, item: str, qty: Any, need_by: date, label: str, *, by: str | None = None,
             loc: str = LOC) -> str:  # fmt: skip
         """A request made, submitted (a repeat of an earlier case is a separate need) and approved through its chain."""
-        who = by or self.login("production")
+        who = by or self.login("operations")  # Apex has one Operations person where it had a production requester
         buyer = self.login("buyer")
         body = {"lines": [{"item_code": item, "qty": str(qty)}], "need_by": need_by.isoformat(), "location": loc,
                 "reason": f"{label}: eval"}  # fmt: skip
         no = self.purchase_request(who, body, check, label)
         if not no:
             return ""
-        r = self.call(buyer, "POST", f"/api/requisitions/{no}/submit", {"override_reason": f"{label}: a separate case"})
-        if r.status_code == 409 and "repeat" in r.text.lower():
-            self.call(buyer, "POST", f"/api/requisitions/{no}/duplicate-override", {"reason": f"{label}: a separate case"})
-            r = self.call(buyer, "POST", f"/api/requisitions/{no}/submit", {})
-        check(r.status_code == 200, f"{label}: submitting {no} answered {r.status_code} {r.text[:200]}", "medium")
+        return self.submit_and_source(check, no, buyer, label)
+
+    def submit_and_source(self, check: b.Checker, no: str, buyer: str, label: str) -> str:
+        """The draft is submitted (a repeat of an earlier case is a separate need; a draft that needed no approval is
+        submitted already), approved through its chain, and bought: Apex's buyer chooses when (`auto_source_requests`
+        off), the others are sourced by the worker."""
+        if self.one("select status from request where no = :n", n=no) in ("draft", "returned"):
+            r = self.call(buyer, "POST", f"/api/requisitions/{no}/submit", {"override_reason": f"{label}: a separate case"})
+            if r.status_code == 409 and "repeat" in r.text.lower():
+                self.call(buyer, "POST", f"/api/requisitions/{no}/duplicate-override", {"reason": f"{label}: a separate case"})
+                r = self.call(buyer, "POST", f"/api/requisitions/{no}/submit", {})
+            check(r.status_code == 200, f"{label}: submitting {no} answered {r.status_code} {r.text[:200]}", "medium")
         status = self.approve(no)
         check(status == "approved", f"{label}: request {no} is {status} after its approvers acted, not approved", "medium")
+        if self.one("select value from org_setting where key = 'auto_source_requests'") == "false":
+            self.call(buyer, "POST", f"/api/requisitions/{no}/source")
         self.work()
         return no
 
@@ -634,8 +643,8 @@ class Co6(f.Co5):
         """Two administrators (D-22). When the API refuses (the key unknown before block 6), the value is written as
         the owner so the rest of the scenario can still be tested, and the refusal is a finding."""
         asked, done = self.policy(key, value)
-        ok = asked.status_code == 202 and done is not None and done.status_code == 200
-        check(ok, f"{label}: setting {key} by two administrators answered {asked.status_code} "
+        ok = self.took_effect(asked, done)
+        check(ok, f"{label}: setting {key} by the administrator answered {asked.status_code} "
               f"{getattr(done, 'status_code', None)} {asked.text[:150]}", "medium")  # fmt: skip
         if not ok:
             aif.set_org(self, key, value)

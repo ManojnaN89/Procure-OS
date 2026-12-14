@@ -994,8 +994,14 @@ class Company:
     def rows(self, folder: str, name: str) -> list[dict[str, str]]:
         return read_csv(self.dataset / folder / f"{name}.csv")
 
+    # The four-role Apex has no store person, requester or approver of its own: Operations stores and asks, the Manager
+    # approves (as `lib.build_world` already reads it). A company that has the role itself keeps it.
+    ROLE_STANDS_IN = {"store": "operations", "requester": "operations", "approver": "manager"}
+
     def holders(self, role: str) -> list[str]:
-        return sorted(c for c, held in self.roles.items() if role in held)
+        found = sorted(c for c, held in self.roles.items() if role in held)
+        stand_in = self.ROLE_STANDS_IN.get(role)
+        return found or (sorted(c for c, held in self.roles.items() if stand_in in held) if stand_in else [])
 
     def location(self) -> dict[str, str]:
         return self.rows("master", "location")[0]
@@ -1164,6 +1170,14 @@ class Company:
         if data.get("id"):
             return str(data["id"])
         mr_nos = [str(n) for n in data.get("material_request_nos") or []]
+        if drafts := self.confirm_held_demand(by):
+            # once the manager has confirmed the need, the platform sets the stock aside and writes the shortfall draft
+            drafts |= {str(x[0]) for x in self.q("select distinct b.request_no from material_request_buy b join "
+                       "material_request_line l on l.id = b.mr_line_id where l.mr_no = any(:n)", n=mr_nos)}  # fmt: skip
+            if len(drafts) == 1:
+                return drafts.pop()
+        # the form only saves the material request; the check is proposed when the store runs it (or the morning job)
+        self.call(self.holders("store")[0], "POST", "/api/material-requests/check", {})
         requests, problems = material_intake.confirm_intake(
             self.db, self.slug, self.user_id(self.holders("store")[0]), mr_nos
         )
@@ -1173,6 +1187,25 @@ class Company:
             fail(f"{label}: confirming {mr_nos} raised {requests}, expected one shortfall draft")
             return ""
         return requests[0]
+
+    def confirm_held_demand(self, requester: str) -> set[str]:
+        """A typed demand the need check holds (a quantity out of the ordinary) waits for the requester's manager, who
+        confirms it with a reason (each line once: a confirmed line stays `held` while its request waits to be sent).
+        Returns the purchase requests the confirmations wrote."""
+        manager, done, requests = self.holders("approver")[0], set(), set()
+        while held := self.q("select id, source_revision from autopilot_demand_line where source_kind = 'manual' "
+                             "and status = 'held' and id <> all(:d) order by id limit 1", d=list(done) or [0]):  # fmt: skip
+            for _ in range(2):  # the first answer may say the figures changed: the manager reads the new check and confirms
+                r = self.call(manager, "POST", f"/api/demand-lines/{held[0][0]}/need-decision",
+                              {"revision": held[0][1], "decision": "confirm", "reason": "Needed, as the scenario says"})  # fmt: skip
+                if r.status_code != 409 or "figures have changed" not in r.text:
+                    break
+                held = self.q("select id, source_revision from autopilot_demand_line where id = :i", i=held[0][0])
+            if r.status_code != 200:
+                raise AssertionError(f"the manager confirming held demand {held[0][0]} answered {r.status_code} {r.text[:200]}")
+            done.add(held[0][0])
+            requests |= set(js(r).get("request_nos") or [])
+        return requests
 
     def base_state(self) -> Any:
         """The base state of every scenario: propose and confirm the store check (A0 / B0)."""

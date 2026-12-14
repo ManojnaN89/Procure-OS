@@ -612,15 +612,23 @@ class Co(b.Company):
             return self.call(self.role("store"), "POST", f"/api/purchase-orders/{no}/receive",
                              {"lines": [line], "challan": f"DC-EVAL-{no[-5:]}-{qty}"})  # fmt: skip
 
-    # ---- changes that wait for a second administrator (D-22) ----
+    # ---- changes of the company's controls (D-22, retired by D60: one administrator applies at once) ----
     def d22(self, path: str, body: dict[str, Any], method: str = "PUT") -> tuple[Any, Any]:
-        """One administrator asks, the other approves. Returns (the ask, the approval) responses."""
-        maker, checker = self.holders("admin")[0], self.holders("admin")[1]
-        asked = self.call(maker, method, path, {**body, "reason": body.get("reason") or "eval: block 2 setting"})
+        """The administrator asks. Returns (the ask, the approval): since D60 the change applies at once and there is no
+        approval (None); a company still asking for a second administrator gets the approval from the other one."""
+        admins = self.holders("admin")
+        asked = self.call(admins[0], method, path, {**body, "reason": body.get("reason") or "eval: block 2 setting"})
         pid = js(asked).get("proposal_id")
-        if asked.status_code != 202 or pid is None:
+        if asked.status_code != 202 or pid is None or len(admins) < 2:
             return asked, None
-        return asked, self.call(checker, "POST", f"/api/admin/proposals/{pid}/approve", {})
+        return asked, self.call(admins[1], "POST", f"/api/admin/proposals/{pid}/approve", {})
+
+    @staticmethod
+    def took_effect(asked: Any, done: Any) -> bool:
+        """The change is in force: applied at once (D60), or asked and approved (D-22)."""
+        if asked.status_code == 200 and js(asked).get("status") == "applied":
+            return True
+        return asked.status_code == 202 and done is not None and done.status_code == 200
 
     def policy(self, key: str, value: str) -> tuple[Any, Any]:
         return self.d22(f"/api/setup/policies/{key}", {"value": value})
