@@ -415,6 +415,7 @@ class SplitPlan:
     worthwhile: bool  # recommended: no one supplier covers the quantity, or the saving reaches the rule's percent
     min_saving_pct: Decimal = SPLIT_MIN_SAVING_PCT  # the rule's percent
     capped: int | None = None  # the supplier limit that made this plan, when the limit decided it
+    note: str | None = None  # the whole-RFQ plan's words for this line, when that plan made it
 
     @property
     def total(self) -> Decimal:
@@ -437,6 +438,8 @@ class SplitPlan:
 
         unit = f" {uom}" if uom else ""
         total = sum((p.qty for p in self.parts), D(0))
+        if self.note:
+            return self.note
         if self.capped is not None:
             shares = " and ".join(f"{who(p.supplier_code)} {format_qty(p.qty)}{unit}" for p in self.parts)
             return f"At most {count(self.capped, 'supplier')} are allowed for the award: {shares}"
@@ -586,3 +589,283 @@ def cover_within(
             if best is None or key < best[0]:
                 best = key, covered
     return best[1] if best else None
+
+
+# ---- the award of a whole RFQ (owner, 14 Dec) --------------------------------------------------------------------
+# One plan for every open item: freight and the other charges of a quote count once for each supplier used (the order
+# is one per supplier), one supplier takes everything unless a mix saves the rule's percent over the best single
+# supplier, never more suppliers than the rule allows, and only prices inside an item's walk-away are used.
+
+
+@dataclass(frozen=True)
+class PlanItem:
+    """One open item of the RFQ: what is needed, who offered it, and the most we will pay a unit (None: no limit)."""
+
+    key: int  # the RFQ line number
+    label: str
+    qty: Decimal
+    offers: tuple[SplitOffer, ...]  # the offers that count; a SplitOffer's own `fixed` is not used here
+    walk_away: Decimal | None = None
+
+    def allowed(self, offer: SplitOffer) -> bool:
+        """Inside the walk-away: the quoted price a unit, before freight and GST; exactly at the walk-away is allowed."""
+        return self.walk_away is None or offer.net_price <= self.walk_away
+
+    def usable(self) -> tuple[SplitOffer, ...]:
+        return tuple(o for o in self.offers if self.allowed(o))
+
+
+@dataclass(frozen=True)
+class SupplierTerms:
+    """What a supplier's quote asks of the whole award."""
+
+    code: str
+    fixed: Decimal = D(
+        0
+    )  # freight, packing, insurance and one-off charges (with GST when it is counted): once an order
+    min_order_value: Decimal | None = None  # the least goods value, before GST, it will supply
+    all_or_none: bool = False  # every item it quoted, or nothing
+    name: str = ""
+
+
+@dataclass(frozen=True)
+class PlanPart:
+    item: int
+    supplier_code: str
+    qty: Decimal
+    value: Decimal  # before GST
+    goods: Decimal  # with the GST that is counted
+
+
+@dataclass(frozen=True)
+class AwardPlan:
+    parts: tuple[PlanPart, ...]
+    fixed: tuple[tuple[str, Decimal], ...]  # each supplier used, and the charges counted once for its order
+
+    @property
+    def suppliers(self) -> tuple[str, ...]:
+        return tuple(code for code, _ in self.fixed)
+
+    @property
+    def orders(self) -> int:
+        return len(self.fixed)
+
+    @property
+    def goods(self) -> Decimal:
+        return sum((p.goods for p in self.parts), D(0))
+
+    @property
+    def total(self) -> Decimal:
+        return self.goods + sum((f for _, f in self.fixed), D(0))
+
+    def of_item(self, key: int) -> list[tuple[str, Decimal]]:
+        return [(p.supplier_code, p.qty) for p in self.parts if p.item == key]
+
+    def of_supplier(self, code: str) -> Decimal:
+        """What the order to this supplier comes to: its goods and its charges."""
+        return sum((p.goods for p in self.parts if p.supplier_code == code), D(0)) + sum(
+            (f for c, f in self.fixed if c == code), D(0)
+        )
+
+
+@dataclass(frozen=True)
+class AwardPlans:
+    single: AwardPlan | None  # the best plan with one supplier
+    mix: AwardPlan | None  # the best plan with two or more suppliers
+    cheapest: AwardPlan | None  # every item at its lowest allowed price (any number of suppliers), charges once each
+    recommended: AwardPlan | None
+    reason: str  # one line, in words
+    uncovered: tuple[int, ...] = ()  # items no supplier offers inside the walk-away
+    saving: Decimal = D(0)  # what the mix saves against the single plan
+    saving_pct: Decimal = D(0)
+
+
+def condition_breaks(
+    terms: SupplierTerms, quoted: Mapping[int, Decimal], taken: Mapping[int, Decimal], value: Decimal
+) -> list[str]:
+    """How a supplier's conditions are broken, in words (empty when they hold): `quoted` is the quantity it offers on each
+    item it quoted, `taken` what it is given, `value` the goods it is given before GST."""
+    who = terms.name or terms.code
+    found: list[str] = []
+    if terms.min_order_value is not None and value < terms.min_order_value:
+        found.append(
+            f"{who} supplies only orders of {format_inr(terms.min_order_value)} or more; this gives it {format_inr(value)}"
+        )
+    if terms.all_or_none:
+        short = [k for k, q in quoted.items() if taken.get(k, D(0)) < q]
+        if short:
+            found.append(f"{who} quoted all items or none; this leaves {count(len(short), 'item')} of its quote out")
+    return found
+
+
+def _quoted_by(items: Sequence[PlanItem], code: str) -> dict[int, Decimal]:
+    return {
+        i.key: min(o.available, i.qty) if o.available is not None else i.qty
+        for i in items
+        for o in i.offers
+        if o.supplier_code == code
+    }
+
+
+def _build(
+    items: Sequence[PlanItem], terms: Mapping[str, SupplierTerms], parts: Sequence[PlanPart], already: Collection[str]
+) -> AwardPlan | None:
+    """The plan from its parts, or None when a used supplier's conditions are broken."""
+    used = sorted({p.supplier_code for p in parts})
+    for code in used:
+        mine = [p for p in parts if p.supplier_code == code]
+        taken: dict[int, Decimal] = {}
+        for p in mine:
+            taken[p.item] = taken.get(p.item, D(0)) + p.qty
+        t = terms.get(code, SupplierTerms(code))
+        if condition_breaks(t, _quoted_by(items, code), taken, sum((p.value for p in mine), D(0))):
+            return None
+    fixed = tuple((c, D(0) if c in already else terms.get(c, SupplierTerms(c)).fixed) for c in used)
+    return AwardPlan(tuple(parts), fixed)
+
+
+def _plan_part(item: PlanItem, offer: SplitOffer, qty: Decimal) -> PlanPart:
+    return PlanPart(item.key, offer.supplier_code, qty, round_money(qty * offer.net_price), offer.goods(qty))
+
+
+def _allocate(
+    items: Sequence[PlanItem], terms: Mapping[str, SupplierTerms], members: Collection[str], already: Collection[str]
+) -> AwardPlan | None:
+    """Every item from these suppliers, each at its lowest price a unit (an all-or-none supplier first, taking what it
+    offered), cheapest first up to what each offers. None when an item cannot be covered or a condition breaks."""
+    parts: list[PlanPart] = []
+    for item in items:
+        left = item.qty
+        mine = [o for o in item.usable() if o.supplier_code in members]
+        mine.sort(key=lambda o: (not terms.get(o.supplier_code, SupplierTerms("")).all_or_none, *_unit_cost(o)))
+        for o in mine:
+            take = left if o.available is None else min(left, o.available)
+            if take <= 0 or (o.moq is not None and take < o.moq):
+                continue
+            parts.append(_plan_part(item, o, take))
+            left -= take
+        if left > 0:
+            return None
+    return _build(items, terms, parts, already)
+
+
+def evaluate(
+    items: Sequence[PlanItem],
+    terms: Mapping[str, SupplierTerms],
+    assignment: Mapping[int, Sequence[tuple[str, Decimal]]],
+    *,
+    max_suppliers: int = MAX_SUPPLIERS,
+    already: Collection[str] = (),
+) -> AwardPlan | None:
+    """A given assignment (item to [(supplier, quantity)]) as a plan with its charges counted once per supplier, or None
+    when it leaves an item out, uses a price above its walk-away, takes more than a supplier offers, uses more suppliers
+    than allowed or breaks a condition."""
+    parts: list[PlanPart] = []
+    for item in items:
+        given = assignment.get(item.key)
+        if not given or sum((q for _, q in given), D(0)) != item.qty:
+            return None
+        for code, qty in given:
+            offer = next((o for o in item.usable() if o.supplier_code == code), None)
+            if offer is None or (offer.available is not None and qty > offer.available):
+                return None
+            parts.append(_plan_part(item, offer, qty))
+    plan = _build(items, terms, parts, already)
+    return plan if plan is not None and len(set(plan.suppliers) | set(already)) <= max_suppliers else None
+
+
+MAX_PLAN_POOL = 8  # the suppliers tried for a whole award (at most 92 sets of three)
+
+
+def _pool(items: Sequence[PlanItem], terms: Mapping[str, SupplierTerms]) -> list[str]:
+    """The suppliers worth trying: those offering most items inside the walk-away, then the cheapest. An all-or-none
+    supplier with a price above a walk-away cannot be used at all (it gives everything it quoted or nothing)."""
+    reach: dict[str, tuple[int, Decimal]] = {}
+    for item in items:
+        for o in item.usable():
+            n, cost = reach.get(o.supplier_code, (0, D(0)))
+            reach[o.supplier_code] = (n + 1, cost + _unit_cost(o)[0])
+    blocked = {
+        code
+        for code, t in terms.items()
+        if t.all_or_none and any(not i.allowed(o) for i in items for o in i.offers if o.supplier_code == code)
+    }
+    return sorted((c for c in reach if c not in blocked), key=lambda c: (-reach[c][0], reach[c][1], c))[:MAX_PLAN_POOL]
+
+
+def _words(plan: AwardPlan, items: Sequence[PlanItem], names: Mapping[str, str]) -> str:
+    """Who gets what, in the order of the items: 'Copper to Shree, Bearing and Gasket to Deccan'."""
+    label = {i.key: i.label for i in items}
+    given: dict[str, list[str]] = {}
+    for p in sorted(plan.parts, key=lambda p: p.item):
+        given.setdefault(p.supplier_code, []).append(label[p.item])
+    out = []
+    for code, got in given.items():
+        what = list(dict.fromkeys(got))
+        out.append(f"{', '.join(what[:-1])} and {what[-1]}" if len(what) > 1 else what[0])
+        out[-1] += f" to {names.get(code, code)}"
+    return ", ".join(out)
+
+
+def plan_award(
+    items: Sequence[PlanItem],
+    terms: Mapping[str, SupplierTerms],
+    *,
+    min_saving_pct: Decimal = SPLIT_MIN_SAVING_PCT,
+    max_suppliers: int = MAX_SUPPLIERS,
+    already: Collection[str] = (),
+    names: Mapping[str, str] | None = None,
+) -> AwardPlans:
+    """The plan for every open item of an RFQ. The best single supplier and the best mix (two or more, at most
+    `max_suppliers`, those `already` awarded counted among them) are found over every set of suppliers; the single one
+    is recommended unless the mix saves at least `min_saving_pct` percent of it (exactly the percent counts), or no one
+    supplier can supply everything, in which case the mix is. Cheapest first, then fewer suppliers, then by code."""
+    names = names or {}
+    who = lambda code: names.get(code, code)  # noqa: E731
+    unsupplied = tuple(i.key for i in items if not i.usable())
+    if not items or unsupplied:
+        labels = ", ".join(i.label for i in items if i.key in unsupplied)
+        why = f"No plan: {labels} has no price inside its walk-away" if unsupplied else "No open items"
+        return AwardPlans(None, None, None, None, why, unsupplied)
+    pool = [c for c in _pool(items, terms) if c not in already]
+    room = max_suppliers - len(set(already))
+    single: AwardPlan | None = None
+    mix: AwardPlan | None = None
+
+    def order(p: AwardPlan) -> tuple[Decimal, int, tuple[str, ...]]:
+        return p.total, p.orders, p.suppliers
+
+    for size in range(0 if already else 1, min(len(pool), room) + 1):
+        for extra in combinations(pool, size):
+            plan = _allocate(items, terms, [*already, *extra], already)
+            if plan is None or not set(extra) <= set(plan.suppliers):
+                continue  # a member given nothing: the smaller set is that plan
+            if plan.orders == 1:
+                single = plan if single is None or order(plan) < order(single) else single
+            elif plan.orders > 1:
+                mix = plan if mix is None or order(plan) < order(mix) else mix
+    winners = {min(i.usable(), key=lambda o: (*_unit_cost(o), o.supplier_code)).supplier_code for i in items}
+    cheapest = _allocate(items, terms, winners, already)
+    if single is None and mix is None:
+        return AwardPlans(None, None, cheapest, None, (
+            f"No plan: no set of at most {count(max_suppliers, 'supplier')} covers every item inside its walk-away "
+            "and the suppliers' conditions"), ())  # fmt: skip
+    saving = single.total - mix.total if single is not None and mix is not None else D(0)
+    pct = (saving * 100 / single.total).quantize(D("0.01"), rounding=ROUND_DOWN) if single is not None and single.total > 0 and saving > 0 else D(0)  # fmt: skip
+    take_mix = mix is not None and (single is None or (saving > 0 and saving * 100 >= single.total * min_saving_pct))
+    chosen = mix if take_mix else single
+    assert chosen is not None
+    rule = f"{format_qty(min_saving_pct)}% the rule asks"
+    if single is None:
+        reason = (
+            f"No one supplier can supply every item inside its walk-away and conditions: {_words(chosen, items, names)}"
+        )
+    elif take_mix:
+        reason = (f"A mix of {count(chosen.orders, 'supplier')} ({_words(chosen, items, names)}) saves {format_inr(saving)} "
+                  f"({pct}%) over all to {who(single.suppliers[0])}, at least the {rule}")  # fmt: skip
+    elif mix is None or saving <= 0:
+        reason = f"All to {who(single.suppliers[0])}: a mix saves nothing"
+    else:
+        reason = (f"All to {who(single.suppliers[0])}: a mix of {count(mix.orders, 'supplier')} saves {format_inr(saving)} "
+                  f"({pct}%), below the {rule}")  # fmt: skip
+    return AwardPlans(single, mix, cheapest, chosen, reason, (), max(saving, D(0)), pct)

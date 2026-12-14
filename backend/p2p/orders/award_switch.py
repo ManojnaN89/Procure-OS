@@ -86,7 +86,7 @@ def award_recommended(
     payload = dict(row["payload"])
     if db.execute(text("select kind from rfq where no = :n"), {"n": rfq_no}).scalar() == "period":
         raise SwitchError(f"{rfq_no} is a period RFQ: reject the award with your reason and the buyer selects again")
-    by_line = {line.rfq_line_no: line for line in quotes.comparison(db, rfq_no, as_of).lines}
+    by_line = {line.rfq_line_no: line for line in quotes.planned_comparison(db, rfq_no, as_of).lines}
     if _buyer_chose_it(by_line, payload):
         raise SwitchError("the buyer already chose the recommended supplier on every line: approve the award instead")
     choices, splits = _recommended(rfq_no, by_line, list(short_award._lines(payload)))  # noqa: SLF001

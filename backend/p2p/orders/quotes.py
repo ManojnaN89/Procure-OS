@@ -19,6 +19,7 @@ rows count once final (an operational RFQ) or approved (a period RFQ); proposed,
 import io
 import json
 from collections import defaultdict
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from decimal import ROUND_HALF_UP, Decimal
@@ -48,7 +49,7 @@ from p2p.formulas.suppliers import LABELS as DOCUMENT_LABELS
 from p2p.formulas.words import count
 from p2p.invoices import tolerances
 from p2p.masters import prospects, regions
-from p2p.orders import selection_rule, short_award, small_decisions
+from p2p.orders import award_plan, selection_rule, short_award, small_decisions
 from p2p.platform import audit, input_policy, proposals, small_rules, task_lifecycle, tasks, worker
 from p2p.platform.read_memo import remembered
 from p2p.platform.sod import Actor
@@ -111,6 +112,8 @@ class QuoteInput:
     sender_auth: dict[str, Any] | None = None  # the mail's sender authentication; None for a typed quote
     received_on: date | None = None  # an emailed quote: the business date the mail was stored (OP-4)
     remarks: str | None = None
+    min_order_value: Decimal | None = None  # the least goods value, before GST, the supplier will supply
+    all_or_none: bool = False  # every item it quoted, or none of them
 
 
 def preview(db: Session, rfq_no: str, data: QuoteInput) -> dict[str, Any]:
@@ -323,6 +326,10 @@ def _enter_quote(
         if min(data.freight, data.packing_forwarding, data.insurance, data.one_off_charge) < 0:
             raise ValueError("Freight, packing, insurance and one-off charges must be zero or more.")
         _check_price_basis(data)
+        if data.min_order_value is not None:
+            input_rules.number(data.min_order_value, "Minimum order value")
+            if data.min_order_value < 0:
+                raise ValueError("Minimum order value must be zero or more.")
     except ValueError as exc:
         raise QuoteInputError(str(exc)) from None
 
@@ -344,9 +351,10 @@ def _enter_quote(
             "insert into quote (no, rfq_no, supplier_code, revision, received_at, valid_until, payment_terms_code, "
             "delivery_terms, packing_forwarding, freight, warranty_months, deviations, document_ref, entered_by, channel, "
             "email_id, sender_address, contact_id, sender_auth, received_on, remarks, insurance, one_off_charge, "
-            "one_off_label, freight_included, price_basis, price_metal, price_base_rate, price_base_uom) values "
+            "one_off_label, freight_included, price_basis, price_metal, price_base_rate, price_base_uom, "
+            "min_order_value, all_or_none) values "
             "(:no, :r, :s, :rev, :at, :vu, :pt, :dt, :pf, :fr, :w, :dev, :doc, :by, :ch, :mail, :addr, :contact, "
-            "cast(:auth as jsonb), :on, :remarks, :ins, :oo, :oolabel, :fi, :pb, :pm, :pr, :pu)"
+            "cast(:auth as jsonb), :on, :remarks, :ins, :oo, :oolabel, :fi, :pb, :pm, :pr, :pu, :mov, :aon)"
         ),
         {
             "no": quote_no,
@@ -378,6 +386,8 @@ def _enter_quote(
             "pm": (data.price_metal or "").strip().lower() or None,
             "pr": data.price_base_rate,
             "pu": (data.price_base_uom or "").strip() or None,
+            "mov": data.min_order_value,
+            "aon": data.all_or_none,
         },
     )
     for line in data.lines:
@@ -502,6 +512,9 @@ class LineComparison:
     supplier_allocation: dict[str, Any] | None = None
     explanation: selection_explain.Explanation | None = None
     capped: bool = False  # the supplier limit changed this line's recommendation: a buyer decides
+    walk_away: Decimal | None = (
+        None  # the most we will pay a unit (the Negotiation tab's figure); None when it has none
+    )
 
     @property
     def split_recommended(self) -> bool:
@@ -547,6 +560,11 @@ class Comparison:
     supplier_limit_note: str | None = (
         None  # the recommendations need more suppliers than the rule allows: a buyer chooses
     )
+    award_plan: dict[str, Any] | None = (
+        None  # the plan for the whole RFQ (single, mix, recommended), when it was asked for
+    )
+    walk_aways: dict[int, Decimal] = field(default_factory=dict)  # line to the walk-away the comparison was given
+    plan_terms: dict[str, sel.SupplierTerms] = field(default_factory=dict)  # each quote's conditions and its charges
 
 
 class ScreenExplanation(selection_explain.Explanation):
@@ -1011,7 +1029,10 @@ def comparison(
     cutoff: datetime | None = None,
     explain: bool = False,
     screen: bool = False,
+    walk_aways: Mapping[int, Decimal] | None = None,
 ) -> Comparison:
+    """The comparison of an RFQ's quotes, line by line. With `walk_aways` (line to the most we will pay a unit, empty when
+    there are none; see `planned_comparison`) the open lines are recommended as one plan for the whole RFQ."""
     found = db.execute(text("select * from rfq where no = :n"), {"n": rfq_no}).mappings().first()
     if found is None:
         raise QuoteError(f"{rfq_no} does not exist")
@@ -1269,7 +1290,26 @@ def comparison(
                 supplier_allocation=supplier_allocation,
             )
         )
-    limit_note = _cap_suppliers(result_lines, split_inputs, rule)
+    terms = award_plan.terms_of(quotes, split_inputs, {q["supplier_code"]: _quote_charges(q) for q in quotes})
+    walk = dict(walk_aways or {})
+    for x in result_lines:
+        x.walk_away = walk.get(x.rfq_line_no)
+    plans: sel.AwardPlans | None = None
+    plan_applied = False
+    planned = award_plan.open_lines(result_lines)
+    if walk_aways is not None and rule.method == "total_cost" and planned:
+        already = {s for x in result_lines if x.awarded for s, _ in x.awarded_parts}
+        items = award_plan.items_of(planned, split_inputs, walk)
+        plans = sel.plan_award(
+            items, terms, min_saving_pct=rule.split_min_saving_pct, max_suppliers=rule.max_suppliers, already=already,
+            names={q["supplier_code"]: q["supplier_name"] for q in quotes},
+        )  # fmt: skip
+        plan_applied = award_plan.apply(planned, plans, items, terms, already, rule)
+    limit_note = (
+        None
+        if plans is not None and plans.recommended is not None
+        else _cap_suppliers(result_lines, split_inputs, rule)
+    )
     if explain:
         _explain_comparison(
             db,
@@ -1380,6 +1420,8 @@ def comparison(
                 "total_gst": gst,
                 "total_with_gst": before_gst + gst,
                 "total_compared": total_compared,
+                "min_order_value": q["min_order_value"],
+                "all_or_none": bool(q["all_or_none"]),
                 "lines_quoted": sum(1 for line in lines if (q["no"], line["line_no"]) in qlines),
                 "asked_lines": asked.get(q["supplier_code"]),  # None: asked for every line
             }
@@ -1407,10 +1449,39 @@ def comparison(
         counting=_independent([o for line in result_lines for o in line.offers if o.compliant and o.counts], linked),
         asked=asked,
         supplier_limit_note=limit_note,
+        award_plan=award_plan.as_json(
+            plans, {q["supplier_code"]: q["supplier_name"] for q in quotes}, rule, applied=plan_applied
+        )
+        if plans is not None
+        else None,
+        walk_aways=walk,
+        plan_terms=terms,
     )
 
 
-def comparison_as_shown(db: Session, rfq_no: str, today: date, *, explain: bool = False) -> Comparison:
+def planned_comparison(
+    db: Session,
+    rfq_no: str,
+    as_of: date,
+    *,
+    cutoff: datetime | None = None,
+    explain: bool = False,
+    screen: bool = False,
+) -> Comparison:
+    """The comparison with the open lines recommended as one plan for the whole RFQ (freight once for each supplier, one
+    supplier unless a mix saves the rule's percent, prices inside each item's walk-away). What a screen shows and what an
+    award is judged against; the Negotiation tab's own comparison is the plain one (it would ask for itself)."""
+    from p2p.sourcing import award_walk_away  # noqa: PLC0415 - sourcing builds on orders
+
+    return comparison(
+        db, rfq_no, as_of, cutoff=cutoff, explain=explain, screen=screen,
+        walk_aways=award_walk_away.for_rfq(db, rfq_no, as_of),
+    )  # fmt: skip
+
+
+def comparison_as_shown(
+    db: Session, rfq_no: str, today: date, *, explain: bool = False, plan: bool = True
+) -> Comparison:
     """The comparison a screen shows. An RFQ still out is read as of today; an awarded one as of the day it was
     awarded, so a quote that was in time on that day is not shown as dropped later because the need-by date has since
     passed (the page would say "0 of 3 quotes count" beside the award it recorded)."""
@@ -1419,7 +1490,7 @@ def comparison_as_shown(db: Session, rfq_no: str, today: date, *, explain: bool 
         {"n": rfq_no},
     ).scalar()
     status = db.execute(text("select status from rfq where no = :n"), {"n": rfq_no}).scalar()
-    return comparison(
+    return (planned_comparison if plan else comparison)(
         db,
         rfq_no,
         min(today, awarded_on) if status == "awarded" and awarded_on else today,
@@ -1727,11 +1798,13 @@ def award(
         raise QuoteError("choose a supplier for at least one line")
     if rfq[3] == "combined":  # the lines of several requests: one that moved since the mailing makes the choice stale
         _refuse_changed(db, rfq_no, list(wanted))
-    comp = comparison(db, rfq_no, as_of, cutoff=cutoff, explain=True)
+    comp = planned_comparison(db, rfq_no, as_of, cutoff=cutoff, explain=True)
     by_line = {line.rfq_line_no: line for line in comp.lines}
     overridden: list[int] = []
     short: list[str] = []
     late: list[str] = []
+    above: list[str] = []  # chosen prices above the item's walk-away: a reason, and the Manager decides
+    above_lines: set[int] = set()
     failing: list[str] = []  # chosen suppliers that fail a must-have: the Manager always decides these
     chosen: dict[int, list[tuple[Offer, Decimal]]] = {}
     for line_no, asked in wanted.items():
@@ -1759,6 +1832,9 @@ def award(
                     f"line {line_no}: {offers[s].supplier_name} delivers {count(offers[s].late_by, 'day')} late"
                 )
         chosen[line_no] = [(offers[s], q) for s, q in parts]
+        if over := award_plan.above_walk_away(line, parts, comp.walk_aways):
+            above.extend(over)
+            above_lines.add(line_no)
         recommended = _is_recommended(line, parts) or (
             internal_recommendation and len(parts) == 1 and parts[0][0] == line.recommended
         )
@@ -1771,17 +1847,27 @@ def award(
                 f"line {line_no}: only {count(line.qualifying, 'quote')} came in and {comp.min_quotes} are wanted"
                 + (f" ({dropped} more did not qualify)" if dropped else "")
             )
+    if breaks := award_plan.condition_breaks(by_line, chosen, comp.plan_terms):
+        raise QuoteError(award_plan.refusal(breaks))
     if late and (actor.kind != "user" or not (reason and reason.strip())):
         raise QuoteError("a reason is required from the buyer to select a late quote: " + ", ".join(late))
-    if (overridden or short) and not (reason and reason.strip()):
+    if above and not agreed and actor.kind != "user":
+        raise QuoteError(
+            "a buyer's reason and the Manager's approval are needed above the walk-away: " + "; ".join(above)
+        )
+    if (overridden or short or above) and not (reason and reason.strip()):
         why = []
         if overridden:
             why.append("a choice is not the recommended offer")
+        if above:
+            why.append("a price is above the walk-away")
         why.extend(short)
         raise QuoteError("a reason is required: " + " and ".join(why))
     supplier_why = {str(k): by_line[k].explanation for k in chosen}
     call = None
-    if not agreed:  # the company's small-decision limits: the buyer, Operations or the Manager decides (owner, 12 Dec)
+    if (
+        not agreed and not above
+    ):  # the company's small-decision limits: the buyer, Operations or the Manager decides (owner, 12 Dec)
         user_id = int(actor.id) if actor.kind == "user" and str(actor.id).isdigit() else None
         call = small_decisions.judge_award(db, rfq_no, chosen, by_line, overridden, as_of, user_id)
     if call is not None and call.decider != small_formulas.BUYER and not short_award.pending(db, rfq_no):
@@ -1806,20 +1892,27 @@ def award(
         small_rules.require_reason(reason)
         failing = []  # inside the buyer's limit: the buyer decides, and it is on the Manager's monthly review
     # Too few quotes goes to the Manager above the buying route's limit; a quote failing a must-have always does.
-    above = ", ".join(dict.fromkeys(failing)) or (_needs_agreement(db, rfq_no, chosen, as_of) if short else "")
-    if (short or failing) and not agreed and above:
+    needs = ", ".join(dict.fromkeys(failing)) or (_needs_agreement(db, rfq_no, chosen, as_of) if short else "")
+    if (short or failing or above) and not agreed and (needs or above):
         short_award.mark_proposed(db, rfq_no)  # committed with the proposal
+        manager_always = [
+            *([f"a must-have waived ({needs})"] if failing else []),
+            *([f"a price above the walk-away ({'; '.join(above)})"] if above else []),
+        ]
         pid = proposals.propose(
             db, actor, action=SHORT_ACTION, value=_chosen_value(chosen),
-            summary=(f"Select on {rfq_no} with a quote that fails a must-have ({above}). Reason: {reason}"
-                     if failing else f"Select on {rfq_no} with too few counting quotes ({above}). Reason: {reason}"),
+            summary=(f"Select on {rfq_no} with a price above the walk-away ({'; '.join(above)}). Reason: {reason}"
+                     if above else
+                     f"Select on {rfq_no} with a quote that fails a must-have ({needs}). Reason: {reason}"
+                     if failing else f"Select on {rfq_no} with too few counting quotes ({needs}). Reason: {reason}"),
             payload={
                 "rfq": rfq_no, "choices": {str(k): v for k, v in choices.items()},
                 "splits": {str(k): [[s, str(q)] for s, q in v] for k, v in (splits or {}).items()},
                 "reason": note, "reason_code": reason_code, "tenant": tenant, "regret_notes": regret_notes,
                 "tell_others": tell_others,
-                # a must-have waived is the Manager's whatever the value: on the Admin's list once signed off
-                **({"manager_always": [f"a must-have waived ({above})"]} if failing else {}),
+                # a must-have waived, or a price above the walk-away, is the Manager's whatever the value: on the
+                # Admin's list once signed off
+                **({"manager_always": manager_always} if manager_always else {}),
             },
             required_permission="sourcing.route_approve",
         )  # fmt: skip
@@ -1860,7 +1953,7 @@ def award(
                     "q": offer.quote_no,
                     "qty": qty,
                     "p": offer.net_price,
-                    "why": reason if line_no in overridden or short else by_line[line_no].why,
+                    "why": reason if line_no in overridden or line_no in above_lines or short else by_line[line_no].why,
                     "o": line_no in overridden,
                     "by": who,
                     "split": len(picked) > 1,
@@ -1869,7 +1962,7 @@ def award(
                     "on": as_of,
                     "first": first,
                     "saving": saving,
-                    "code": reason_code if line_no in overridden or short else None,
+                    "code": reason_code if line_no in overridden or line_no in above_lines or short else None,
                 },
             ).scalar_one()
             award_ids[str(line_no)].append(award_id)
@@ -1922,6 +2015,7 @@ def award(
             "reason_code": reason_code,
             "reason_note": note,
             "too_few_quotes": short,
+            "above_walk_away": above,
             "complete": complete,
         },
         reason=reason,
@@ -1957,10 +2051,11 @@ def award_preview(
     wanted: dict[int, Parts] = {**{k: [(v, Decimal(0))] for k, v in choices.items()}, **(splits or {})}
     if not wanted:
         raise QuoteError("choose a supplier for at least one line")
-    comp = comparison(db, rfq_no, as_of, explain=True)
+    comp = planned_comparison(db, rfq_no, as_of, explain=True)
     by_line = {line.rfq_line_no: line for line in comp.lines}
     chosen: dict[int, list[tuple[Offer, Decimal]]] = {}
     overridden: list[int] = []
+    above: list[str] = []
     for line_no, asked in wanted.items():
         line = by_line.get(line_no)
         if line is None:
@@ -1971,9 +2066,10 @@ def award_preview(
         if missing:
             raise QuoteError(f"{missing[0]} has not quoted line {line_no}")
         chosen[line_no] = [(offers[s], q) for s, q in parts]
+        above += award_plan.above_walk_away(line, parts, comp.walk_aways)
         if not _is_recommended(line, parts) or not all(offers[s].compliant for s, _ in parts):
             overridden.append(line_no)
-    call = small_decisions.judge_award(db, rfq_no, chosen, by_line, overridden, as_of, user_id)
+    call = None if above else small_decisions.judge_award(db, rfq_no, chosen, by_line, overridden, as_of, user_id)
     names = ", ".join(dict.fromkeys(o.supplier_name for parts in chosen.values() for o, _ in parts))
     recommended = ", ".join(
         dict.fromkeys(
@@ -1981,7 +2077,11 @@ def award_preview(
         )
     )
     out: dict[str, Any] = {"rfq": rfq_no, "pick": names, "recommended": recommended, "kind": "recommended",
-                           "overridden": overridden, "decider": small_formulas.BUYER, "rule_in_force": False}  # fmt: skip
+                           "overridden": overridden, "decider": small_formulas.BUYER, "rule_in_force": False,
+                           "above_walk_away": above,
+                           "conditions": award_plan.condition_breaks(by_line, chosen, comp.plan_terms)}  # fmt: skip
+    if above:  # the Manager decides it, whatever the limits say
+        out |= {"decider": small_formulas.MANAGER, "reason_required": True, "words": "; ".join(above)}
     if call is None:
         return out
     out.update(small_decisions.preview_of(call, names, recommended))
@@ -2122,12 +2222,14 @@ def auto_award(db: Session, tenant: str, rfq_no: str, *, as_of: date) -> AwardRe
         return None  # an award waits for the Manager
     if header[0] == "period" or header[1] is not None or negotiations.started(db, rfq_no):
         return None  # a period award is always proposed by a buyer and decided by the band's approver
-    comp = comparison(db, rfq_no, as_of)
+    comp = planned_comparison(db, rfq_no, as_of)
     if comp.waiting_for or comp.quotes_received < comp.min_quotes or comp.supplier_limit_note:
         return None
     for line in comp.lines:
         if line.recommended is None or line.awarded or line.needs_question or line.split_saves or line.capped:
             return None  # a line that could be shared (or was changed by the supplier limit) is a buyer's decision
+        if award_plan.above_walk_away(line, [(line.recommended, line.qty)], comp.walk_aways):
+            return None  # above the walk-away: a buyer's reason and the Manager's approval, never the system's
         if line.recommended != line.cheapest or line.qualifying < comp.min_quotes:
             return None
         if any(o.supplier_status != "active" for o in line.offers if o.supplier_code == line.recommended):
