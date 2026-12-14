@@ -337,7 +337,21 @@ def _facts(db: Session, po: dict[str, Any], row: dict[str, Any], now: datetime) 
                 "locked": locked,
             }
             for b in checks
-        ],
+        ]
+        # stock from the plan has no budget to run out of: the same row the request's own approval gives it
+        or (
+            [
+                {
+                    "ref": "not budgeted",
+                    "level": "none",
+                    "available": po["taxable"],
+                    "taxable": po["taxable"],
+                    "locked": False,
+                }
+            ]
+            if budget.order_unbudgeted(db, no)
+            else []
+        ),
         "supplier": [
             {
                 "code": supplier,

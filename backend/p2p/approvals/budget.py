@@ -393,12 +393,8 @@ def _check(db: Session, requests: Sequence[str], today: date, *, final_prices: b
     return out
 
 
-def check_order(db: Session, po_no: str, today: date) -> list[GroupCheck]:
-    """The budget check again, on the order's final prices, over every request the order serves (`po_request`: a
-    consolidated order serves several; each request's other lines count at their estimates).
-
-    Only a budget whose commitment the final price raises above what the requests held (their estimates) is checked
-    again: the others are returned as they stand, with no new warning (`formulas.budget.recheck_needed`)."""
+def _order_requests(db: Session, po_no: str) -> list[str]:
+    """The requests an order serves (`po_request`; the leading request when a line has no source yet)."""
     requests = [
         str(r[0])
         for r in db.execute(
@@ -408,6 +404,22 @@ def check_order(db: Session, po_no: str, today: date) -> list[GroupCheck]:
     if not requests:  # an order line with no source yet: the leading request, as before
         lead = db.execute(text("select request_no from po where no = :n"), {"n": po_no}).scalar()
         requests = [str(lead)] if lead else []
+    return requests
+
+
+def order_unbudgeted(db: Session, po_no: str) -> bool:
+    """An order every request of which is stock from the plan: it has no budget check, as its requests have none."""
+    requests = _order_requests(db, po_no)
+    return bool(requests) and all(unbudgeted(db, no) for no in requests)
+
+
+def check_order(db: Session, po_no: str, today: date) -> list[GroupCheck]:
+    """The budget check again, on the order's final prices, over every request the order serves (`po_request`: a
+    consolidated order serves several; each request's other lines count at their estimates).
+
+    Only a budget whose commitment the final price raises above what the requests held (their estimates) is checked
+    again: the others are returned as they stand, with no new warning (`formulas.budget.recheck_needed`)."""
+    requests = _order_requests(db, po_no)
     if not requests:
         return []
     held = {_group(c): c.check.requested for c in _check(db, requests, today)}
