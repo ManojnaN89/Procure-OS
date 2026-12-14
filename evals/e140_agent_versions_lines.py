@@ -210,7 +210,8 @@ def _k5c_order(check: b.Checker, co: e.Co8, notes: list[str]) -> tuple[str, dict
         check(status == 200, f"K5c set-up: loading {kind} answered {status} {str(got)[:200]}", "medium")
     r = co.store_check()
     check(r.status_code == 200, f"K5c set-up: the store check answered {r.status_code} {r.text[:200]}", "medium")
-    co.confirm_checks()
+    # only this order's own check: the dataset's demand days wait in checks of their own, which stale each other
+    co.confirm_checks([x[0] for x in co.q("select no from material_request where order_no = :o", o=mo)])
     co.work()
     reqs = [x[0] for x in co.q(
         "select distinct mb.request_no from material_request_buy mb join material_request_line l on l.id = mb.mr_line_id "
