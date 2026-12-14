@@ -2,6 +2,7 @@
 
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
@@ -17,9 +18,15 @@ from p2p.formulas.orders import net_unit_price
 from p2p.orders import quotes
 from p2p.platform import audit, emails, permissions, public_url, signing
 from p2p.platform.sod import Actor
+from p2p.sourcing import negotiation_terms as terms_of
 from p2p.sourcing import notes
 
 LINK = signing.Signer("rfq-counter-offer")
+REVISE = re.compile(
+    r"(?P<prices>\d+=\d+(?:\.\d{1,2})?(?:\s*,\s*\d+=\d+(?:\.\d{1,2})?)*)"
+    r"(?:\s+delivery\s+(?P<delivery>\d{1,3})\s*days?)?(?:\s+payment\s+(?P<payment>\d{1,3})\s*days?)?",
+    re.IGNORECASE,
+)
 ROUND_SUBJECT = re.compile(r"\[Counter-offer round ([1-9][0-9]{0,7})\]", re.IGNORECASE)
 
 
@@ -31,7 +38,7 @@ class NegotiationError(Exception):
 
 class CounterOffer(BaseModel):
     suppliers: list[str] = Field(min_length=1, max_length=50)
-    targets: dict[int, Decimal] = Field(default_factory=dict, max_length=500)
+    targets: dict[int, Decimal | None] = Field(default_factory=dict, max_length=500)  # None: no figure asked
     percentage: Decimal | None = None
     reply_by: date
     note: str = Field(default="", max_length=2000)
@@ -44,6 +51,8 @@ class CounterOffer(BaseModel):
 class Answer(BaseModel):
     action: str
     prices: dict[int, Decimal] = Field(default_factory=dict, max_length=500)
+    delivery_days: int | None = Field(default=None, ge=0, le=999)  # a revise may also change the terms
+    payment_days: int | None = Field(default=None, ge=0, le=365)
 
 
 class LateReply(Answer):
@@ -67,7 +76,7 @@ def _price(value: Decimal) -> Decimal:
     return round_money(value)
 
 
-def _rfq(db: Session, no: str) -> dict[str, Any]:
+def locked_rfq(db: Session, no: str) -> dict[str, Any]:
     row = db.execute(text("select * from rfq where no = :n for update"), {"n": no}).mappings().first()
     if row is None:
         raise NegotiationError("RFQ not found.", 404)
@@ -76,7 +85,7 @@ def _rfq(db: Session, no: str) -> dict[str, Any]:
     return dict(row)
 
 
-def _base_quote(db: Session, no: str, supplier: str) -> dict[str, Any]:
+def base_quote(db: Session, no: str, supplier: str) -> dict[str, Any]:
     row = (
         db.execute(
             text("select * from quote where rfq_no = :n and supplier_code = :s order by revision desc limit 1"),
@@ -113,7 +122,8 @@ def pending(db: Session, no: str, today: date) -> bool:
     return (
         db.execute(
             text(
-                "select exists(select 1 from rfq_counter_offer where rfq_no = :n and response is null and reply_by >= :d)"
+                "select exists(select 1 from rfq_counter_offer where rfq_no = :n and ((response is null and reply_by >= :d) "
+                "or (proposed_terms is not null and terms_decision is null)))"
             ),
             {"n": no, "d": today},
         ).scalar_one()
@@ -157,13 +167,21 @@ def mark_viewed(db: Session, no: str, supplier: str, actor: Actor, now: datetime
         audit.record(db, actor, "rfq.view", "rfq", no, after={"supplier": supplier})
 
 
+def _status(row: Any, today: date) -> str:
+    """pending, expired, accept, revise or decline; `review` while a revise's terms wait for the buyer, `rejected` once
+    the buyer turned them down."""
+    if row["proposed_terms"] is not None and row["terms_decision"] != "accepted":
+        return "rejected" if row["terms_decision"] == "rejected" else "review"
+    return str(row["response"] or ("expired" if row["reply_by"] < today else "pending"))
+
+
 def history(db: Session, no: str, today: date, *, supplier: str | None = None) -> list[dict[str, Any]]:
     return [
         {
             "id": row["id"], "supplier": row["supplier_code"], "round": row["round"],
             "sent_at": row["sent_at"], "reply_by": row["reply_by"], "final_round": row["final_round"],
             "note": row["note"], "targets": row["targets"], "responded_at": row["responded_at"],
-            "status": row["response"] or ("expired" if row["reply_by"] < today else "pending"),
+            "status": _status(row, today), "proposed_terms": row["proposed_terms"], "terms_decision": row["terms_decision"],
             "base_prices": row["base_prices"], "response_quote_no": row["response_quote_no"],
             "response_prices": row["response_prices"] or {},
         }
@@ -199,7 +217,7 @@ def summary(
         status == "sent"
         and can_send
         and number < limit
-        and not any(row["final_round"] or row["status"] == "pending" for row in rounds)
+        and not any(row["final_round"] or row["status"] in ("pending", "review") for row in rounds)
     )
     targets = []
     if status == "sent" and can_send:
@@ -210,7 +228,7 @@ def summary(
     return {"rounds": rounds, "next_round": number + 1, "limit": limit, "can_send": available, "targets": targets}
 
 
-def _targets(draft: CounterOffer, lines: list[dict[str, Any]], awarded: set[int]) -> dict[str, str]:
+def _targets(draft: CounterOffer, lines: list[dict[str, Any]], awarded: set[int]) -> dict[str, str | None]:
     offered = {line["rfq_line_no"]: line for line in lines if line["rfq_line_no"] not in awarded}
     if draft.percentage is not None:
         return {
@@ -219,14 +237,16 @@ def _targets(draft: CounterOffer, lines: list[dict[str, Any]], awarded: set[int]
             )
             for no, line in offered.items()
         }
-    return {str(no): str(_price(price)) for no, price in draft.targets.items() if no in offered}
+    return {
+        str(no): None if price is None else str(_price(price)) for no, price in draft.targets.items() if no in offered
+    }
 
 
 def send(db: Session, tenant: str, no: str, draft: CounterOffer, actor: Actor, now: datetime) -> int:
     if actor.kind != "user":
         raise NegotiationError("A buyer must send every counter-offer.", 403)
     today = now.astimezone(IST).date()
-    rfq = _rfq(db, no)
+    rfq = locked_rfq(db, no)
     permissions.need(db, int(actor.id), "rfq.send", location=rfq["delivery_location"])
     previous = db.execute(
         text("select coalesce(max(round), 0), bool_or(final_round) from rfq_counter_offer where rfq_no = :n"),
@@ -272,7 +292,7 @@ def send(db: Session, tenant: str, no: str, draft: CounterOffer, actor: Actor, n
             raise NegotiationError("Select suppliers with an active invitation and an email address.", 422)
         if not quotes.quoted_on_time(db, no, supplier, rfq["due_date"]):
             raise NegotiationError("Each selected supplier must have quoted before the RFQ closed.", 422)
-        base = _base_quote(db, no, supplier)
+        base = base_quote(db, no, supplier)
         if base["valid_until"] and base["valid_until"] < draft.reply_by:
             raise NegotiationError("The reply deadline must be within each selected quote's validity.", 422)
         lines = _lines(db, base["no"])
@@ -318,18 +338,23 @@ def _mail(
     offer_id: int,
     number: int,
     draft: CounterOffer,
-    targets: dict[str, str],
+    targets: dict[str, str | None],
     lines: list[dict[str, Any]],
 ) -> None:
     token = LINK.sign([tenant, supplier, no, offer_id, draft.reply_by.isoformat()])
     url = public_url.url(f"/api/supplier-portal/counter-offer/{token}")
     prices = "\n".join(
-        f"{line['rfq_line_no']}. {line['name']} — {format_inr(Decimal(targets[str(line['rfq_line_no'])]))} per unit before GST"
+        f"{line['rfq_line_no']}. {line['name']} — "
+        + (
+            f"{format_inr(Decimal(asked))} per unit before GST"
+            if (asked := targets[str(line["rfq_line_no"])]) is not None
+            else "your best and final price per unit before GST"
+        )
         for line in lines
         if str(line["rfq_line_no"]) in targets
     )
     heading = "Best and final offer requested" if draft.final_round else "Counter-offer"
-    example = ", ".join(f"{line}={price}" for line, price in targets.items())
+    example = ", ".join(f"{line}={price or '<your price>'}" for line, price in targets.items())
     opening = (
         f"{draft.message.strip()}\n\n"
         if draft.message and draft.message.strip()
@@ -337,7 +362,8 @@ def _mail(
     )
     body = (
         f"{opening}Open your counter-offer or reply from your registered email address. Keep the subject "
-        f"line and start your reply with Accept, Decline or Revise followed by your prices, for example: Revise {example}.\n\n"
+        f"line and start your reply with Accept, Decline or Revise followed by your prices, for example: Revise {example}. "
+        f"To change delivery or payment terms too, add them after the prices: Revise {example} delivery 21 days payment 45 days.\n\n"
     )
     emails.send_linked_email(
         db, address, f"[Counter-offer round {number}] {no}", body, secret=url, record=body + "(the link in the email)",
@@ -350,11 +376,15 @@ def email_answer(body: str) -> Answer:
     verb, _, details = first.partition(" ")
     if verb.lower() in ("accept", "decline") and not details:
         return Answer(action=verb.lower())
-    if verb.lower() == "revise" and re.fullmatch(r"\d+=\d+(?:\.\d{1,2})?(?:\s*,\s*\d+=\d+(?:\.\d{1,2})?)*", details):
-        parts = [pair.strip().split("=") for pair in details.split(",")]
+    got = REVISE.fullmatch(details) if verb.lower() == "revise" else None
+    if got:
+        parts = [pair.strip().split("=") for pair in got["prices"].split(",")]
         prices = {int(line): Decimal(price) for line, price in parts}
         if len(prices) == len(parts):
-            return Answer(action="revise", prices=prices)
+            return Answer(
+                action="revise", prices=prices, delivery_days=int(got["delivery"]) if got["delivery"] else None,
+                payment_days=int(got["payment"]) if got["payment"] else None,
+            )  # fmt: skip
     raise NegotiationError("Reply with Accept, Decline or Revise and a price for every counter-offer item.", 422)
 
 
@@ -384,7 +414,7 @@ def respond(
     )
     if offer is None:
         raise NegotiationError("Counter-offer not found.", 404)
-    rfq = _rfq(db, no)
+    rfq = locked_rfq(db, no)
     # Read again under the RFQ lock so two replies cannot create two revisions.
     offer = db.execute(text("select * from rfq_counter_offer where id = :i"), {"i": offer_id}).mappings().one()
     today = received_on or now.astimezone(IST).date()
@@ -407,18 +437,27 @@ def respond(
     if answer.action not in ("accept", "revise", "decline") or (answer.prices and answer.action != "revise"):
         raise NegotiationError("Choose Accept, Revise or Decline.", 422)
     if entry is not None:
-        _not_awarded(db, no, offer["targets"])
-    base = _base_quote(db, no, supplier)
+        not_awarded(db, no, offer["targets"])
+    base = base_quote(db, no, supplier)
     if base["no"] != offer["base_quote_no"]:
         raise NegotiationError("The supplier has a newer quote. Ask the buyer for a fresh counter-offer.")
-    prices = {int(line): Decimal(price) for line, price in offer["targets"].items()}
+    if answer.action == "accept" and None in offer["targets"].values():
+        raise NegotiationError("This offer names no price to accept. Send revised prices.", 422)
+    prices = {int(line): Decimal(price) for line, price in offer["targets"].items() if price is not None}
     if answer.action == "revise":
-        if prices.keys() != answer.prices.keys():
+        if {int(line) for line in offer["targets"]} != answer.prices.keys():
             raise NegotiationError("Enter a revised price for every counter-offer item.", 422)
         prices = {line: _price(price) for line, price in answer.prices.items()}
+    asked_terms = _terms_asked(db, base, dict(offer), answer)
+    if asked_terms is not None and entry is None:  # the buyer decides on terms before anything enters the comparison
+        _hold(db, no, dict(offer), prices, asked_terms, actor, now, email_id)
+        return None
     quote_no = None
     if answer.action != "decline":
-        quote_no = _revise(db, no, base, prices, actor, now, today, address, contact, email_id, auth, entry)
+        quote_no = enter_revision(
+            db, no, base, prices, actor, now, today, address, contact, email_id, auth, by_buyer=entry is not None,
+            terms=asked_terms[0] if asked_terms else None,
+        )  # fmt: skip
     db.execute(
         text(
             "update rfq_counter_offer set response = :a, responded_at = :at, response_quote_no = :q, "
@@ -439,7 +478,44 @@ def respond(
     return quote_no
 
 
-def _not_awarded(db: Session, no: str, targets: dict[str, Any]) -> None:
+def _terms_asked(
+    db: Session, base: dict[str, Any], offer: Mapping[str, Any], answer: Answer
+) -> tuple[terms_of.Terms, list[int], int | None] | None:
+    """The delivery or payment terms the supplier's revise changes, or None."""
+    if answer.action != "revise":
+        if answer.delivery_days is not None or answer.payment_days is not None:
+            raise NegotiationError("Delivery and payment terms go with revised prices.", 422)
+        return None
+    try:
+        return terms_of.change_of(
+            db, base, {int(line) for line in offer["targets"]}, answer.delivery_days, answer.payment_days
+        )
+    except terms_of.TermsError as exc:
+        raise NegotiationError(str(exc), 422) from None
+
+
+def _hold(
+    db: Session, no: str, offer: Mapping[str, Any], prices: dict[int, Decimal],
+    asked: tuple[terms_of.Terms, list[int], int | None], actor: Actor, now: datetime, email_id: int | None,
+) -> None:  # fmt: skip
+    """Keep a revise that changes terms for the buyer: no quote revision, no new round, until the buyer decides."""
+    terms, was_delivery, was_days = asked
+    held = {**terms.stored(was_delivery, was_days), "prices": {str(line): str(price) for line, price in prices.items()}}
+    db.execute(
+        text(
+            "update rfq_counter_offer set response = 'revise', responded_at = :at, proposed_terms = cast(:t as jsonb), "
+            "response_email_id = :email where id = :i"
+        ),
+        {"i": offer["id"], "at": now, "t": json.dumps(held), "email": email_id},
+    )
+    audit.record(
+        db, actor, "rfq.counter_offer.revise", "rfq", no,
+        after={"id": offer["id"], "round": offer["round"], "supplier": offer["supplier_code"], "held_for_buyer": True,
+               "terms": held, "email": email_id},
+    )  # fmt: skip
+
+
+def not_awarded(db: Session, no: str, targets: dict[str, Any]) -> None:
     awarded = db.execute(
         text(
             "select rfq_line_no from award where rfq_no = :n and status in ('final', 'approved') and lapsed_at is null "
@@ -481,13 +557,20 @@ def record_late(
                 "update quote_draft set status = 'dismissed', decided_by = :by, decided_at = :at, decision_note = :note "
                 "where id = :i"
             ),
-            {"by": f"user:{actor.id}", "at": now, "i": draft, "note": f"Recorded by the buyer as the reply to offer {offer_id}"},
+            {
+                "by": f"user:{actor.id}",
+                "at": now,
+                "i": draft,
+                "note": f"Recorded by the buyer as the reply to offer {offer_id}",
+            },
         )
-        audit.record(db, actor, "quote_draft.dismiss", "quote_draft", draft, reason=f"recorded as the reply to offer {offer_id}")
+        audit.record(
+            db, actor, "quote_draft.dismiss", "quote_draft", draft, reason=f"recorded as the reply to offer {offer_id}"
+        )
     return quote_no
 
 
-def _revise(
+def enter_revision(
     db: Session,
     no: str,
     base: dict[str, Any],
@@ -499,7 +582,9 @@ def _revise(
     contact: int | None,
     email_id: int | None,
     auth: dict[str, Any] | None,
-    entry: BuyerEntry | None = None,
+    *,
+    by_buyer: bool = False,
+    terms: terms_of.Terms | None = None,
 ) -> str:
     lines = []
     for row in _lines(db, base["no"]):
@@ -510,7 +595,9 @@ def _revise(
                 prices.get(line_no, row["unit_price"]),
                 row["gst_rate"],
                 Decimal(0) if line_no in prices else row["discount_pct"],
-                row["delivery_days"],
+                terms.delivery_days
+                if terms and terms.delivery_days is not None and line_no in prices
+                else row["delivery_days"],
                 row["offered_brand"],
                 row["moq"],
                 row["deviation"],
@@ -538,11 +625,13 @@ def _revise(
             "remarks",
         )
     }
+    if terms and terms.payment_code:
+        header["payment_terms_code"] = terms.payment_code
     data = quotes.QuoteInput(
         base["supplier_code"],
         lines,
         **header,
-        channel="entered" if entry else "email" if email_id else "portal",
+        channel="entered" if by_buyer else "email" if email_id else "portal",
         email_id=email_id,
         contact_id=contact,
         sender_address=address,

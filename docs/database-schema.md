@@ -435,7 +435,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **rfq** · no* text, buyer? text, request_no? text, category_code? text, created_at timestamptz, due_date date, type text, delivery_terms? text, payment_terms_proposed? text, status text, sent_at? timestamptz, proposal_id? bigint, note? text, min_quotes? int, min_quotes_rule? text, delivery_location? text, kind text, period_from? date, period_to? date, review_task_id? int, confirmed_by? int, confirmed_at? timestamptz, confirmed_via? text, legal_entity_code? text, autopilot_policy_revision? int, autopilot_cutoff? timestamptz, autopilot_closed_at? timestamptz, autopilot_recommendation_id? int, portal_id bigint
 
-**rfq_counter_offer** · id* bigint, rfq_no text, supplier_code text, round int, base_quote_no text, targets jsonb, sent_by text, sent_at timestamptz, reply_by date, final_round bool, note text, response? text, responded_at? timestamptz, response_quote_no? text, response_email_id? bigint
+**rfq_counter_offer** · id* bigint, rfq_no text, supplier_code text, round int, base_quote_no text, targets jsonb, sent_by text, sent_at timestamptz, reply_by date, final_round bool, note text, response? text, responded_at? timestamptz, response_quote_no? text, response_email_id? bigint, proposed_terms? jsonb, terms_decision? text, terms_decided_by? text, terms_decided_at? timestamptz, terms_decision_note? text
 
 **rfq_line** · rfq_no* text, line_no* int, request_no? text, request_line_no? int, item_code? text, description? text, qty num, uom? text, need_by? date, period_line_id? bigint
 

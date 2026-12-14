@@ -167,3 +167,13 @@
 .neg .pm-lw input[name="price"] {width:112px;text-align:right}
 .neg .pm-lw .why input {width:240px}
 .neg .pm-lw .note {color:var(--color-text-muted)}
+
+/* several items in one message, and a reply the buyer records after the deadline */
+.neg-items { inline-size: 100%; border-collapse: collapse; font-size: 13px; }
+.neg-items th, .neg-items td { padding: 6px 8px; border-bottom: 1px solid var(--color-border); text-align: left; vertical-align: middle; }
+.neg-items th { font-size: 12px; font-weight: 500; color: var(--color-text-muted); }
+.neg-items .r { text-align: right; font-variant-numeric: tabular-nums; }
+.neg-items .t { color: var(--color-success-text); }
+.neg-items .w { color: var(--color-danger-text); }
+.neg-items input[type="number"] { inline-size: 96px; }
+.rt-late td { background: var(--color-surface-muted); }

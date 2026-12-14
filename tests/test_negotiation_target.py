@@ -163,18 +163,18 @@ def test_a_cheaper_quote_for_part_of_the_quantity_sets_the_target_of_a_new_item(
 
     (item,) = negotiation_map.build(shop, rfq, TODAY, can_send=True)["items"]
 
-    # Then the best offer stays S1's (S2 cannot take it all), the target is S2's price, and nothing can be asked
+    # Then the best offer stays S1's (S2 cannot take it all), the target is S2's price, and its one best-and-final ask is open
     plan = item["plan"]
     assert (plan["walk_away"], plan["target"], plan["target_basis"], plan["ask"]) == ("178.50", "170.00", "quote", None)
     assert plan["basis_ref"]["supplier"] == "S2" and plan["saving_at_ask"] is None
-    assert item["open"] and not item["can_draft"]
+    assert item["open"] and item["can_draft"] and item["ask"] == {"kind": "best_final", "price": "170.00"}
 
 
 def test_an_item_with_one_quote_and_no_reference_has_no_target(shop: Session, outbox: Outbox) -> None:
     _, rfq = _sent_rfq(shop, outbox, lines=[("B", "2000", None, "C1")])
     _quote(shop, rfq, "S1", "180")
     (item,) = negotiation_map.build(shop, rfq, TODAY, can_send=True)["items"]
-    assert item["plan"] is None and not item["open"]
+    assert item["plan"] is None and item["open"] and item["ask"] == {"kind": "best_final", "price": None}
 
 
 def test_the_api_returns_the_basis_of_the_target_and_whether_the_buyer_may_change_the_walk_away(

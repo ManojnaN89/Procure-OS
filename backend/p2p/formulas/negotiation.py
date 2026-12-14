@@ -247,6 +247,39 @@ def ask_for_round(p: Plan, final: bool) -> Decimal | None:
     return p.target if final else p.ask
 
 
+@dataclass(frozen=True)
+class RoundAsk:
+    """What one item asks of a supplier in a round: a price, and which kind of ask it is."""
+
+    price: Decimal | None  # None: "your best and final price", no figure
+    kind: str  # last_paid, target or best_final
+    reveals_target: bool  # the price sent is the target itself
+
+
+ASK_KINDS = ("last_paid", "target", "best_final")
+
+
+def round_ask(p: Plan | None, final: bool) -> RoundAsk:
+    """The ask of one item (owner, 14 Dec): round 1 the last price paid, the final round the target. An item never bought
+    here has no last price paid: it goes straight to one best-and-final ask at the target, in whatever round it is
+    first asked; with no target either it asks for the best and final price with no figure."""
+    if p is None:
+        return RoundAsk(None, "best_final", False)
+    if p.ask is None:
+        return RoundAsk(p.target, "best_final", True)
+    if final:
+        return RoundAsk(p.target, "target", True)
+    return RoundAsk(p.ask, "last_paid", False)
+
+
+TICKED_SUPPLIERS = 3  # the lead and the next two cheapest that replied
+
+
+def default_ticks(quotes: list[tuple[str, Decimal]], count: int = TICKED_SUPPLIERS) -> list[str]:
+    """The suppliers ticked by default for an item: the lowest landed prices (code, price), ties to the earlier code."""
+    return [code for code, _ in sorted(quotes, key=lambda q: (_paise(q[1]), q[0]))[:count]]
+
+
 OUTCOMES = {"award": "Award", "can_award": "Can award", "drop": "Drop"}
 
 
