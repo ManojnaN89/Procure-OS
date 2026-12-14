@@ -271,7 +271,7 @@ const PlanTrackerView = {
           ["Build starts", detail.start_date ? UI.listDate(detail.start_date) : ""], ["Need by", order.need_by ? UI.listDate(order.need_by) : ""],
           ["Bill of material", bom]],
       })}
-      ${this.detailTrail(detail.trail || [], { status: action ? OpsKit.statusLine([summary]) : "", action })}
+      ${this.detailTrail(detail.trail || [], { status: action ? UI.statusLine([summary]) : "", action })}
       <section class="card pt-order-tabs">
         ${UI.tabs("ptOrderTabs", [
           { key: "parts", label: "Parts", count: parts.length, html: order.legacy ? this.legacyParts(order.components) : this.detailParts(order, parts) },

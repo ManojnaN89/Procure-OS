@@ -399,8 +399,8 @@ const MaterialRequestsView = {
     const mine = toConfirm && this.canManage;
     const bought = noPo + ordered;
     const status = action && mine
-      ? OpsKit.statusLine([{ b: `Stock check ${r.store_check_no} to confirm` }, bought && `${plural(bought, "part")} still being bought`])
-      : action ? OpsKit.statusLine([{ b: "Ready to issue" }, `${plural(setAside, "part")} set aside`]) : "";
+      ? UI.statusLine([{ b: `Stock check ${r.store_check_no} to confirm` }, bought && `${plural(bought, "part")} still being bought`])
+      : action ? UI.statusLine([{ b: "Ready to issue" }, `${plural(setAside, "part")} set aside`]) : "";
     return OpsKit.trailCard([
       { name: "Request", done: true, lines: [r.created_at ? UI.listDate(OpsKit.day(r.created_at)) : "", r.requester_name && OpsKit.person(r.requester_name)].filter(Boolean) },
       { name: "Stock check", done: confirmed || this.setAside(r), now: toConfirm, bad: ["sent_back", "rejected"].includes(r.store_check_status),

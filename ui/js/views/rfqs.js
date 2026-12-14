@@ -566,8 +566,8 @@ const RfqsView = {
   },
 
   /**
-   * The header (`UI.recordHeader`): number · items · amount and the status badge on one line, five facts, the one-line
-   * trail. The one primary button is the award of the selection on the Quotes tab; everything else is under More.
+   * The header (`UI.recordHeader`): number · items · amount and the status badge on one line, five facts, everything
+   * else under More; then the trail card. The one primary button, the award of the selection, ends the card's status line.
    */
   recordHead(r) {
     const request = r.request_no && UI.documentNumber(r.request_no, { href: `#/requisitions/${encodeURIComponent(r.request_no)}` });
@@ -577,12 +577,11 @@ const RfqsView = {
       number: r.id, title: this.panelItem(r), value: this.headerValue(r), status: this.headerStatus(r),
       facts: [["Category", this.esc(r.category_name || "")], ["Request", request || ""], ["Deliver to", this.esc(r.delivery_location_name || "")],
         ["Quotes by", deadline], ["Needed by", need.length ? this.esc(need.map((date) => UI.date(date, { short: true })).join(" / ")) : ""]],
-      trail: `<div data-rfq-trail>${this.recordTrail(r)}</div>`,
-      primary: this.headerPrimary(r), more: this.moreActions(r),
-    })}`;
+      more: this.moreActions(r),
+    })}<div data-rfq-trail>${this.recordTrail(r)}</div>`;
   },
 
-  /** Award as selected, with the server's total beside it, only while there is something to award and this person can. */
+  /** Award as selected, only while there is something to award and this person can. */
   headerPrimary(r) {
     if (!this.awardAvailable(r)) return "";
     return `<button type="button" class="btn btn-primary rfq-award" id="awardSelected"
@@ -627,31 +626,50 @@ const RfqsView = {
   },
 
   /**
-   * The shared trail (Request, Approved, RFQ, PO, Goods received), only the steps that apply: no Approved step for a request
-   * that needed none, "automatically" for the value rule, a person's name otherwise; the award is part of the RFQ step.
+   * The trail card of design system section 5 (UI.trailCard): Request, RFQ sent, Quotes, Award, Award approval (only when the
+   * award needs one), PO. Its status line is `trailSentence` and ends with the award button.
    */
   recordTrail(r, { orders = [], ready = false } = {}) {
     const c = r.comparison;
     const date = (value) => (value ? UI.date(value, { short: true }) : "");
     const sent = Boolean(r.sent_at || ["sent", "award_proposed", "awarded"].includes(r.status));
-    const awarded = [...new Set(c.lines.flatMap((line) => (line.awarded ? String(line.awarded).split(", ") : [])))];
-    const allAwarded = c.lines.length > 0 && c.lines.every((line) => line.awarded);
-    const allQuotes = c.invited > 0 && c.quotes_received >= c.invited;
-    const decided = r.request_approval;
-    const stopped = r.status === "cancelled";
+    const awarded = c.lines.filter((line) => line.awarded).length;
+    const allAwarded = c.lines.length > 0 && awarded === c.lines.length;
+    const quotesIn = c.invited > 0 && c.quotes_received >= c.invited;
+    const quoted = ["award_proposed", "awarded"].includes(r.status) || awarded > 0 || quotesIn;
+    const needsApproval = Boolean(r.award_waiting || r.status === "award_proposed" || r.short_award_approved);
     const link = (no, href) => UI.documentNumber(no, { href, showType: false });
-    const rfqLines = [r.sent_at ? `sent ${date(r.sent_at)}` : "", sent && c.invited ? `${c.quotes_received} of ${c.invited} quoted` : "",
-      awarded.length ? "awarded" : ""].filter(Boolean);
-    const made = orders.map(({ no }) => link(no, `#/purchase-orders/${encodeURIComponent(no)}`));
-    const received = orders.length && orders.every((o) => ["received", "closed"].includes(o.status));
-    return UI.purchaseTrail({
-      label: "RFQ trail", stopped, compact: true,
-      request: r.request_no ? { done: true, lines: [link(r.request_no, `#/requisitions/${encodeURIComponent(r.request_no)}`)] } : null,
-      approved: decided ? { done: true, by: decided.kind === "automatic" ? "automatically" : decided.name, lines: [date(decided.at)].filter(Boolean) } : null,
-      rfq: { done: allQuotes || awarded.length > 0 || r.status === "awarded", lines: rfqLines.map((line) => this.esc(line)) },
-      po: r.kind === "period" ? null : { done: allAwarded && ready && orders.length > 0, lines: made },
-      goods: orders.length ? { done: Boolean(received), lines: [] } : null,
-    });
+    const part = (text) => ({ text: this.esc(text), tone: "amount" });
+    const steps = UI.trailSteps([
+      r.request_no && { name: "Request", done: true, href: `#/requisitions/${encodeURIComponent(r.request_no)}`, title: r.request_no, lines: [link(r.request_no)] },
+      { name: "RFQ sent", done: sent, lines: [sent ? date(r.sent_at) : "Not sent yet"] },
+      { name: "Quotes", done: quoted, part: c.quotes_received > 0, lines: sent && c.invited ? [{ ...part(`${c.quotes_received} of ${c.invited} in`), tone: quoted ? "" : "amount" }] : [] },
+      { name: "Award", done: allAwarded || r.status === "awarded", part: awarded > 0,
+        lines: [awarded && !allAwarded ? part(`${awarded} of ${plural(c.lines.length, "item")}`) : ""] },
+      needsApproval && { name: "Award approval", done: r.status === "awarded" && !r.award_waiting,
+        lines: [r.award_waiting ? `Waiting for ${this.esc(r.award_waiting.can_decide ? "you" : r.award_waiting.waiting_for)}` : ""] },
+      r.kind !== "period" && { name: orders.length > 1 ? `POs (${orders.length})` : "PO", done: allAwarded && ready && orders.length > 0,
+        lines: orders.map(({ no }) => link(no, `#/purchase-orders/${encodeURIComponent(no)}`)) },
+    ], { stop: r.status === "cancelled" ? { name: "Cancelled" } : null });
+    return UI.trailCard({ label: "RFQ trail", steps, status: this.trailSentence(r, orders), action: this.headerPrimary(r) });
+  },
+
+  /** The one sentence of the trail card: the state, what it waits for and, when this person has no step, who has it. */
+  trailSentence(r, orders = []) {
+    const c = r.comparison;
+    const names = (c.waiting_for || []).map((code) => this.supplierName(r, code));
+    const quoted = r.status === "sent" && c.invited ? `${c.quotes_received} of ${c.invited} quoted` : "";
+    const ready = r.status === "sent" && c.quotes_received > 0 && !names.length;
+    const mine = r.award_waiting?.can_decide;
+    // the header's pill already names the state; the sentence says what it means
+    const parts = {
+      draft: [{ b: "Not sent yet" }, r.suppliers?.length ? `${plural(r.suppliers.length, "supplier")} chosen` : "No supplier chosen yet"],
+      sent: [{ b: ready ? "Quotes are in" : "Waiting for quotes" }, quoted, names.length && { with: `With ${names.slice(0, 2).join(", ")}${names.length > 2 ? ` and ${names.length - 2} more` : ""}` }],
+      award_proposed: [{ b: "Award proposed" }, { with: mine ? "With you" : `With ${r.award_waiting?.waiting_for || "the approver"}` }],
+      awarded: [{ b: orders.length ? `${plural(orders.length, "PO")} made` : "Orders are being made" }],
+      cancelled: [{ b: "Cancelled" }],
+    };
+    return UI.statusLine(parts[r.status] || [{ b: "Quotation" }]);
   },
 
   // ---- the letter each supplier gets, and the one action that sends it (D42); Suppliers asked is in rfq-suppliers.js

@@ -459,7 +459,7 @@ async function fillAwardOrders(host, rfq) {
     if (!trail.isConnected) return;
     const result = await API.getJSON(`/api/rfqs/${encodeURIComponent(rfq.id)}/award-orders?${query}`).catch(() => null);
     if (!result || !trail.isConnected) return;
-    trail.innerHTML = RfqsView.recordTrail(rfq, result);
+    UI.refreshTrailCard(trail, RfqsView.recordTrail(rfq, result));
     if (result.orders.length) {
       const orders = result.orders.map(({ no }) => UI.documentNumber(no, { href: `#/purchase-orders/${encodeURIComponent(no)}`, showType: false }));
       host.querySelectorAll("[data-award-po]").forEach((cell) => { cell.innerHTML = orders.join("<br>"); });

@@ -633,7 +633,7 @@ const CloseView = {
         facts: [["Month ended", UI.date(ended)], ["Checks done", `${done} of ${checks.length}`], ["Warnings", warnings ? String(warnings) : "None"],
           ["To accrue", frozen ? `${frozen}${summary?.detail ? ` · ${this.esc(summary.detail.replace(/ uninvoiced/, ""))}` : ""}` : ""]],
         primary: "", more,
-      }) + FinKit.trailCard({ label: "Month-end progress", steps, status: sentence,
+      }) + UI.trailCard({ label: "Month-end progress", steps, status: sentence,
         action: closed ? finalButton : Auth.can("budget.manage") && preview.status === "open"
           ? `<button type="button" class="btn btn-primary" id="monthCloseOpen"${mayClose ? "" : ` disabled title="${this.esc(left.length ? "Each check must be done or accepted with a reason first" : UI.displayText(blocking[0] || ""))}"`}>Close month</button>` : "" })
         + FinKit.tabsCard("monthTabs", tabs, "checklist") + "</div>";

@@ -23,7 +23,7 @@ const order = (id, due, extra = {}) => ({ id, supplier: "Shree Wires and Electri
 
 test("the trail card: steps become the card's states, a step that does not apply is left out, the status line only with an action", () => {
   const { globals } = receiving();
-  const { OpsKit } = globals;
+  const { OpsKit, UI } = globals;
   const card = OpsKit.trailCard([
     { name: "PO", done: true }, { name: "Delivery", part: true, bad: true, lines: [{ text: "24 of 30 kg received", tone: "amount" }] },
     { name: "Hidden", skipped: true }, { name: "In stock" },
@@ -32,7 +32,7 @@ test("the trail card: steps become the card's states, a step that does not apply
   assert.match(card, /class="is-done"/);
   assert.match(card, /class="is-late"[^]*24 of 30 kg received/, "part done and late: the red mark keeps the amount line");
   assert.doesNotMatch(card, /fin-status-line/, "no action, no status line: nothing is said twice");
-  const withAction = OpsKit.trailCard([{ name: "Stock check", now: true }], { status: OpsKit.statusLine([{ b: "To confirm" }, "6 parts from stock, 4 to buy"]), action: '<button class="btn btn-primary">Confirm</button>' });
+  const withAction = OpsKit.trailCard([{ name: "Stock check", now: true }], { status: UI.statusLine([{ b: "To confirm" }, "6 parts from stock, 4 to buy"]), action: '<button class="btn btn-primary">Confirm</button>' });
   assert.match(withAction, /<b>To confirm<\/b> · 6 parts from stock, 4 to buy/);
   assert.match(withAction, /fin-status-line[^]*btn-primary/);
   assert.match(OpsKit.person("Rahul Deshmukh"), /^You$/);
@@ -171,7 +171,7 @@ test("stock check: Free replaces the on-hand column, the parts have All first, t
   const [primary] = view.headerActions(false);
   const { fromStock, toBuy } = view.coverage(check);
   assert.deepEqual([fromStock, toBuy], [1, 1]);
-  const card = view.trail(check, { short: true, status: globals.OpsKit.statusLine([{ b: "To confirm" }, "1 part from stock, 1 to buy"]), action: primary });
+  const card = view.trail(check, { short: true, status: globals.UI.statusLine([{ b: "To confirm" }, "1 part from stock, 1 to buy"]), action: primary });
   assert.match(card, /<b>To confirm<\/b> · 1 part from stock, 1 to buy/);
   assert.match(card, /id="scConfirm"/);
   assert.match(card, /Confirmation[^]*To confirm[^]*With you/);
@@ -221,7 +221,7 @@ test("production order: the status line says the purchases stand at, Approved no
   assert.match(body, /status-plain">Approved, no PO yet</);
   assert.doesNotMatch(body, /pill/, "plain text, not a pill");
   const card = view.detailTrail([{ name: "Imported", done: true, who: "ERP file" }, { name: "Store check", done: false, href: "#/store-check/SC-1" }],
-    { status: globals.OpsKit.statusLine(["4 parts approved on PR-2627-00092, no PO yet"]), action: '<a class="btn btn-primary" href="#/store-check/SC-1">Confirm stock check</a>' });
+    { status: globals.UI.statusLine(["4 parts approved on PR-2627-00092, no PO yet"]), action: '<a class="btn btn-primary" href="#/store-check/SC-1">Confirm stock check</a>' });
   assert.match(card, /4 parts approved on PR-2627-00092, no PO yet/);
   assert.match(card, /From the ERP/);
   assert.match(card, /To confirm[^]*With you/);

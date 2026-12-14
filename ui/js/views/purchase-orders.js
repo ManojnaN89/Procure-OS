@@ -572,7 +572,8 @@ const PurchaseOrdersView = {
 
   /**
    * The standard record header: number, supplier, value and the one status; at most five facts (who it waits for, where it
-   * came from, delivery, what has arrived, where to); the terms are on the Delivery tab; the one-line trail; the one primary step and the rest under More.
+   * came from, delivery, what has arrived, where to); the terms are on the Delivery tab; the rest under More. The trail card
+   * follows, its status line ending with the one primary step.
    */
   header(po, actions) {
     const lines = (po.lines || []).filter((line) => line.status !== "cancelled");
@@ -593,9 +594,9 @@ const PurchaseOrdersView = {
       number: po.id, title: po.supplier || "", value: UI.listMoney(po.total),
       // the header's status is always the same pill, on every record page (owner, 10 Dec)
       status: UI.statusChip(label, tone, { act: true, reason: Number(po.version) > 1 ? `Version ${po.version}` : "" }),
-      facts, trail: this.trail(po), primary: actions.primary, more: actions.more,
+      facts, more: actions.more,
     });
-    return head.replace('<details class="suite-overflow">', '<details class="suite-overflow" id="poMoreActions">');
+    return head.replace('<details class="suite-overflow">', '<details class="suite-overflow" id="poMoreActions">') + this.trail(po, actions);
   },
 
   /** "PR-1 · PR-2 · RFQ-1" or "PR-1 · CNT-1" (the contract): only what exists, every request the order serves. */
@@ -652,7 +653,7 @@ const PurchaseOrdersView = {
   },
 
   acceptedBy(po) {
-    return [po.accepted_contact?.name, po.supplier].filter(Boolean).join(" · ");
+    return po.accepted_contact?.name || po.supplier;
   },
 
   receiptHref(receipt) {
@@ -708,47 +709,78 @@ const PurchaseOrdersView = {
     ].filter(Boolean);
   },
 
-  /** The short trail: Request, Approved, RFQ (only if there was one), PO, Goods received, Invoice, Paid. */
-  trail(po, steps = this.trailSteps(po)) {
+  /**
+   * The trail card (UI.trailCard) of the order: Request, RFQ (only if there was one), PO approval, Sent, Confirmation, Delivery,
+   * Quality (only when inspection is required), Invoice, Payment. Each step says its date and who; a step that is late or
+   * blocked is red. The status line is `trailSentence` and ends with the order's one primary step (`actions.primary`).
+   */
+  trail(po, actions = {}, steps = this.trailSteps(po)) {
     const by = (name) => steps.find((step) => step.name === name);
     const stopped = ["cancelled", "rejected"].includes(this.displayStatus(po));
-    const date = (step) => step?.event?.at && UI.date(step.event.at, { short: true });
+    const day = (value) => (value ? UI.date(value, { short: true }) : "");
+    const who = (step) => step?.event?.name && UI.actorHtml(step.event.name);
+    const happened = (step) => [day(step?.event?.at), who(step)];
+    const red = (text) => ({ text: this.esc(text), tone: "red" });
+    const late = (step) => step.late > 0 && !step.done && !stopped;
+    // "8 days late" fits the step; the server counts working days, which the hover says
+    const lateLines = (step) => [red(`Due ${day(step.due)}`), { ...red(`${plural(step.late, "day")} late`), title: `${plural(step.late, "working day")} late` }];
+    const waiting = ["submitted", "pending"].includes(po.status) && po.waiting_for ? [`Waiting for ${this.esc(po.waiting_for)}`] : [];
+    const award = by("Award");
+    const confirmation = by("Accepted");
     const receive = by("Receive") || by("Service");
     const quality = by("Quality");
-    const fact = (step, ...lines) => step && {
-      done: step.done, href: step.href, part: step.part, lines: [date(step), ...lines],
-      bad: !stopped && !step.done && Boolean(step.bad || step.failed),
-    };
-    // the request's approval: a person, "automatically", or no step at all when the request needed none
-    const decided = po.record?.request_approval;
-    const approved = decided && {
-      done: true, lines: [date({ event: { at: decided.at } })].filter(Boolean),
-      by: decided.kind === "automatic" ? "automatically" : decided.name,
-    };
-    const goods = receive && {
-      done: receive.done && !quality?.failed, part: receive.part, href: receive.href,
-      bad: !stopped && !(receive.done && !quality?.failed) && Boolean(receive.late || quality?.failed),
-      title: quality?.failed ? "Some items failed the quality check" : "",
-      lines: [receive.done ? date(receive) : receive.late ? `${plural(receive.late, "working day")} late` : receive.part ? "Part received"
-        : receive.due && `Due ${UI.date(receive.due, { short: true })}`].filter(Boolean),
-    };
     const invoice = by("Invoice");
-    return UI.purchaseTrail({
-      label: "Purchase order trail", stopped, compact: true,
-      request: fact(by("Request")), approved,
-      rfq: (() => {
-        const step = fact(by("RFQ"));
-        if (step) step.lines = [...step.lines, po.supplier ? `awarded to ${this.esc(po.supplier)}` : ""].filter(Boolean);
-        return step;
-      })(),
-      po: { done: Boolean(by("Sent")?.done), lines: [date(by("Sent"))].filter(Boolean) },
-      goods,
-      invoice: invoice && { ...fact(invoice, invoice.failed ? "Blocked" : ""), done: invoice.done,
-        lines: [invoice.done ? date(invoice) : "", invoice.failed ? "Blocked" : ""].filter(Boolean) },
-      paid: fact(by("Paid")),
+    const sent = by("Sent");
+    const approved = by("Approved");
+    const parts = (step) => [step.part && step.count && { text: this.esc(step.count), tone: "amount" }];
+    return UI.trailCard({
+      label: "Purchase order trail", status: this.trailSentence(po, actions), action: actions.primary,
+      steps: UI.trailSteps([
+        by("Request") && { name: "Request", done: true, href: by("Request").href, lines: happened(by("Request")) },
+        by("RFQ") && { name: "RFQ", done: true, href: by("RFQ").href, lines: award?.event?.at ? [`Awarded ${day(award.event.at)}`, who(award)] : happened(by("RFQ")) },
+        { name: "PO approval", done: approved.done, lines: approved.done ? happened(approved) : waiting },
+        { name: "Sent", done: sent.done, lines: happened(sent) },
+        { name: "Confirmation", done: confirmation.done, bad: late(confirmation),
+          lines: confirmation.done ? happened(confirmation) : late(confirmation) ? lateLines(confirmation) : sent.done ? ["Waiting for the supplier"] : [] },
+        receive && { name: receive.name === "Service" ? "Service" : "Delivery", done: receive.done, part: receive.part, href: receive.href, bad: late(receive),
+          lines: receive.done ? [day(receive.event?.at)] : [...parts(receive), ...(late(receive) ? lateLines(receive) : [receive.due && `Due ${day(receive.due)}`])] },
+        quality && { name: "Quality", done: quality.done, part: quality.part, href: quality.href, bad: quality.failed && !stopped,
+          title: quality.failed ? "Some items failed the quality check" : "",
+          lines: quality.failed ? [red("Failed the check")] : quality.done ? happened(quality) : quality.part ? ["To check"] : [] },
+        { name: "Invoice", done: invoice.done, href: invoice.href, bad: invoice.failed && !stopped,
+          lines: invoice.failed ? [day(invoice.event?.at), red("Blocked")] : [invoice.done && day(invoice.event?.at), invoice.count] },
+        by("Paid") && { name: "Payment", done: by("Paid").done, href: by("Paid").href, lines: [by("Paid").done && day(by("Paid").event?.at)] },
+      ], { stop: stopped ? { name: this.statusWords(po)[0] } : null }),
     });
   },
 
+  /** Where the order stands, in words that add to the header's pill rather than repeat it. */
+  trailState(po) {
+    const status = this.displayStatus(po);
+    if (po.held) return "On hold";
+    if (["pending", "submitted"].includes(status)) return "Waiting for approval";
+    if (status === "approved") return po.sending ? "Being sent to the supplier" : "Approved, not sent yet";
+    if (status === "sent" && !po.acknowledged_at) return "Waiting for the supplier to confirm";
+    if (["sent", "acknowledged"].includes(status)) return "Waiting for delivery";
+    if (status === "part_received") return "Waiting for the rest of the goods";
+    if (po.closure?.supply_done) return po.invoice_progress?.paid ? "Paid" : po.invoice_progress?.entered ? "Waiting for payment" : "Waiting for the invoice";
+    return this.statusWords(po)[0];
+  },
+
+  /** The one sentence of the trail card: the state, what is late, what the person does next, else who has it. */
+  trailSentence(po, { primary, next } = {}) {
+    const status = this.displayStatus(po);
+    const open = !["cancelled", "rejected", "received", "closed"].includes(status) && !po.closure?.supply_done;
+    const holder = ["pending", "submitted"].includes(status) ? po.waiting_for
+      : status === "sent" && !po.acknowledged_at ? po.supplier : "";
+    return UI.statusLine([
+      { b: this.trailState(po) },
+      open && po.ack_days_late > 0 && !po.acknowledged_at && { red: `Confirmation ${plural(po.ack_days_late, "working day")} late` },
+      open && po.delivery_days_late > 0 && { red: `${plural(po.delivery_days_late, "working day")} late` },
+      primary && next,
+      !primary && holder && { with: `With ${holder}` },
+    ]);
+  },
 
   rfqLink(po, tab = "quotes") {
     return po.rfq_no && Auth.can("rfq.create", "rfq.send", "po.approve", "contract.manage", "contract.activate", "audit.view")
@@ -1018,24 +1050,25 @@ const PurchaseOrdersView = {
     const delivery = po.delivery_progress;
     const waitingToReceive = !delivery || delivery.covered < delivery.lines;
     const stage = po.supplierStage?.change_status;
-    const step = (id, label, href = "") => ({ id, label, href });
-    const receive = may.receive && step("poReceive", "Receive", `#/receiving/${encodeURIComponent(po.id)}`);
+    const step = (id, label, href = "", next = "") => ({ id, label, href, next });
+    const receive = may.receive && step("poReceive", "Receive", `#/receiving/${encodeURIComponent(po.id)}`, "Record what arrives");
     // a supplier's price (or date) change always waits for the buyer; Review takes the person to its decision
     const review = (stage === "proposed" && Auth.can("po.send")) || (stage === "waiting_approval" && Auth.can("po.approve"));
     const choices = [
-      review && step("poReviewChange", "Review"),
-      may.approve && { id: "poApprove", label: "Approve", decision: true },
-      may.resubmit && step("poResubmit", "Resubmit"),
-      may.send && step("poSend", po.send_error ? "Retry" : "Send"),
-      po.can_remind_delivery && contact?.email && step("poRemind", FOLLOW_UP),
-      po.closure?.supply_done && invoice && step("poInvoice", "Invoice", this.invoiceHref(invoice)),
+      review && step("poReviewChange", "Review", "", "The supplier's change needs a decision"),
+      may.approve && { id: "poApprove", label: "Approve", decision: true, next: "Approve it or send it back" },
+      may.resubmit && step("poResubmit", "Resubmit", "", "Change it and send it for approval again"),
+      may.send && step("poSend", po.send_error ? "Retry" : "Send", "", po.send_error ? "Sending failed: try again" : "Send it to the supplier"),
+      po.can_remind_delivery && contact?.email && step("poRemind", FOLLOW_UP, "", "Chase the supplier"),
+      po.closure?.supply_done && invoice && step("poInvoice", "Invoice", this.invoiceHref(invoice), "Book the invoice"),
       waitingToReceive && receive,
-      may.acknowledge && this.openLines(po).length && step("poAckOpen", "Confirm"),
+      may.acknowledge && this.openLines(po).length && step("poAckOpen", "Confirm", "", "Record the supplier's answer"),
     ].filter(Boolean);
     const [first, ...rest] = choices;
+    // the record's one primary button, at the end of the trail card's status line
     const primary = !first ? "" : first.decision
       ? `<button type="button" class="btn btn-primary" id="${first.id}">${first.label}</button>`
-      : UI.nextStep(first.label, { id: first.id, href: first.href });
+      : UI.nextStep(first.label, { id: first.id, href: first.href, primary: true });
     // the More rows: the shared menu row (UI.moreItem), an icon each; cancelling and rejecting are the red rows at the end
     const ICONS = { poReceive: "package-import", poResend: "send", poSendBack: "arrow-back-up", poReject: "circle-x",
       poReopen: "message-2", poShortWithdraw: "arrow-back", poReviseOpen: "edit", poCancelOpen: "circle-x",
@@ -1068,7 +1101,7 @@ const PurchaseOrdersView = {
       po.send_error && `<p class="field-error" role="status">Sending failed: ${this.esc(po.send_error)}</p>`,
       po.autopilot_release?.state === "held" && `<p class="cell-muted po-note" id="poIssueAt">${UI.autopilotStar()}Issues automatically at ${UI.dateTime(po.autopilot_release.until, { zone: true })}</p>`,
     ].filter(Boolean).join("");
-    return { primary, more, fields, note };
+    return { primary, next: first?.next || "", more, fields, note };
   },
 
   // ------------------------------------------------------------------ the panels

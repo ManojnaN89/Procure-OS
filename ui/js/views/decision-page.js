@@ -170,7 +170,7 @@ const DecisionPage = {
     const pos = docs.po || [];
     const open = ["draft", "submitted", "pending"];
     const step = (list, noun) => ({ done: list.length > 0, lines: [list.length ? plural(list.length, noun) : ""] });
-    return ManagerKit.purchaseTrail({
+    return UI.purchaseTrail({
       compact: true, label: "Trail",
       request: { done: true, href: one(requests), lines: [requests[0]?.date ? UI.date(requests[0].date, { short: true }) : ""] },
       approved: head.type === "requisition" ? { done: false, lines: [you] } : approvals.length ? { done: approved, by: lastBy } : null,
