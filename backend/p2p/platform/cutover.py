@@ -69,6 +69,7 @@ CARRIED: dict[str, str | None] = {
             "item_standard_price",
             "ledger_map",
             "item_substitute",
+            "cost_recipe",  # confirmed recipes are company setup (what an item's price is made of), like the masters they refer to
             "uom_conversion",
             "stock_opening",
             "supplier",
@@ -167,6 +168,8 @@ NOT_CARRIED = (
     "period_demand_line", "award_decision", "award_letter", "contract_link",
     # Autopilot step 3: the setup history's emails and bank candidates stay with the history and the setup data
     "setup_change_notice", "supplier_bank_candidate",
+    # negotiation and cost recipe: per-RFQ limits and cached market moves
+    "rfq_walk_away", "rfq_cost_target", "driver_move",
     # Autopilot transactions, observations, session state and logs
     "autopilot_log", "autopilot_day_usage", "autopilot_po_capacity", "erp_document_observation", "erp_sync_observation",
     "autopilot_demand_line", "autopilot_demand_link", "autopilot_po_release", "autopilot_buying_intent",

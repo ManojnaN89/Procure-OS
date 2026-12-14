@@ -322,7 +322,7 @@ def market_gap(db: Session, period_end: date, actor: Actor | None = None, *, com
         text(
             "select pr.id, pr.supplier_code, pr.item_code, pr.contract_code, pr.price, pr.uom, pr.valid_from, "
             "pr.valid_to, min(b.price) as market, count(*) as sources from price_record pr "
-            "join market_benchmark b on b.item_code = pr.item_code and b.status = 'verified' "
+            "join market_benchmark b on b.item_code = pr.item_code and b.status = 'verified' and b.basis = 'delivered' "
             "and b.effective_date <= :d and (coalesce(pr.region_code, '') = '' or b.region_code = pr.region_code) "
             "where pr.contract_code <> '' and pr.status = 'active' and pr.valid_from <= :d "
             "and (pr.valid_to is null or pr.valid_to >= :d) group by pr.id order by pr.id"

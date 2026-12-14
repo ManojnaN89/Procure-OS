@@ -153,6 +153,29 @@ def test_a_verified_market_index_below_the_last_price_paid_sets_the_target(shop:
     assert item["plan"]["ask"] == "150.00"  # the ask is still the last price paid
 
 
+def test_an_ex_works_market_index_never_sets_the_target(shop: Session, outbox: Outbox) -> None:
+    # Given a verified ex-works index far below the last price paid (150.00), which a landed quote cannot be compared with
+    rfq = _world(shop, outbox)
+    slug, sfx = shop.info["slug"], shop.info["sfx"]
+    enter = users.create_user(slug, f"xe{sfx}@x.example", PASSWORD, "Enterer", "Buyer")
+    check = users.create_user(slug, f"xv{sfx}@x.example", PASSWORD, "Checker", "Approver")
+    bid = benchmarks.add(shop, {"item_code": "B", "price": D("100"), "uom": "NOS", "basis": "ex_works",
+                                "effective_date": date(2026, 11, 1), "region_code": None, "source_kind": "index",
+                                "source_name": "Works index"}, enter, today=TODAY)  # fmt: skip
+    benchmarks.verify(shop, bid, check, "checked")
+    # When the map is built, then the last price paid still sets the target
+    (item,) = negotiation_map.build(shop, rfq, TODAY, can_send=True)["items"]
+    assert (item["plan"]["target"], item["plan"]["target_basis"]) == ("153.00", "last_paid")
+    # And a delivered index of the same price does set it
+    delivered = benchmarks.add(shop, {"item_code": "B", "price": D("100"), "uom": "NOS", "effective_date": date(2026, 11, 1),
+                                      "region_code": None, "source_kind": "index", "source_name": "Landed index"},
+                               enter, today=TODAY)  # fmt: skip
+    benchmarks.verify(shop, delivered, check, "checked")
+    (item,) = negotiation_map.build(shop, rfq, TODAY, can_send=True)["items"]
+    assert (item["plan"]["target"], item["plan"]["target_basis"]) == ("102.00", "market")
+    assert item["plan"]["basis_ref"]["benchmark_id"] == delivered
+
+
 def test_a_cheaper_quote_for_part_of_the_quantity_sets_the_target_of_a_new_item(shop: Session, outbox: Outbox) -> None:
     # Given item B never bought here, S1 at 180 for the whole 2000 and S2 at 170 for 500 only
     _, rfq = _sent_rfq(shop, outbox, lines=[("B", "2000", None, "C1")])
@@ -163,18 +186,20 @@ def test_a_cheaper_quote_for_part_of_the_quantity_sets_the_target_of_a_new_item(
 
     (item,) = negotiation_map.build(shop, rfq, TODAY, can_send=True)["items"]
 
-    # Then the best offer stays S1's (S2 cannot take it all), the target is S2's price, and nothing can be asked
+    # Then the best offer stays S1's (S2 cannot take it all), the target is S2's price, and its one best-and-final ask is open
     plan = item["plan"]
     assert (plan["walk_away"], plan["target"], plan["target_basis"], plan["ask"]) == ("178.50", "170.00", "quote", None)
     assert plan["basis_ref"]["supplier"] == "S2" and plan["saving_at_ask"] is None
-    assert item["open"] and not item["can_draft"]
+    assert (
+        item["open"] and item["can_draft"] and item["ask"] == {"kind": "best_final", "price": None}
+    )  # 170.00 is S2's quote: never sent
 
 
 def test_an_item_with_one_quote_and_no_reference_has_no_target(shop: Session, outbox: Outbox) -> None:
     _, rfq = _sent_rfq(shop, outbox, lines=[("B", "2000", None, "C1")])
     _quote(shop, rfq, "S1", "180")
     (item,) = negotiation_map.build(shop, rfq, TODAY, can_send=True)["items"]
-    assert item["plan"] is None and not item["open"]
+    assert item["plan"] is None and item["open"] and item["ask"] == {"kind": "best_final", "price": None}
 
 
 def test_the_api_returns_the_basis_of_the_target_and_whether_the_buyer_may_change_the_walk_away(
@@ -345,3 +370,25 @@ def test_the_market_index_behind_a_target_never_goes_in_a_message(
         _send(shop, rfq, message="The index is at ₹140.00 a unit, so please ask for less.")
     shop.rollback()
     assert _send(shop, rfq)["round"] == 1  # the drafted message passes its own check
+
+
+def test_a_suggestion_taken_from_the_cost_recipe_is_the_target_and_the_default_walk_away() -> None:
+    taken = fig.Taken(D("964.43"), D("992.79"), date(2026, 12, 14))
+    got = fig.plan(D("1000.00"), D(2), [paid("858.00"), market("700.00")], taken=taken)
+    assert got is not None and got.basis is not None
+    assert (got.target, got.walk_away, got.default_walk_away, got.basis.kind) == (
+        D("964.43"),
+        D("992.79"),
+        D("992.79"),
+        "cost_recipe",
+    )  # even a lower market candidate does not replace it
+    assert got.ask == D("858.00")  # the last price paid is still what round 1 asks
+    assert fig.plan(D("1000.00"), D(2), [], taken=taken) is not None  # no other candidate is needed
+
+
+def test_the_buyers_own_walk_away_still_wins_over_the_one_taken_unless_it_is_below_the_target() -> None:
+    taken = fig.Taken(D("964.43"), D("992.79"), date(2026, 12, 14))
+    own = fig.plan(D("1000.00"), D(2), [paid("858.00")], chosen=D("1010.00"), taken=taken)
+    assert own is not None and (own.walk_away, own.buyer_set) == (D("1010.00"), True)
+    below = fig.plan(D("1000.00"), D(2), [paid("858.00")], chosen=D("950.00"), taken=taken)
+    assert below is not None and (below.walk_away, below.buyer_set) == (D("992.79"), False)

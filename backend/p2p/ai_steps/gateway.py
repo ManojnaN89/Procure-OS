@@ -37,6 +37,7 @@ from p2p.ai_steps.adapters import (
     OpenAICompatAdapter,
     RateLimited,
     RawResponse,
+    SearchHit,
     ServerError,
 )
 from p2p.ai_steps.limits import Limits, QuotaExhausted, RateLimiter, estimate_tokens
@@ -91,12 +92,24 @@ class Completion:
     ms: int
     attempts: int
     cached: bool = False
+    searches: int = 0  # web searches made (billed per search; `model_call.web_searches`)
 
 
 @dataclass(frozen=True)
 class Extraction[T: BaseModel]:
     value: T
     completion: Completion
+
+
+@dataclass(frozen=True)
+class Searched:
+    """An answer found with the web search tool, and the pages the tool returned (the only pages it may cite)."""
+
+    completion: Completion
+    hits: tuple[SearchHit, ...]
+
+
+SEARCH_RESERVE = 6  # search results make the input far larger than the prompt: the budget holds back this many times
 
 
 def build_adapter(provider: str, key: str, *, timeout: float = 120.0) -> AnthropicAdapter | OpenAICompatAdapter:
@@ -181,6 +194,17 @@ class Gateway:
             return company
         return model_routes.environment_route(step, self.routes)
 
+    def _adapter_for(self, db: Session | None, provider: str, clients: ExitStack) -> Adapter | None:
+        """The provider's adapter: the company's own key when it set one, else the environment's."""
+        adapter = self.adapters.get(provider)
+        if db is not None and not self._injected_adapters and provider in model_routes.PROVIDERS:
+            key = model_config.company_key(db, provider)
+            if key:
+                client = build_adapter(provider, key)
+                clients.callback(client.close)
+                adapter = client
+        return adapter
+
     # ---- public interface --------------------------------------------------------------------
 
     def complete(
@@ -240,17 +264,11 @@ class Gateway:
             for entry in route:
                 provider, model = entry[0], entry[1]
                 extra = entry[2] if len(entry) > 2 else None
-                adapter = self.adapters.get(provider)
-                if db is not None and not self._injected_adapters and provider in model_routes.PROVIDERS:
-                    try:
-                        key = model_config.company_key(db, provider)
-                    except BadRequest as exc:
-                        last_error = exc
-                        continue
-                    if key:
-                        client = build_adapter(provider, key)
-                        clients.callback(client.close)
-                        adapter = client
+                try:
+                    adapter = self._adapter_for(db, provider, clients)
+                except BadRequest as exc:
+                    last_error = exc
+                    continue
                 if adapter is None:
                     last_error = BadRequest(f"provider '{provider}' is not configured (no API key)")
                     continue
@@ -428,6 +446,108 @@ class Gateway:
                     )
                 raise InvalidOutput("The model answer did not match the requested format.") from None
 
+    def search(
+        self,
+        step: str,
+        messages: Messages,
+        *,
+        db: Session | None = None,
+        prompt_version: str = "",
+        max_tokens: int = 4096,
+        max_uses: int = 3,
+    ) -> Searched:
+        """Ask a question that needs the web: one call with the web search tool, on the Anthropic entries of the step's
+        route only (the others cannot search). Never cached here (the caller keeps what it found). The reply is text in
+        the shape the prompt asked for; the caller validates it and checks it against `hits`."""
+        messages = [{**m, "content": m["content"].replace("\r\n", "\n").replace("\r", "\n")} for m in messages]
+        messages, masked = mask_messages(messages)
+        route = [entry for entry in self._route(step, db) if entry[0] == "anthropic"]
+        started = time.monotonic()
+        if db is not None:
+            costs.lock_budget(db)
+            try:
+                costs.check_stopped(db)
+            except costs.CostCapReached as exc:
+                self._fail(db, step, prompt_version, None, None, 0, started, "error", str(exc), "", masked)
+                raise
+        last_error: ModelError | None = None if route else BadRequest("web search needs a Claude model on the route")
+        attempts = 0
+        capped: tuple[str | None, str | None] = (None, None)
+        with ExitStack() as clients:
+            for entry in route:
+                provider, model = entry[0], entry[1]
+                try:
+                    adapter = self._adapter_for(db, provider, clients)
+                except BadRequest as exc:
+                    last_error = exc
+                    continue
+                if not isinstance(adapter, AnthropicAdapter):
+                    last_error = BadRequest(f"provider '{provider}' is not configured (no API key)")
+                    continue
+                limiter = self._limiter(provider, model)
+                estimate = estimate_tokens(" ".join(m["content"] for m in messages)) + max_tokens
+                if db is not None:
+                    try:
+                        costs.check_cap(db, provider, model, estimate * SEARCH_RESERVE, searches=max_uses)
+                    except costs.CostCapReached as exc:
+                        last_error, capped = exc, (provider, model)
+                        continue
+                for attempt in range(self.max_retries + 1):
+                    if limiter is not None:
+                        try:
+                            limiter.acquire(estimate, None)
+                        except QuotaExhausted as exc:
+                            last_error = exc
+                            break
+                    attempts += 1
+                    try:
+                        raw, hits = adapter.search(
+                            model, messages, max_tokens=max_tokens, max_uses=max_uses,
+                            effort=model_routes.effort_of(step),
+                        )  # fmt: skip
+                    except RateLimited as exc:
+                        last_error = exc
+                        pause = exc.retry_after if exc.retry_after is not None else self._backoff(attempt)
+                        if limiter is not None:
+                            limiter.penalise(pause)
+                        elif attempt < self.max_retries:
+                            self.sleep(pause)
+                        continue
+                    except ServerError as exc:
+                        last_error = exc
+                        if attempt < self.max_retries:
+                            self.sleep(self._backoff(attempt))
+                        continue
+                    except BadRequest as exc:
+                        last_error = exc
+                        break
+                    done = self._completion(provider, model, raw, attempts, started)
+                    if raw.refusal:
+                        if db is not None:
+                            self._log(
+                                db,
+                                step,
+                                prompt_version,
+                                done,
+                                "refusal",
+                                "Model declined to answer.",
+                                None,
+                                masked=masked,
+                            )
+                        raise ModelRefusal(f"{provider}/{model} declined to answer")
+                    if limiter is not None:
+                        actual = raw.tokens_in + raw.tokens_out + raw.cache_read_tokens + raw.cache_write_tokens
+                        if actual:
+                            limiter.settle(estimate, actual)
+                    if db is not None:
+                        self._log(db, step, prompt_version, done, "ok", None, None, masked=masked)
+                        if done.cost_usd > 0:
+                            costs.warn_if_passed(db)
+                    return Searched(done, hits)
+        self._fail(db, step, prompt_version, *capped, attempts, started, "error",
+                   str(last_error or "No model is configured for this task."), "", masked)  # fmt: skip
+        raise last_error or ModelError("no model configured for this step")
+
     # ---- internals ---------------------------------------------------------------------------
 
     @staticmethod
@@ -529,6 +649,7 @@ class Gateway:
                     part.tokens_out,
                     part.cache_write,
                     part.cache_read,
+                    part.searches,
                 )
                 for part in usage
                 if part.billed
@@ -544,6 +665,7 @@ class Gateway:
             cost,
             int((time.monotonic() - started) * 1000),
             attempts,
+            searches=sum(part.searches for part in usage),
         )
 
     def _fail(
@@ -606,8 +728,8 @@ class Gateway:
             text(
                 "insert into model_call (at, step, provider, model, prompt_version, tokens_in, tokens_out, cost_usd, ms, attempts, "
                 "outcome, error, request_hash, masked, run_id, capability, user_id, workflow_id, entity, entity_id,"
-                " provider_attempts) values "
-                "(:at, :s, :p, :m, :pv, :ti, :to, :c, :ms, :a, :o, :e, :h, cast(:mk as jsonb), :run, :cap, :uid, :wf, :ent, :eid, cast(:pa as jsonb))"
+                " provider_attempts, web_searches) values "
+                "(:at, :s, :p, :m, :pv, :ti, :to, :c, :ms, :a, :o, :e, :h, cast(:mk as jsonb), :run, :cap, :uid, :wf, :ent, :eid, cast(:pa as jsonb), :ws)"
             ),
             {
                 **_traced(),
@@ -626,6 +748,7 @@ class Gateway:
                 "h": cache_key,
                 "mk": json.dumps(masked) if masked else None,
                 "pa": json.dumps(provider_attempts) if provider_attempts else None,
+                "ws": done.searches,
             },
         )
         if commit:

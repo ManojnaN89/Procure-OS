@@ -35,7 +35,7 @@ from p2p.masters.suppliers import registered_sender
 from p2p.orders import quotes
 from p2p.platform import audit, input_policy, parsing, reference, tasks
 from p2p.platform.sod import Actor
-from p2p.sourcing import closing, line_scope, negotiations, quote_sheet, service
+from p2p.sourcing import closing, line_scope, negotiation_terms, negotiations, quote_sheet, service
 
 SERVICE = Actor("service", "quote_reading")
 MAX_ATTACHMENT_CHARS = 20_000
@@ -831,19 +831,7 @@ def _locked(db: Session, draft_id: int) -> dict[str, Any]:
 
 def _payment_code(db: Session, days: int) -> str | None:
     """Resolve ordinary net credit to an existing invoice term, leaving ambiguous terms for review."""
-    codes = (
-        db.execute(
-            text(
-                "select code from payment_terms where days = :days "
-                "and lower(coalesce(baseline, 'invoice_date')) in ('invoice', 'invoice_date') "
-                "and coalesce(advance_pct, 0) = 0 and coalesce(discount_pct, 0) = 0"
-            ),
-            {"days": days},
-        )
-        .scalars()
-        .all()
-    )
-    return str(codes[0]) if len(codes) == 1 else None
+    return negotiation_terms.payment_code(db, days)
 
 
 def _delivery_days(line: dict[str, Any], change: dict[str, Any], received_on: date) -> int | None:

@@ -31,7 +31,9 @@ STEPS = {
     **dict.fromkeys(
         ("forward_buy_note", "award_note", "award_reason", "sourcing_note", "consolidation_note"), "drafting"
     ),
-    **dict.fromkeys(("recommendation", "ai_insight", "agent_invoice_exceptions"), "recommendations"),
+    **dict.fromkeys(
+        ("recommendation", "ai_insight", "agent_invoice_exceptions", "cost_recipe", "driver_move"), "recommendations"
+    ),
     **dict.fromkeys(("agent", "assistant"), "assistant"),
     **dict.fromkeys(("negotiation", "negotiation_note", "negotiation_draft"), "negotiation"),
     **dict.fromkeys(("need_check", "need_check_note"), "need_check"),

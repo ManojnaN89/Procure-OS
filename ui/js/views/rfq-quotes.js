@@ -41,6 +41,8 @@ function quoteForm(r) {
           ${field("One-off charge for", '<input type="text" id="qOneOffLabel" maxlength="200" placeholder="Tooling, pattern">')}
           ${field("Freight paid by", '<select id="qFreightBy"><option value="">Not stated</option><option value="supplier">Supplier (in the price)</option><option value="us">Us (charged separately)</option></select>')}
           ${field("Warranty (months)", '<input type="number" min="0" step="1" id="qWarranty">')}
+          ${amount("qMinOrder", "Minimum order ₹")}
+          ${field("All items or none", '<input type="checkbox" id="qAllOrNone">')}
         </div>
         ${totalsBlock()}
       </div>

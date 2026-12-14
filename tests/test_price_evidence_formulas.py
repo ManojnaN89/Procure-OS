@@ -105,6 +105,34 @@ def test_a_benchmark_in_another_unit_is_converted_by_the_items_conversion_either
     assert _standing(per_kg, conv={("KGS", "NOS"): D("2")}).counts
 
 
+def test_a_delivered_benchmark_counts_for_a_delivered_price_and_is_the_default() -> None:
+    assert _b().basis == "delivered"
+    assert _standing(_b(basis="delivered")).counts
+
+
+def test_an_ex_works_benchmark_is_left_out_with_its_reason_and_never_converted() -> None:
+    s = _standing(_b(basis="ex_works"))
+    assert (s.counts, s.reason) == (False, "ex works: not comparable with a delivered price")
+    assert _standing(_b(basis="ex_works"), uom="KGS", conv={("KGS", "NOS"): D("2")}).counts is False
+    assert _b(basis="ex_works").price == D("628.0000")  # the record keeps its own price; nothing adds freight to it
+
+
+def test_an_ex_works_benchmark_that_is_also_stale_or_unverified_says_that_first() -> None:
+    assert _standing(_b(basis="ex_works", status="unverified")).reason == "unverified"
+    assert _standing(_b(basis="ex_works", effective_date=date(2026, 9, 1))).reason.startswith("stale")
+
+
+def test_a_mixed_list_keeps_only_the_delivered_benchmarks() -> None:
+    mixed = [_b(id=1, basis="delivered"), _b(id=2, basis="ex_works", price=D("500.0000")), _b(id=3, basis="delivered")]
+    counting = [b.id for b in mixed if _standing(b).counts]
+    assert counting == [1, 3]
+
+
+def test_no_benchmark_counts_when_every_one_is_ex_works() -> None:
+    only_exw = [_b(id=1, basis="ex_works"), _b(id=2, basis="ex_works")]
+    assert [b.id for b in only_exw if _standing(b).counts] == []
+
+
 # ---- the price-gap test --------------------------------------------------------------------------------
 
 

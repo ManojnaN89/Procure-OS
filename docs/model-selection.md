@@ -57,7 +57,7 @@ supports it. The gateway also has its own provider fallback list.
 ## Prices and the monthly budget (task 11a.6)
 
 Prices are in `data/reference/model_prices.csv`: one row per provider, model and the date the price took effect, in US
-dollars per million input and output tokens, with the plan, where the price was read and when. The development rates specified for Claude are **$0.10 input / $0.50 output** for Haiku 5.5 and
+dollars per million input and output tokens (and per 1,000 web searches, `usd_per_1000_searches`), with the plan, where the price was read and when. The development rates specified for Claude are **$0.10 input / $0.50 output** for Haiku 5.5 and
 **$2 input / $10 output** for Sonnet 5.5, per million tokens. The existing free-tier rows are zero.
 `MODEL_PRICES` in `.env` adds rows. Each call's cost is calculated in Decimal and saved on `model_call.cost_usd`.
 The usage includes any provider fallback attempts reported by Anthropic. Cache reads and writes use
@@ -70,11 +70,15 @@ coded handling. The AI Models page shows calls and cost by provider and task for
 ## What is stored about a model call (task 11a.4)
 
 - Prompts and raw model answers are **not** stored. `model_call` keeps the request hash, the prompt version, tokens,
-  cost, time, outcome, the count of masked values, and what the call belonged to: the agent run, the capability, the
+  web searches, cost, time, outcome, the count of masked values, and what the call belonged to: the agent run, the capability, the
   person, the workflow and the document an AI step read.
 - `agent_step` keeps the agent's decisions and the tool results (the company's own data, in its own database).
 - `model_cache` keeps answers to identical prompts at temperature 0, so the same reading is not paid twice. It is to be
   emptied after 30 days (a trimming job is not built yet).
+
+## Web search (cost recipe, step `driver_move`)
+
+`Gateway.search` is the one call that uses a tool: Anthropic's `web_search` server tool, on the Claude entries of the step's route only (Groq, Gemini and NVIDIA go through the OpenAI-compatible adapter and cannot search; there is no fallback to them). A route with no Claude model gives "no data", not an error. The answer's format is asked for in the prompt and checked in code. Search is billed per search on top of tokens: the response's count of searches is saved on `model_call.web_searches` and priced at `usd_per_1000_searches` ($10 per 1,000 for the Claude rows, Anthropic's published price for the [web search tool](https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool#usage-and-pricing)), so `cost_usd` and the monthly budget include it. Before a search call the budget check assumes the call's most searches (`max_uses`). Each driver is searched once per ISO week and month asked about, shared by all items, and a call is limited to three searches.
 
 ## Open points
 

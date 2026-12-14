@@ -1855,7 +1855,7 @@ def _best_quotes(db: Session, rows: list[dict[str, Any]], today: date) -> dict[s
     found = _awarded_quotes(db, [r["no"] for r in rows if r["status"] == "awarded"])
     with reading_once(db):  # the comparisons share the supplier scores
         for r in [r for r in rows if r["no"] not in found][:100]:
-            if best := _best_of(quotes.comparison_as_shown(db, r["no"], today)):
+            if best := _best_of(quotes.comparison_as_shown(db, r["no"], today, plan=False)):
                 found[r["no"]] = best
     return found
 
@@ -2292,6 +2292,7 @@ def _comparison_json(db: Session, comp: quotes.Comparison, status: str, user_id:
         "neutral_mark": str(comp.neutral_mark),
         "recommended_supplier": comp.recommended_supplier,
         "why_recommended": comp.why_recommended,
+        "award_plan": comp.award_plan,
         "award_reasons": [{"code": code, "label": label} for code, label in selection.AWARD_REASONS.items()],
         "can_quote": status == "sent" and can_anywhere(db, user_id, "rfq.create"),
         "can_award": status == "sent" and comp.quotes_received > 0 and can_anywhere(db, user_id, "rfq.create"),
@@ -2326,6 +2327,8 @@ def _comparison_json(db: Session, comp: quotes.Comparison, status: str, user_id:
                 "one_off_qty": _qty(s["one_off_qty"]) if s["one_off_qty"] is not None else None,
                 "one_off_uom": s["one_off_uom"],
                 "freight_included": s["freight_included"],
+                "min_order_value": _money(s["min_order_value"]),
+                "all_or_none": s["all_or_none"],
                 "price_basis": s["price_basis"],
                 "price_metal": s["price_metal"],
                 "price_base_rate": _money(s["price_base_rate"]),
@@ -2349,6 +2352,7 @@ def _comparison_json(db: Session, comp: quotes.Comparison, status: str, user_id:
                 "uom": line.uom,
                 "need_by": line.need_by.isoformat() if line.need_by else None,
                 "recommended": line.recommended,
+                "walk_away": _money(line.walk_away),
                 "why": line.why,
                 "explanation": line.explanation,
                 "awarded": line.awarded,
@@ -2510,6 +2514,10 @@ def enter_rfq_quote(
             one_off_charge=_decimal(payload.get("one_off_charge"), "one_off_charge", Decimal(0)),
             one_off_label=payload.get("one_off_label") or None,
             freight_included={"supplier": True, "us": False}.get(str(payload.get("freight_paid_by") or "")),
+            min_order_value=_decimal(payload["min_order_value"], "min_order_value")
+            if payload.get("min_order_value") not in (None, "")
+            else None,
+            all_or_none=payload["all_or_none"] is True if "all_or_none" in payload else None,
             price_basis=payload.get("price_basis") or "firm",
             price_metal=payload.get("price_metal") or None,
             price_base_rate=_decimal(payload["price_base_rate"], "price_base_rate")

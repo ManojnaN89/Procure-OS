@@ -76,6 +76,17 @@ def test_a_call_costs_its_tokens_at_the_price_in_decimal(tokens_in: int, tokens_
     assert isinstance(got, Decimal) and got == Decimal(expected) and str(got) == expected
 
 
+def test_searches_are_priced_per_search_on_top_of_tokens_and_a_free_row_has_none() -> None:
+    searching = costs.Price(
+        "scripted", "paid-1", date(2026, 1, 1), Decimal("1"), Decimal("2"), usd_per_1000_searches=Decimal(10)
+    )
+    assert costs.cost(searching, 1000, 500, searches=2) == Decimal("0.022000")  # 0.002 for tokens, 2 x 0.01
+    assert costs.cost(searching, 0, 0, searches=1) == Decimal("0.010000")
+    assert costs.cost(PAID, 1000, 500, searches=2) == costs.cost(PAID, 1000, 500)  # no search price: no charge
+    anthropic = costs.price("anthropic", "claude-sonnet-5-5", date(2026, 12, 14))
+    assert anthropic is not None and anthropic.usd_per_1000_searches == Decimal(10)  # Anthropic's published price
+
+
 def test_calls_stop_before_the_budget_is_passed_and_no_model_is_asked(db: Session) -> None:
     model = Model()
     gw = Gateway({"scripted": model}, {"default": [("scripted", "paid-1")]})

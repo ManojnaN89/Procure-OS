@@ -290,3 +290,67 @@ def test_the_anthropic_adapter_reports_a_refusal() -> None:
     claude = AnthropicAdapter("key", http_client=httpx2.Client(transport=httpx2.MockTransport(handler)))
     with pytest.raises(ModelRefusal):
         Gateway({"anthropic": claude}, {"default": [("anthropic", "claude-sonnet-5-5")]}).complete("default", MSG)
+
+
+# ---- web search: billed per search, on top of tokens ----------------------------------------------------------------
+
+
+def _searched_reply(searches: int) -> httpx2.Response:
+    return httpx2.Response(
+        200,
+        json={
+            "id": "m", "type": "message", "role": "assistant", "model": "claude-search-test", "stop_reason": "end_turn",
+            "stop_sequence": None, "content": [{"type": "text", "text": '{"found": false}'}],
+            "usage": {"input_tokens": 1000, "output_tokens": 500, "server_tool_use": {"web_search_requests": searches}},
+        },
+    )  # fmt: skip
+
+
+def _search_gateway(monkeypatch: pytest.MonkeyPatch, price_out: str, searches: int = 2) -> tuple[Gateway, list[int]]:
+    monkeypatch.setattr(
+        costs, "EXTRA",
+        [costs.Price("anthropic", "claude-search-test", date(2026, 1, 1), Decimal("2"), Decimal(price_out),
+                     usd_per_1000_searches=Decimal("10"))],
+    )  # fmt: skip
+    sent: list[int] = []
+
+    def handler(r: httpx2.Request) -> httpx2.Response:
+        sent.append(1)
+        return _searched_reply(searches)
+
+    claude = AnthropicAdapter("key", http_client=httpx2.Client(transport=httpx2.MockTransport(handler)))
+    return Gateway(
+        {"anthropic": claude}, {"driver_move": [("anthropic", "claude-search-test")]}, sleep=lambda s: None
+    ), sent
+
+
+def test_a_search_call_records_its_searches_and_costs_tokens_plus_each_search(
+    db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gw, _ = _search_gateway(monkeypatch, "10")
+    got = gw.search("driver_move", MSG, db=db)
+
+    tokens = Decimal("0.002") + Decimal("0.005")  # 1,000 in at $2 and 500 out at $10, per million
+    assert got.completion.searches == 2
+    assert got.completion.cost_usd == tokens + 2 * Decimal("10") / 1000 == Decimal("0.027")
+    assert db.execute(text("select web_searches, cost_usd from model_call")).one() == (2, Decimal("0.027"))
+    assert costs.month_spend(db) == Decimal("0.027")
+
+
+def test_a_call_without_the_search_tool_records_no_searches(db: Session) -> None:
+    gateway({"a": adapter(lambda r: chat_ok("hi"))}).complete("default", MSG, db=db)
+    assert db.execute(text("select web_searches from model_call")).scalar_one() == 0
+
+
+def test_the_budget_assumes_the_most_searches_a_call_may_make_and_refuses_one_that_cannot_fit(
+    db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gw, sent = _search_gateway(monkeypatch, "0.1")  # tokens are nearly free: the searches decide
+    db.execute(text("insert into org_setting (key, value) values (:k, '0.03')"), {"k": costs.CAP_KEY})
+    db.commit()
+
+    with pytest.raises(costs.CostCapReached):
+        gw.search("driver_move", MSG, db=db, max_uses=3)  # 3 x $0.01 and the tokens do not fit in $0.03
+    assert sent == []
+    assert gw.search("driver_move", MSG, db=db, max_uses=1).completion.searches == 2  # $0.01 and the tokens fit
+    assert len(sent) == 1

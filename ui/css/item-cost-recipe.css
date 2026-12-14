@@ -1,0 +1,39 @@
+/* The Cost recipe tab of an item record (ui/js/views/item-cost-recipe.js). Everything sits under .icr. */
+.icr { display: grid; gap: var(--space-3); padding: var(--space-4); max-width: 880px; font-variant-numeric: tabular-nums; }
+.icr-block { border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); }
+.icr-block > header, .icr-history > summary { display: flex; align-items: center; gap: var(--space-3); min-height: 44px; padding: var(--space-2) var(--space-3); }
+.icr-block > header { border-bottom: 1px solid var(--color-border); }
+.icr-block h3 { margin: 0; font-size: var(--text-md); font-weight: 600; }
+.icr-facts { color: var(--color-text-muted); font-size: var(--text-sm); }
+.icr-actions { display: flex; gap: var(--space-2); margin-inline-start: auto; }
+.icr-table { width: 100%; border-collapse: collapse; }
+.icr-table th, .icr-table td { padding: 6px var(--space-3); text-align: left; border-bottom: 1px solid var(--color-border); font-size: var(--text-base); }
+.icr-table th { color: var(--color-text-muted); font-size: var(--text-xs); font-weight: 500; }
+.icr-table tr:last-child td { border-bottom: 0; }
+.icr-table .icr-num, .icr-num { text-align: right; font-variant-numeric: tabular-nums; }
+.icr-table th.icr-num { width: 88px; }
+.icr-reason { color: var(--color-text-secondary); }
+.icr-block > .suite-record-empty { margin: 0; padding: var(--space-3); color: var(--color-text-muted); }
+.icr-history { border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); }
+.icr-history > summary { cursor: pointer; font-weight: 500; }
+.icr-history[open] > summary { border-bottom: 1px solid var(--color-border); }
+.icr-error { padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); background: var(--color-danger-soft); color: var(--color-danger-text); font-size: var(--text-sm); font-weight: 500; }
+
+.icr-form { display: grid; gap: var(--space-2); max-width: 520px; padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); }
+.icr-head, .icr-row { display: grid; grid-template-columns: minmax(0, 1fr) 88px 16px 32px; align-items: center; gap: var(--space-2); }
+.icr-head { color: var(--color-text-muted); font-size: var(--text-xs); font-weight: 500; }
+.icr-head .icr-num { grid-column: 2; }
+.icr-fixed { grid-template-columns: minmax(0, 1fr) 88px 16px 32px; }
+.icr-fixed > span:first-child { font-size: var(--text-base); }
+.icr-unit { color: var(--color-text-muted); }
+.icr-form input { min-height: 32px; padding: 4px 8px; border: 1px solid var(--color-input-border); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text); font: inherit; font-size: var(--text-base); min-width: 0; }
+.icr-form input:focus { outline: none; border-color: var(--color-primary); box-shadow: var(--ring); }
+.icr-add { display: flex; }
+.icr-meta { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-3); margin-top: var(--space-1); }
+.icr-meta label { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-sm); font-weight: 500; }
+.icr-meta label:last-child input { flex: 1; }
+.icr-total { font-size: var(--text-base); }
+.icr-total.is-ok b { color: var(--color-success-text); }
+.icr-total.is-off b { color: var(--color-danger-text); }
+.icr-problems { margin: 0; padding-inline-start: var(--space-4); color: var(--color-danger-text); font-size: var(--text-sm); }
+.icr-buttons { display: flex; justify-content: flex-end; gap: var(--space-2); }

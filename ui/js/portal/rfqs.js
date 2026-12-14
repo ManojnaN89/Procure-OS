@@ -136,10 +136,12 @@ const PortalRFQs = {
     const offers = (rfq.counter_offers || []).filter((offer) => !featured || offer.status === "pending").slice().reverse();
     const names = new Map(rfq.lines.map((line) => [String(line.line_no), line.description]));
     const words = { pending: "Awaiting your reply", accept: "Accepted", revise: "Revised quote sent",
-      decline: "Declined · previous offer kept", expired: "Expired" };
+      decline: "Declined · previous offer kept", expired: "Expired",
+      review: "Sent · the buyer decides on your terms", rejected: "Terms not accepted · previous offer kept" };
     host.innerHTML = (featured ? offers.slice(0, 1) : offers).map((offer) => {
       const targets = Object.entries(offer.targets);
       const open = offer.status === "pending";
+      const figures = targets.every(([, amount]) => amount != null); // an item with no figure asks for the best and final price
       return UI.card({
         title: offer.final_round ? "Best and final offer" : "Counter-offer",
         sub: `Round ${offer.round} · ${words[offer.status] || ""}`,
@@ -148,18 +150,20 @@ const PortalRFQs = {
           ${PortalUI.table(["Item", "Your last price", "Target per unit before GST", "Your revised price"], targets.map(([line, amount]) => [
             escapeHtml(names.get(line) || "Item"),
             escapeHtml(PortalUI.money(offer.base_prices?.[line], "INR", true)),
-            escapeHtml(PortalUI.money(amount, "INR", true)),
+            amount == null ? "Your best and final price" : escapeHtml(PortalUI.money(amount, "INR", true)),
             offer.response_prices[line] ? escapeHtml(PortalUI.money(offer.response_prices[line], "INR")) : "—",
           ]))}
           ${open ? `<form class="portal-form" data-offer="${offer.id}">
-            <label>Response<select name="action"><option value="accept">Accept target</option>
-              <option value="revise">Send revised prices</option><option value="decline">Decline counter-offer</option></select></label>
-            <fieldset data-revised hidden disabled><legend>Unit prices before GST</legend>${targets.map(([line, amount]) =>
+            <label>Response<select name="action">${figures ? '<option value="accept">Accept target</option>' : ""}
+              <option value="revise"${figures ? "" : " selected"}>Send revised prices</option><option value="decline">Decline counter-offer</option></select></label>
+            <fieldset data-revised${figures ? " hidden disabled" : ""}><legend>Unit prices before GST</legend>${targets.map(([line, amount]) =>
               `<label>${escapeHtml(names.get(line) || "Item")}<input type="number" min="0.01" step="0.01"
-                name="${escapeHtml(line)}" value="${escapeHtml(amount)}" required></label>`).join("")}</fieldset>
+                name="${escapeHtml(line)}" value="${escapeHtml(amount ?? "")}" required></label>`).join("")}
+              <label>Delivery days, if they change<input type="number" min="0" max="999" step="1" name="delivery_days"></label>
+              <label>Payment days, if they change<input type="number" min="0" max="365" step="1" name="payment_days"></label></fieldset>
             ${featured ? `<div class="btn-row">
-              <button class="btn btn-primary" type="button" data-offer-action="accept">Accept${targets.length === 1 ? " " + escapeHtml(PortalUI.money(targets[0][1], "INR", true)) : " targets"}</button>
-              <button class="btn" type="button" data-offer-action="revise">Send a revised price</button>
+              ${figures ? `<button class="btn btn-primary" type="button" data-offer-action="accept">Accept${targets.length === 1 ? " " + escapeHtml(PortalUI.money(targets[0][1], "INR", true)) : " targets"}</button>` : ""}
+              <button class="btn${figures ? "" : " btn-primary"}" type="button" data-offer-action="revise">Send a revised price</button>
               <button class="btn" type="button" data-offer-action="decline">Keep previous price</button>
             </div>` : ""}
             ${UI.formActions({ primary: '<button class="btn" type="submit">Send response</button>' })}
@@ -180,11 +184,14 @@ const PortalRFQs = {
       PortalUI.bind(form, async (data) => {
         const response = data.get("action");
         if (!await UI.confirmAction({ title: "Send your response?", message: rfq.no, danger: response === "decline" })) return;
-        const values = Object.fromEntries([...data].filter(([name]) => name !== "action"));
+        const { delivery_days: delivery, payment_days: payment, ...values } =
+          Object.fromEntries([...data].filter(([name]) => name !== "action"));
+        const terms = { ...(delivery ? { delivery_days: Number(delivery) } : {}), ...(payment ? { payment_days: Number(payment) } : {}) };
         const address = `/rfqs/${encodeURIComponent(rfq.no)}/counter-offers/${form.dataset.offer}/respond`;
-        const result = await write(address, "POST", { action: response, prices: values });
+        const result = await write(address, "POST", { action: response, prices: values, ...terms });
+        const held = response === "revise" && result && !result.quote_no; // terms the buyer has yet to accept
         UI.actionToast({ outcome: response === "decline" ? "counter-offer declined" : "quote revision sent",
-          number: rfq.no, next: { message: response === "decline" ? "Previous offer stays with the buyer" : "Buyer reviews the revised quote" },
+          number: rfq.no, next: { message: response === "decline" ? "Previous offer stays with the buyer" : held ? "The buyer decides on your delivery and payment terms" : "Buyer reviews the revised quote" },
           href: `#/rfqs/${encodeURIComponent(rfq.no)}` });
         if (form.isConnected && result) await refresh();
       });

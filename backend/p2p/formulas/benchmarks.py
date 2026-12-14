@@ -2,8 +2,9 @@
 
 A benchmark counts only when it is verified, its effective date is on or before the evaluation date and no more than
 the freshness limit before it (calendar days), its region is empty (national) or contains the scope it is compared for,
-and its unit is the one compared or converts to it through a conversion row of the item. Anything else is shown with
-the reason and triggers nothing. A benchmark is evidence only: no estimate, route, quote or order price reads it.
+its unit is the one compared or converts to it through a conversion row of the item, and its basis is the one of the
+price compared (a quote's landed price, with freight and packing, is a delivered price: an ex-works benchmark is left out
+with its reason, never converted). Anything else is shown with the reason and triggers nothing. A benchmark is evidence only: no estimate, route, quote or order price reads it.
 """
 
 from collections.abc import Mapping
@@ -14,6 +15,14 @@ from decimal import ROUND_HALF_UP, Decimal
 from p2p.formulas.scope import Scope
 
 FOUR = Decimal("0.0001")
+DELIVERED = "delivered"
+EX_WORKS = "ex_works"
+
+
+BASIS_REASON = {
+    EX_WORKS: "ex works: not comparable with a delivered price",
+    DELIVERED: "delivered: not comparable with an ex works price",
+}
 
 
 @dataclass(frozen=True)
@@ -24,12 +33,13 @@ class Benchmark:
     effective_date: date
     region: str | None  # None: national
     status: str  # unverified, verified, rejected
+    basis: str = DELIVERED  # delivered (landed at the buyer) or ex_works
 
 
 @dataclass(frozen=True)
 class Standing:
     counts: bool
-    reason: str  # 'fresh', or why not: 'unverified', 'rejected', 'stale: 51 days old', 'other region', ...
+    reason: str  # 'fresh', or why not: 'unverified', 'rejected', 'stale: 51 days old', 'other region', 'ex works: not comparable with a delivered price', ...
     age_days: int
 
 
@@ -73,8 +83,10 @@ def standing(
     region_of: Mapping[str, str | None],
     uom: str,
     conversions: Mapping[tuple[str, str], Decimal],
+    basis: str = DELIVERED,
 ) -> Standing:
-    """Whether the benchmark counts on the date for a price of `uom` applying in `scope`, and why not."""
+    """Whether the benchmark counts on the date for a price of `uom` on `basis` (delivered, like a quote's landed price)
+    applying in `scope`, and why not."""
     days = age(b, on)
     if b.status != "verified":
         return Standing(False, b.status, days)
@@ -86,4 +98,6 @@ def standing(
         return Standing(False, "other region", days)
     if factor_to(uom, b.uom, conversions) is None:
         return Standing(False, "unit not convertible", days)
+    if b.basis != basis:
+        return Standing(False, BASIS_REASON.get(b.basis, f"basis {b.basis}: not comparable with a {basis} price"), days)
     return Standing(True, "fresh", days)

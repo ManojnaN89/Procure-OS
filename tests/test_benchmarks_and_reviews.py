@@ -17,6 +17,8 @@ from sqlalchemy.orm import Session
 from test_sourcing import PASSWORD, TODAY, _headers, _price, db  # noqa: F401 - fixtures
 
 from p2p.formulas.calendar import business_today
+from p2p.formulas.scope import Scope
+from p2p.invoices import price_measures
 from p2p.main import app
 from p2p.platform import users
 from p2p.requests import estimates
@@ -44,11 +46,18 @@ def market(db: Session) -> Iterator[Session]:  # noqa: F811
 
 
 def _bench(
-    db_: Session, price: str, on: date, *, region: str | None = None, source: str = "OEM list", uom: str = "NOS"
+    db_: Session,
+    price: str,
+    on: date,
+    *,
+    region: str | None = None,
+    source: str = "OEM list",
+    uom: str = "NOS",
+    basis: str = "delivered",
 ) -> int:
     data = {
         "item_code": "A", "price": D(price), "uom": uom, "effective_date": on, "region_code": region,
-        "source_kind": "price_list", "source_name": source,
+        "source_kind": "price_list", "source_name": source, "basis": basis,
     }  # fmt: skip
     return benchmarks.add(db_, data, db_.info["buyer"], today=on + timedelta(days=60))
 
@@ -230,6 +239,75 @@ def test_the_api_lists_benchmarks_with_age_and_whether_each_counts(market: Sessi
     assert client.get("/api/benchmarks", headers=_headers(slug, market.info["admin"], "Admin")).status_code == 403
 
 
+def test_an_ex_works_benchmark_is_listed_with_its_reason_and_never_counts_for_a_delivered_price(
+    market: Session,
+) -> None:
+    # Given a delivered and an ex-works benchmark, both verified and fresh
+    on = business_today()
+    delivered = _bench(market, "58900", on - timedelta(days=5))
+    exw = _bench(market, "52000", on - timedelta(days=5), source="Works price list", basis="ex_works")
+    _verify(market, delivered)
+    _verify(market, exw)
+    rule = price_review.rule_for(market, None, on)
+
+    # When the counting benchmarks are asked for, and when the list is shown
+    found = price_review.counting_markets(market, "A", "NOS", Scope(), on, rule.evidence_max_age_days)
+    listed = client.get(
+        "/api/benchmarks?item=A", headers=_headers(market.info["slug"], market.info["boss"], "Approver")
+    )
+
+    # Then only the delivered one counts, and the other says why
+    assert [int(d["id"]) for _, d in found.prices] == [delivered]
+    assert [p for p, _ in found.prices] == [D("58900.0000")]
+    reasons = {int(d["id"]): (d["counts"], d["why"], d["basis"]) for d in found.described}
+    assert reasons[exw] == (False, "ex works: not comparable with a delivered price", "ex_works")
+    assert {b["id"]: b["why"] for b in listed.json()["benchmarks"]}[exw] == reasons[exw][1]
+
+
+def test_with_only_an_ex_works_benchmark_no_market_evidence_is_left(market: Session) -> None:
+    on = business_today()
+    _verify(market, _bench(market, "52000", on - timedelta(days=5), basis="ex_works"))
+    rule = price_review.rule_for(market, None, on)
+    found = price_review.counting_markets(market, "A", "NOS", Scope(), on, rule.evidence_max_age_days)
+    assert found.prices == []
+    assert [d["counts"] for d in found.described] == [False]
+
+
+def _assess_with_basis(db_: Session, price_basis: str | None) -> price_review.Assessment:
+    """The contract price of item A on the given basis, against a fresh verified delivered and ex-works benchmark."""
+    on = business_today()
+    db_.execute(text("update price_record set price_basis = :b where item_code = 'A'"), {"b": price_basis})
+    db_.commit()
+    _verify(db_, _bench(db_, "58900", on - timedelta(days=5)))
+    _verify(db_, _bench(db_, "52000", on - timedelta(days=5), source="Works price list", basis="ex_works"))
+    return price_review.assess(db_, _price_id(db_), on)
+
+
+def test_an_ex_works_contract_counts_an_ex_works_benchmark(market: Session) -> None:
+    found = _assess_with_basis(market, "ex_works")
+
+    assert {d["basis"]: d["counts"] for d in found.described} == {"ex_works": True, "delivered": False}
+    assert [p for p, _ in found.markets] == [D("52000.0000")]
+
+
+def test_an_ex_works_contract_does_not_count_a_delivered_benchmark_and_says_why(market: Session) -> None:
+    found = _assess_with_basis(market, "ex_works")
+
+    why = {d["basis"]: d["why"] for d in found.described}
+    assert why["delivered"] == "delivered: not comparable with an ex works price"
+
+
+def test_a_for_destination_contract_counts_only_the_delivered_benchmark_as_before(market: Session) -> None:
+    for basis in ("for_destination", None, "something_new"):  # anything but ex works is a landed price
+        found = _assess_with_basis(market, basis)
+
+        assert [p for p, _ in found.markets] == [D("58900.0000")], basis
+        why = {d["basis"]: (d["counts"], d["why"]) for d in found.described}
+        assert why["ex_works"] == (False, "ex works: not comparable with a delivered price")
+        market.execute(text("delete from market_benchmark"))
+        market.commit()
+
+
 def test_the_price_view_keeps_each_price_type_in_its_own_section(market: Session) -> None:
     bid = _bench(market, "58900", business_today() - timedelta(days=5))
     _verify(market, bid)
@@ -382,3 +460,29 @@ def test_the_upload_template_has_our_columns(market: Session) -> None:
     got = client.get("/api/benchmarks/template", headers=_headers(market.info["slug"], market.info["buyer"], "Buyer"))
     first = io.StringIO(got.content.decode("utf-8-sig")).readline().strip()
     assert first == "item_code,price,uom,basis,effective_date,region_code,source_kind,source_name,source_ref,note"
+
+
+def test_given_a_cheaper_ex_works_benchmark_when_the_market_gap_is_kept_then_only_delivered_ones_count(
+    market: Session,
+) -> None:
+    on = TODAY - timedelta(days=5)
+    delivered = _bench(market, "58900", on)
+    ex_works = benchmarks.add(
+        market,
+        {"item_code": "A", "price": D("40000"), "uom": "NOS", "effective_date": on, "basis": "ex_works",
+         "source_kind": "price_list", "source_name": "Factory list"},
+        market.info["buyer"], today=TODAY,
+    )  # fmt: skip
+    _verify(market, delivered)
+    _verify(market, ex_works)
+
+    done = price_measures.market_gap(market, TODAY)
+
+    row = (
+        market.execute(text("select reference_price, reference from price_measure where measure = 'market_gap'"))
+        .mappings()
+        .one()
+    )
+    assert done == {"market_gap": 1}
+    assert D(row["reference_price"]) == D("58900")
+    assert row["reference"] == "lowest of 1 benchmarks"

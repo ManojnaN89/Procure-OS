@@ -318,8 +318,9 @@ def conversions(db: Session, item: str) -> dict[tuple[str, str], Decimal]:
 
 def as_rule(r: dict[str, Any]) -> rules.Benchmark:
     return rules.Benchmark(
-        int(r["id"]), Decimal(r["price"]), str(r["uom"]), r["effective_date"], r["region_code"], str(r["status"])
-    )
+        int(r["id"]), Decimal(r["price"]), str(r["uom"]), r["effective_date"], r["region_code"], str(r["status"]),
+        str(r["basis"]),
+    )  # fmt: skip
 
 
 def records(
@@ -348,9 +349,16 @@ def records(
 
 
 def described(
-    db: Session, rows: list[dict[str, Any]], *, on: date, max_age_days: int, scope: Scope | None, uom: str | None
+    db: Session,
+    rows: list[dict[str, Any]],
+    *,
+    on: date,
+    max_age_days: int,
+    scope: Scope | None,
+    uom: str | None,
+    basis: str = rules.DELIVERED,
 ) -> list[dict[str, Any]]:
-    """Each record for the screen, with its age and whether it counts (for a price of `uom` in `scope`)."""
+    """Each record for the screen, with its age and whether it counts (for a price of `uom` on `basis` in `scope`)."""
     region_of, words = regions.region_of(db), regions.names(db)
     out = []
     for r in rows:
@@ -358,7 +366,7 @@ def described(
         conv = conversions(db, str(r["item_code"]))
         s = rules.standing(
             b, on=on, max_age_days=max_age_days, scope=scope or Scope(), region_of=region_of,
-            uom=uom or b.uom, conversions=conv,
+            uom=uom or b.uom, conversions=conv, basis=basis,
         )  # fmt: skip
         out.append(
             {

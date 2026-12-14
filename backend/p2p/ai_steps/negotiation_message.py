@@ -32,7 +32,10 @@ PROMPT_VERSION = "2"
 ACTOR = Actor("service", NAME)
 ENTITY = "rfq"
 
-FREIGHT = {"included": "with freight and packing included", "extra": "with freight and packing shown separately"}
+FREIGHT = {
+    "included": "with freight and packing included",
+    "extra": "with freight and packing as quoted, shown separately",
+}
 
 SYSTEM = (
     "You help a buyer in India write a short, polite message to a supplier who has quoted. You are given a draft "
@@ -101,12 +104,20 @@ def template(f: Facts) -> str:
     )
 
 
+def may_say(price: Decimal, qty: Decimal, secrets: leaks.Secrets) -> set[Decimal]:
+    """The asked price and its line total, unless one equals a figure the buyer keeps back (another supplier's quote,
+    the walk-away, a target not asked). Whoever chose the price (the engine, the buyer typing it, a last price paid that
+    happens to equal a competitor's quote), the check then refuses the message: the buyer moves the figure by a paisa or
+    asks for the best and final price with no figure."""
+    return {x for x in (price, round_money(price * qty)) if x not in secrets.amounts}
+
+
 def problems(message: str, f: Facts) -> list[str]:
     """Why a message may not go to the supplier: it gives something away, or it no longer asks."""
     s = f.secrets
     may = replace(
         s,
-        allowed_amounts={f.ask, f.qty, round_money(f.ask * f.qty), *s.allowed_amounts},
+        allowed_amounts={f.qty, *may_say(f.ask, f.qty, s), *s.allowed_amounts},
         allowed_text=[f.item_name, f.location, f.supplier_name, f.company, f.buyer, *s.allowed_text],
     )
     out = leaks.leaks(message, may)

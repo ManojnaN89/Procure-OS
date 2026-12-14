@@ -35,6 +35,8 @@ CAPABILITY_OF = {
     "award_reason": "sourcing",
     "sourcing_note": "sourcing",
     "consolidation_note": "sourcing",
+    "cost_recipe": "sourcing",
+    "driver_move": "sourcing",
 }
 
 
