@@ -100,6 +100,9 @@ def test_the_buyers_walk_away_stands_only_below_the_best_offer() -> None:
     # a best offer that came down below the buyer's figure takes over
     got = fig.plan(D("890.00"), D(2), [paid("858.00")], lowered=D("900.00"))
     assert got is not None and got.walk_away == D("890.00")
+    # a target that rose to or above the buyer's figure (a new tolerance, a newer order) sets it aside
+    got = fig.plan(D("927.00"), D(5), [paid("858.00")], lowered=D("900.00"))  # target 900.90
+    assert got is not None and (got.target, got.walk_away) == (D("900.90"), D("927.00"))
 
 
 @pytest.mark.parametrize(
@@ -274,3 +277,49 @@ def test_a_lowered_walk_away_closes_a_plan_waiting_for_the_manager_and_never_goe
     with pytest.raises(ask.AskError, match="cannot go"):
         _send(shop, rfq, message="We can go up to ₹171.50 a unit if you move.")
     shop.rollback()
+
+
+def test_a_target_that_rises_past_the_lowered_walk_away_brings_back_the_best_offer(
+    shop: Session, outbox: Outbox
+) -> None:
+    rfq = _world(shop, outbox)
+    _lower(shop, rfq, "155.00")
+    shop.execute(text("update org_setting set value = '5' where key = 'negotiation_tolerance_pct'"))
+    shop.commit()
+    (item,) = negotiation_map.build(shop, rfq, TODAY, can_send=True)["items"]
+    assert (item["plan"]["target"], item["plan"]["walk_away"], item["plan"]["walk_away_set"]) == (
+        "157.50",
+        "180.00",
+        None,
+    )
+    assert item["open"]
+
+
+def test_a_lowered_walk_away_does_not_bring_the_plan_inside_the_buyers_band(
+    shop: Session, outbox: Outbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rfq = _world(shop, outbox)
+    _lower(shop, rfq, "155.00")
+    seen: list[Decimal] = []
+    monkeypatch.setattr(ask, "needs_manager", lambda _db, value, _today: seen.append(value) or True)
+    (item,) = negotiation_map.build(shop, rfq, TODAY, can_send=True)["items"]
+    ask.approval_state(shop, rfq, item, TODAY)
+    assert seen == [D("360000.00")]  # the best offer, 180.00 x 2000, not 155.00 x 2000
+
+
+def test_the_market_index_behind_a_target_never_goes_in_a_message(
+    shop: Session, outbox: Outbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _free_band(monkeypatch)
+    rfq = _world(shop, outbox)
+    slug, sfx = shop.info["slug"], shop.info["sfx"]
+    enter = users.create_user(slug, f"me{sfx}@x.example", PASSWORD, "Enterer", "Buyer")
+    check = users.create_user(slug, f"mv{sfx}@x.example", PASSWORD, "Checker", "Approver")
+    bid = benchmarks.add(shop, {"item_code": "B", "price": D("140"), "uom": "NOS", "effective_date": date(2026, 11, 1),
+                                "region_code": None, "source_kind": "index", "source_name": "Seal index"},
+                         enter, today=TODAY)  # fmt: skip
+    benchmarks.verify(shop, bid, check, "checked")
+    with pytest.raises(ask.AskError, match="cannot go"):
+        _send(shop, rfq, message="The index is at ₹140.00 a unit, so please ask for less.")
+    shop.rollback()
+    assert _send(shop, rfq)["round"] == 1  # the drafted message passes its own check

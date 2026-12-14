@@ -123,7 +123,7 @@ function itemHead(item, many, sendable) {
   const plan = item.plan;
   const q = `${esc(item.qty)} ${esc(unit(item.uom))}`.trim();
   const pill = !plan ? '<span class="pill">No target</span>'
-    : item.open ? `<span class="pill amber" title="Best offer ${esc(money(plan.walk_away))} against the target ${esc(money(plan.target))}">${esc(plan.above_pct)}% above target</span>`
+    : item.open ? `<span class="pill amber" title="Best offer ${esc(money(plan.best ?? plan.walk_away))} against the target ${esc(money(plan.target))}">${esc(plan.above_pct)}% above target</span>`
       : '<span class="pill green">Within target</span>';
   let facts = "";
   if (plan && item.open) {
@@ -170,7 +170,7 @@ function planRow(item, canLower) {
   if (!plan) return "";
   const lower = canLower && !item.awarded
     ? `<button type="button" class="btn btn-sm" data-neg-lower="${esc(item.line)}">Lower</button>` : "";
-  return `<div class="pm-b" data-neg-plan="${esc(item.line)}"><span class="tg">Target <b>${money(plan.target)}</b> · ${esc(basisWords(plan))}</span>
+  return `<div class="pm-b" data-neg-plan="${esc(item.line)}"><span class="tg" title="${esc(basisWords(plan))}">Target <b>${money(plan.target)}</b> · ${esc(basisWords(plan))}</span>
     <span class="wk"><span>Walk-away <b>${money(plan.walk_away)}</b> · <span title="${esc(walkWords(plan))}">${esc(walkWords(plan))}</span></span>${lower}</span></div>`;
 }
 

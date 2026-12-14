@@ -154,8 +154,9 @@
 /* the target's basis and the walk-away under the item's name; the inline edit that lowers the walk-away */
 .neg .pm-b {display:flex;align-items:center;gap:16px;min-height:40px;padding:4px 16px;border-bottom:1px solid var(--color-border);font-size:12px;line-height:16px;color:var(--color-text-muted)}
 .neg .pm-b b {font-size:14px;font-weight:600;color:var(--color-text);font-variant-numeric:tabular-nums}
+.neg .pm-b .tg {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .neg .pm-b .tg b {color:var(--color-success-text)}
-.neg .pm-b .wk {display:flex;align-items:center;gap:12px;margin-left:auto;min-width:0}
+.neg .pm-b .wk {display:flex;align-items:center;gap:12px;margin-left:auto;min-width:0;flex:none;max-width:60%}
 .neg .pm-b .wk > span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .neg .pm-b .wk > span b {color:var(--color-danger-text)}
 .neg .pm-lw {display:flex;align-items:center;gap:8px;flex-wrap:wrap}

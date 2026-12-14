@@ -93,8 +93,14 @@ def _plan_proposal(db: Session, no: str, line: int, plan: dict[str, Any]) -> dic
     return dict(row) if row else None
 
 
+def _band_value(item: dict[str, Any]) -> Decimal:
+    """The order value the plan is judged on: the best offer on the quantity, whatever walk-away the buyer set (a lower
+    walk-away never brings a plan inside the buyer's own band)."""
+    return Decimal(item["plan"]["best"] or item["plan"]["walk_away"]) * Decimal(item["qty"])
+
+
 def approval_state(db: Session, no: str, item: dict[str, Any], today: date) -> dict[str, Any]:
-    value = Decimal(item["plan"]["walk_away"]) * Decimal(item["qty"])
+    value = _band_value(item)
     needed = needs_manager(db, value, today)
     found = _plan_proposal(db, no, item["line"], item["plan"]) if needed else None
     return {
@@ -171,6 +177,8 @@ def _secrets(db: Session, no: str, supplier: str, item: dict[str, Any], ask_pric
         prices = {Decimal(lane[k]) for lane in each["lanes"] if lane["supplier"] != supplier for k in ("now", "first")
                   if lane.get(k)}  # fmt: skip
         amounts |= _with_totals(prices, qty)
+        if each["plan"] and each["plan"]["target_basis"] == "market":  # the index behind a target gives it away
+            amounts |= _with_totals({Decimal(each["plan"]["basis_ref"]["price"])}, qty)
     amounts |= _other_quotes(db, no, supplier)
     qty = Decimal(item["qty"])
     plan = item["plan"]
@@ -308,7 +316,7 @@ def ask_approval(db: Session, tenant: str, no: str, req: AskRequest, actor: Acto
     if state["state"] != "none":
         return state
     plan = item["plan"]
-    value = Decimal(plan["walk_away"]) * Decimal(item["qty"])
+    value = _band_value(item)
     try:  # the person the `po` rows name for this value, never the buyer (as for an award)
         _, step = award_approval.approver_for(db, value, today, org_code_of(db, int(actor.id)))
     except approval_rules.ApprovalRuleError as exc:

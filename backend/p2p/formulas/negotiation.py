@@ -175,7 +175,8 @@ def plan(
     target, basis = got
     paid = next((c.price for c in candidates if c.kind == "last_paid" and c.price > 0), None)
     best = _paise(best_landed)
-    walk = min(_paise(lowered), best) if lowered is not None and lowered > 0 else best
+    # the buyer's figure holds only while it is above the target and not above the best offer (as when it was set)
+    walk = _paise(lowered) if lowered is not None and target < _paise(lowered) <= best else best
     return Plan(_paise(paid) if paid is not None else None, target, walk, basis, best)
 
 
@@ -218,9 +219,10 @@ def move(first: Decimal, now: Decimal, qty: Decimal) -> Move:
 
 
 def tiles(items: list[ItemFigures]) -> Tiles:
-    """The four boxes' sums over the items still above their target (an item inside it adds nothing)."""
+    """The four boxes' sums over the items still above their target (an item inside it adds nothing). The best offers
+    are the offers themselves; the saving is against the walk-away, which the buyer may have lowered."""
     open_items = [i for i in items if above_target(i.plan)]
-    best = sum((i.plan.walk_away * i.qty for i in open_items), Decimal(0))
+    best = sum(((i.plan.best or i.plan.walk_away) * i.qty for i in open_items), Decimal(0))
     at_target = sum((i.plan.target * i.qty for i in open_items), Decimal(0))
     saving = sum((saving_at_target(i.plan, i.qty) for i in open_items), Decimal(0))
     return Tiles(_paise(best), _paise(at_target), _paise(saving), pct_of(best - at_target, at_target))
