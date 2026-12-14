@@ -199,6 +199,8 @@ def _basis(p: figures.Plan) -> dict[str, Any] | None:
     ref: dict[str, Any] = {"price": _s(b.price), "on": b.on.isoformat() if b.on else None}
     if b.kind == "last_paid":
         ref["po_no"] = b.ref
+    elif b.kind == "cost_recipe":
+        ref["source"] = b.ref
     elif b.kind == "market":
         ref |= {"source": b.ref, "benchmark_id": b.ref_id}
     else:
@@ -227,6 +229,7 @@ def _item(  # noqa: PLR0913
             best, ctx["tolerance"], _candidates(db, line, ctx, paid, leader[0].supplier_code if leader else None),
             walk_pct=ctx["walk_pct"],
             chosen=chosen["price"] if chosen else None,
+            taken=ctx["taken"].get(line.rfq_line_no),
         )
         if best is not None
         else None
@@ -345,6 +348,21 @@ def chosen_walk_aways(db: Session, no: str) -> dict[int, dict[str, Any]]:
         for r in db.execute(
             text(
                 "select distinct on (rfq_line_no) rfq_line_no, price, reason, set_by, set_at from rfq_walk_away "
+                "where rfq_no = :n order by rfq_line_no, id desc"
+            ),
+            {"n": no},
+        ).mappings()
+    }
+
+
+def taken_targets(db: Session, no: str) -> dict[int, figures.Taken]:
+    """The target and walk-away the buyer last took from a cost recipe on each line (the Use suggestion button): they
+    are the line's target and default walk-away from then on, in the page, the rounds' asks and the award's gate."""
+    return {
+        int(r["rfq_line_no"]): figures.Taken(r["target"], r["walk_away"], r["applied_at"].astimezone(IST).date())
+        for r in db.execute(
+            text(
+                "select distinct on (rfq_line_no) rfq_line_no, target, walk_away, applied_at from rfq_cost_target "
                 "where rfq_no = :n order by rfq_line_no, id desc"
             ),
             {"n": no},
@@ -500,6 +518,7 @@ def build(db: Session, no: str, today: date, *, can_send: bool) -> dict[str, Any
     ctx = {
         "rule": rule,
         "chosen": chosen,
+        "taken": taken_targets(db, no),
         "names": _setters(db, chosen),
         "walk_pct": walk_away_pct(db),
         "final_rows": final_rows,

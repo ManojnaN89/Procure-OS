@@ -263,6 +263,7 @@ function basisText(plan, tolerancePct) {
   const ref = plan.basis_ref;
   const tolerance = tolerancePct == null ? "" : ` + ${pctWords(tolerancePct)}%`;
   if (plan.target_basis === "last_paid") return `Last paid${tolerance}${ref?.po_no ? ` · ${ref.po_no}${ref.on ? `, ${UI.listDate(ref.on)}` : ""}` : ""}`;
+  if (plan.target_basis === "cost_recipe") return `Cost recipe${ref?.on ? ` · ${UI.listDate(ref.on)}` : ""}`;
   if (plan.target_basis === "market") return `Market benchmark${tolerance}${ref?.source ? ` · ${ref.source}` : ""}`;
   if (plan.target_basis === "quote") return `Best other quote${ref?.name ? ` · ${ref.name}` : ""}`;
   return "";
@@ -437,7 +438,8 @@ export function toViewModel(raw, { sender = null, comparison = null, suggestions
       return {
         id: String(item.line), lineNo: item.line, name: item.name, qty: item.qty, unit: UI.unit(item.uom).toLowerCase(),
         limits: { lastPaid: item.plan.ask, target: item.plan.target, walkAway: item.plan.walk_away,
-          basis: basisText(item.plan, data.tolerance_pct), walkAwayNote: walkNote(item.plan), agedDays: market.agedDays },
+          basis: basisText(item.plan, data.tolerance_pct), walkAwayNote: walkNote(item.plan),
+          agedDays: item.last_paid?.aged ? item.last_paid.age_days : market.agedDays },
         suggestion: market.suggestion,
         savingAtTarget: item.open ? item.plan.saving_at_target : null,
         rows: itemRows(item, final, answered),

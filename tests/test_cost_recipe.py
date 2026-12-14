@@ -24,7 +24,7 @@ from p2p.ai_steps.gateway import Completion, Extraction, Gateway, Searched
 from p2p.formulas import cost_recipe as f
 from p2p.main import app
 from p2p.platform import sod, ui_api
-from p2p.sourcing import cost_recipe, cost_suggestion
+from p2p.sourcing import award_walk_away, cost_recipe, cost_suggestion
 
 D = Decimal
 client = TestClient(app)
@@ -595,6 +595,11 @@ def test_a_buyer_proposes_confirms_checks_and_applies_and_each_write_leaves_an_a
         text("select target, walk_away, working from rfq_cost_target where rfq_no = :r"), {"r": rfq}
     ).one()
     assert tuple(taken)[:2] == (D("444.04"), D("457.10")) and "Move +4.9%" in taken[2]
+    page = client.get(f"/api/rfqs/{rfq}/negotiation", headers=buyer).json()["items"][0]["plan"]
+    assert (page["target"], page["walk_away"], page["target_basis"]) == ("444.04", "457.10", "cost_recipe")
+    assert page["basis_ref"]["source"] == "cost recipe" and page["walk_default"] == "457.10"
+    assert page["ask"] == "415.00"  # the last price paid is still the first round's ask
+    assert award_walk_away.for_rfq(shop, rfq, TODAY) == {1: D("457.10")}  # and it is the award's gate
 
     audited = _actions(shop)
     assert {"cost_recipe.proposed", "cost_recipe.confirmed", "rfq.cost_recipe.applied", "ai_step.accepted"} <= set(

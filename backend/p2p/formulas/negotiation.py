@@ -19,7 +19,7 @@ PAISE = Decimal("0.01")
 
 @dataclass(frozen=True)
 class Reference:
-    kind: str  # last_paid, market or quote
+    kind: str  # last_paid, market or quote (a plan's basis may also be cost_recipe: the buyer took the suggestion)
     price: Decimal
     on: date | None
     ref: str  # the order number, the benchmark's source name, or the supplier's name
@@ -215,6 +215,15 @@ def walk_away_problem(price: Decimal, target: Decimal) -> str | None:
     return None
 
 
+@dataclass(frozen=True)
+class Taken:
+    """The target and walk-away a buyer took from a cost recipe for the item (sourcing/cost_suggestion.py `apply`)."""
+
+    target: Decimal
+    walk_away: Decimal
+    on: date
+
+
 def plan(  # noqa: PLR0913 - the company's two percents and the line's own figures
     best_landed: Decimal,
     tolerance_pct: Decimal,
@@ -222,19 +231,24 @@ def plan(  # noqa: PLR0913 - the company's two percents and the line's own figur
     *,
     walk_pct: Decimal = Decimal(5),
     chosen: Decimal | None = None,
+    taken: Taken | None = None,
 ) -> Plan | None:
     """The ask is the last price paid (when there is one), the target the lowest candidate, the walk-away the buyer's
-    figure (`chosen`) while it is not below the target, else the default. None when no candidate
-    exists."""
+    figure (`chosen`) while it is not below the target, else the default. A suggestion the buyer took from the item's
+    cost recipe (`taken`) is the target and the default walk-away instead of the candidates and the percent. None when no
+    candidate exists and nothing was taken."""
     if best_landed <= 0:
         raise ValueError("prices must be above zero")
     got = lowest(candidates, tolerance_pct)
-    if got is None:
+    if taken is not None:
+        target, basis = _paise(taken.target), Reference("cost_recipe", _paise(taken.target), taken.on, "cost recipe")
+    elif got is None:
         return None
-    target, basis = got
+    else:
+        target, basis = got
     paid = next((c.price for c in candidates if c.kind == "last_paid" and c.price > 0), None)
     ask = _paise(paid) if paid is not None else None
-    default = default_walk_away(ask, target, walk_pct)
+    default = max(_paise(taken.walk_away), target) if taken is not None else default_walk_away(ask, target, walk_pct)
     assert default is not None  # a target exists
     buyer = chosen is not None and walk_away_problem(_paise(chosen), target) is None
     walk = _paise(chosen) if buyer and chosen is not None else default

@@ -402,6 +402,8 @@ test("the cost suggestion fills the item and Use suggestion posts the apply call
   const model = v2.toViewModel(apiData([apiItem(), apiItem({ line: 2, name: "Bearing" })]), { today: "2026-12-14", suggestions: { 1: ready, 2: none } });
   const [copper, bearing] = model.items;
   assert.equal(copper.limits.agedDays, 120);
+  const aged = v2.toViewModel(apiData([apiItem({ last_paid: { price: "858.00", po_no: "PO-1", on: "2026-08-01", age_days: 135, aged: true, max_days: 90 } })]));
+  assert.equal(aged.items[0].limits.agedDays, 135, "the negotiation map's own aged flag, when it has one");
   same([copper.suggestion.status, copper.suggestion.target, copper.suggestion.walkAway], ["ready", "964.43", "992.79"]);
   same(bearing.suggestion, { status: "none", reason: "This item has no cost recipe." });
   assert.equal(bearing.limits.agedDays, null);

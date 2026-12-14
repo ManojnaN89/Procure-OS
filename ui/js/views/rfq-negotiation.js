@@ -167,6 +167,7 @@ function basisWords(plan) {
   if (!ref) return "";
   const month = ref.on ? UI.date(ref.on, { short: true }).replace(/^\d+\s*/, "") : "";
   if (plan.target_basis === "last_paid") return `Basis: last paid, ${ref.po_no}${ref.on ? ` ${UI.listDate(ref.on)}` : ""}`;
+  if (plan.target_basis === "cost_recipe") return `Basis: cost recipe${ref.on ? ` ${UI.listDate(ref.on)}` : ""}`;
   if (plan.target_basis === "market") return `Basis: market index (${ref.source}${month ? `, ${month}` : ""})`;
   return `Basis: best other quote, ${ref.name}`;
 }

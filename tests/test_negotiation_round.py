@@ -501,7 +501,8 @@ def test_each_item_over_the_buyers_band_needs_the_managers_approval_before_the_m
 
     # When the buyer sends without it, then asks for it once per item that needs it
     with pytest.raises(
-        ask.AskError, match="Manager has to approve the target and the walk-away of Copper winding wire, Bearing 6205, Gasket set"
+        ask.AskError,
+        match="Manager has to approve the target and the walk-away of Copper winding wire, Bearing 6205, Gasket set",
     ):
         _ask_send(shop, rfq, "S1")
     shop.rollback()
@@ -583,7 +584,9 @@ def test_an_item_never_bought_with_no_target_either_asks_for_the_best_and_final_
 
 
 def test_an_item_never_bought_goes_straight_to_one_best_and_final_ask_at_the_target_and_is_not_asked_again(
-    shop: Session, outbox: Outbox, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    shop: Session,
+    outbox: Outbox,
+    monkeypatch: pytest.MonkeyPatch,  # noqa: F811
 ) -> None:
     # Given never bought, S1 at 180, S3 at 195 and S2 at 170 for 500 only: the target is S2's price
     _free_band(monkeypatch)
@@ -612,7 +615,9 @@ def test_an_item_never_bought_goes_straight_to_one_best_and_final_ask_at_the_tar
 
 
 def test_an_item_never_bought_reads_award_can_award_or_drop_after_its_one_ask_is_answered(
-    shop: Session, outbox: Outbox, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    shop: Session,
+    outbox: Outbox,
+    monkeypatch: pytest.MonkeyPatch,  # noqa: F811
 ) -> None:
     _free_band(monkeypatch)
     rfq = _single(shop, outbox, {"S1": "180", "S2": "170", "S3": "195"}, {"S2": 500})
@@ -628,7 +633,9 @@ def test_an_item_never_bought_reads_award_can_award_or_drop_after_its_one_ask_is
 
 
 def test_the_walk_away_stays_secret_in_a_best_and_final_ask(
-    shop: Session, outbox: Outbox, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    shop: Session,
+    outbox: Outbox,
+    monkeypatch: pytest.MonkeyPatch,  # noqa: F811
 ) -> None:
     _free_band(monkeypatch)
     rfq = _single(shop, outbox, {"S1": "180", "S2": "170", "S3": "195"}, {"S2": 500})

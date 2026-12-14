@@ -368,3 +368,25 @@ def test_the_market_index_behind_a_target_never_goes_in_a_message(
         _send(shop, rfq, message="The index is at ₹140.00 a unit, so please ask for less.")
     shop.rollback()
     assert _send(shop, rfq)["round"] == 1  # the drafted message passes its own check
+
+
+def test_a_suggestion_taken_from_the_cost_recipe_is_the_target_and_the_default_walk_away() -> None:
+    taken = fig.Taken(D("964.43"), D("992.79"), date(2026, 12, 14))
+    got = fig.plan(D("1000.00"), D(2), [paid("858.00"), market("700.00")], taken=taken)
+    assert got is not None and got.basis is not None
+    assert (got.target, got.walk_away, got.default_walk_away, got.basis.kind) == (
+        D("964.43"),
+        D("992.79"),
+        D("992.79"),
+        "cost_recipe",
+    )  # even a lower market candidate does not replace it
+    assert got.ask == D("858.00")  # the last price paid is still what round 1 asks
+    assert fig.plan(D("1000.00"), D(2), [], taken=taken) is not None  # no other candidate is needed
+
+
+def test_the_buyers_own_walk_away_still_wins_over_the_one_taken_unless_it_is_below_the_target() -> None:
+    taken = fig.Taken(D("964.43"), D("992.79"), date(2026, 12, 14))
+    own = fig.plan(D("1000.00"), D(2), [paid("858.00")], chosen=D("1010.00"), taken=taken)
+    assert own is not None and (own.walk_away, own.buyer_set) == (D("1010.00"), True)
+    below = fig.plan(D("1000.00"), D(2), [paid("858.00")], chosen=D("950.00"), taken=taken)
+    assert below is not None and (below.walk_away, below.buyer_set) == (D("992.79"), False)
