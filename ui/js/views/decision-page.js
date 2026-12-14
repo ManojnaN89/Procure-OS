@@ -1,7 +1,7 @@
 /**
  * One decision as a full page, the same layout for every type: the shared record header (number, title, value and status
- * once; up to five facts; the one-line trail; Approve as the one primary action, Return and Reject under More), the
- * rule that put it with you, flags only when something is wrong, then tabs. Documents (requisition, order, award) have
+ * once; up to five facts; Approve as the one primary action, Return and Reject under More, or a lone one as a button), the
+ * rule that put it with you, flags only when something is wrong, the trail card, then tabs. Documents (requisition, order, award) have
  * the same tabs: Items, Quotes, Attachments, Tracker, History.
  *
  * The header (why, facts, flags, who may do what) is GET /api/approvals/decision/{type}/{ref}; the tabs come from the
@@ -140,47 +140,61 @@ const DecisionPage = {
     return UI.statusChip(words, "rejected", { act: true, reason: head.flags?.[0]?.text || "" });
   },
 
-  top(head, tree) {
+  /**
+   * The header's actions. Approve is the one primary, only when this person may approve now. Return, Award to recommended and
+   * Reject go under More; when More would hold just one of them it is a button instead (a red outline for Reject), left of Approve.
+   */
+  actions(head) {
     const can = head.can || {};
-    // Approve is the one primary action, only when this person may approve now; Return, then Reject (red, last) go under More
     const approve = can.approve ? '<button type="button" class="btn btn-primary" data-decide="approve">Approve</button>' : "";
-    const more = [can.return && ManagerKit.moreItem("Return", { icon: "arrow-back-up", data: { decide: "return" } }),
-      // the Manager awards the recommended supplier in one step, with a reason, and the buyer is told (owner, 11 Dec)
-      head.can_award_recommended && ManagerKit.moreItem("Award to recommended instead", { icon: "arrow-forward-up", data: { decide: "recommended" } }),
-      can.reject && ManagerKit.moreItem("Reject", { icon: "x", danger: true, data: { decide: "reject" } })].filter(Boolean);
+    // the Manager awards the recommended supplier in one step, with a reason, and the buyer is told (owner, 11 Dec)
+    const choices = [can.return && { label: "Return", icon: "arrow-back-up", decide: "return" },
+      head.can_award_recommended && { label: "Award to recommended instead", icon: "arrow-forward-up", decide: "recommended" },
+      can.reject && { label: "Reject", icon: "x", decide: "reject", danger: true }].filter(Boolean);
+    if (choices.length !== 1) {
+      return { primary: approve, more: choices.map(({ label, icon, decide, danger }) => ManagerKit.moreItem(label, { icon, danger, data: { decide } })) };
+    }
+    const { label, decide, danger } = choices[0];
+    return { primary: `<button type="button" class="btn${danger ? " btn-danger" : ""}" data-decide="${decide}">${this.esc(label)}</button>${approve}`, more: [] };
+  },
+
+  top(head, tree) {
+    const { primary, more } = this.actions(head);
     return ManagerKit.recordHeader({
       number: head.doc_no, title: UI.displayText(this.name(head)), value: this.value(head), status: this.status(head),
-      facts: this.facts(head), trail: tree ? this.trail(tree, head) : "", primary: approve, more,
-    }) + this.notes(head);
+      facts: this.facts(head), primary, more,
+    }) + this.notes(head) + (tree ? this.trail(tree, head) : "");
   },
 
   /**
-   * The one-line trail of the buying case from the document tree: every step from the request to payment, done, now or to
-   * come. The step that waits for this decision is the current one and says so ("Approval · Waiting for you").
+   * The trail card (UI.trailCard) of the buying case from the document tree: Request, Approval, RFQ, PO, Delivery, Invoice,
+   * Payment, as on the Buyer's pages. The step that waits for this decision is the current one and says so.
    */
   trail(tree, head) {
     const docs = Object.fromEntries((tree.steps || []).map((step) => [step.key, step.documents || []]));
     const one = (list) => (list.length === 1 && list[0].href ? list[0].href : "");
-    const you = "Waiting for you";
+    const date = (value) => (value ? UI.date(value, { short: true }) : "");
+    const you = (what) => `${what} waiting for you`;
     const approvals = docs.approval || [];
     const approved = approvals.length > 0 && approvals.every((d) => d.status_code === "approved");
-    const lastBy = approvals.filter((d) => d.status_code === "approved").at(-1)?.who || "";
+    const decided = approvals.filter((d) => d.status_code === "approved").at(-1);
     const requests = docs.request || [];
     const rfqs = docs.rfq || [];
     const pos = docs.po || [];
     const open = ["draft", "submitted", "pending"];
-    const step = (list, noun) => ({ done: list.length > 0, lines: [list.length ? plural(list.length, noun) : ""] });
-    return UI.purchaseTrail({
-      compact: true, label: "Trail",
-      request: { done: true, href: one(requests), lines: [requests[0]?.date ? UI.date(requests[0].date, { short: true }) : ""] },
-      approved: head.type === "requisition" ? { done: false, lines: [you] } : approvals.length ? { done: approved, by: lastBy } : null,
-      rfq: head.type === "award" ? { done: false, href: one(rfqs), lines: [`Award ${you.toLowerCase()}`] }
-        : rfqs.length ? { done: rfqs.every((d) => ["awarded", "closed"].includes(d.status_code)), href: one(rfqs) } : null,
-      po: head.type === "purchase_order" ? { done: false, href: "", lines: [`Approval ${you.toLowerCase()}`] }
-        : { done: pos.length > 0 && pos.every((d) => !open.includes(d.status_code)), part: pos.length > 0, href: one(pos),
-          lines: [pos.length ? plural(pos.length, "PO") : ""] },
-      goods: step(docs.goods_receipt || [], "receipt"), invoice: step(docs.invoice || [], "invoice"), paid: step(docs.payment || [], "payment"),
-    });
+    const step = (name, list, noun) => ({ name, done: list.length > 0, lines: [list.length ? this.esc(plural(list.length, noun)) : ""] });
+    const steps = UI.trailSteps([
+      { name: "Request", done: true, href: one(requests), lines: [date(requests[0]?.date)] },
+      head.type === "requisition" ? { name: "Approval", now: true, lines: ["Waiting for you"] }
+        : approvals.length ? { name: "Approval", done: approved, lines: [approved && date(decided?.date), approved && decided?.who && UI.actorHtml(decided.who)] } : null,
+      head.type === "award" ? { name: "RFQ", now: true, href: one(rfqs), lines: [you("Award")] }
+        : rfqs.length ? { name: "RFQ", done: rfqs.every((d) => ["awarded", "closed"].includes(d.status_code)), href: one(rfqs) } : null,
+      head.type === "purchase_order" ? { name: "PO", now: true, lines: [you("Approval")] }
+        : { name: "PO", done: pos.length > 0 && pos.every((d) => !open.includes(d.status_code)), part: pos.length > 0, href: one(pos),
+          lines: [pos.length ? this.esc(plural(pos.length, "PO")) : ""] },
+      step("Delivery", docs.goods_receipt || [], "receipt"), step("Invoice", docs.invoice || [], "invoice"), step("Payment", docs.payment || [], "payment"),
+    ]);
+    return UI.trailCard({ label: "Trail", steps });
   },
 
   /** The Tracker tab: the document tree's steps as the shared tree, this decision's document highlighted. */

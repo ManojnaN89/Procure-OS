@@ -10,8 +10,8 @@ const { world } = require("./ops_support.cjs");
 
 const source = (file) => fs.readFileSync(path.join(__dirname, "../ui/js", file), "utf8");
 
-test("no Buyer record page draws the old one-line trail or keeps its own copy of the trail card", () => {
-  for (const file of ["views/rfqs.js", "views/purchase-orders.js", "views/requisitions.js"]) {
+test("no Buyer record page or Manager decision page draws the old one-line trail or keeps its own copy of the trail card", () => {
+  for (const file of ["views/rfqs.js", "views/purchase-orders.js", "views/requisitions.js", "views/decision-page.js"]) {
     const text = source(file);
     assert.match(text, /UI\.trailCard\(/, `${file} draws the trail card`);
     assert.doesNotMatch(text, /purchaseTrail|rec-std-trail|rec-train-compact|trail: this\./, `${file} has no one-line trail`);

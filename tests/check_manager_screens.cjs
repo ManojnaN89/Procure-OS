@@ -1,5 +1,5 @@
-// The Manager's screens: the decision page header (one trail word for a waiting approval, Reject red and last in More,
-// no disabled Approve), supplier documents in words, the dashboard list in the inbox's columns, and the Escalated
+// The Manager's screens: the decision page header (the trail card with the waiting step marked, Reject red and last in More or a
+// red button when it is the only extra action, no disabled Approve), supplier documents in words, the dashboard list in the inbox's columns, and the Escalated
 // deliveries list the dashboard tile opens. Run: node --test tests/check_manager_screens.cjs
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -29,16 +29,47 @@ const requisition = (can) => ({
 });
 const tree = { steps: [{ key: "request", documents: [{ no: "PR-CKN-2627-00064", href: "#/requisitions/PR-CKN-2627-00064", date: "2026-11-28" }] }] };
 
-test("decision header: the waiting step reads Approval, every later step is drawn to come, Reject is red and last in More", () => {
+test("decision page: the trail card marks the step waiting for you, later steps are to come; Reject is red and last in More beside Return", () => {
   const html = page().top(requisition({ approve: true, return: true, reject: true }), tree);
-  assert.match(html, /class="rec-step-name">Approval<\/span>/);
-  assert.doesNotMatch(html, />Approved</, "a step that waits never reads Approved");
-  assert.match(html, /Waiting for you/);
-  for (const step of ["PO", "Goods received", "Invoice", "Paid"]) assert.match(html, new RegExp(`class="is-todo"[^>]*>[\\s\\S]*?>${step}<`));
+  assert.doesNotMatch(html, /rec-std-trail|rec-train-compact/, "no one-line trail in the header");
+  const card = html.slice(html.indexOf('<section class="card fin-trail-card">'));
+  assert.ok(card.length > 0 && html.indexOf("dec-notes") < html.indexOf("fin-trail-card"), "the card follows the header and the why");
+  assert.match(card, /<li class="is-now" aria-current="step">\s*<span class="rec-step-mark"[^>]*><\/span><span class="rec-step-name">Approval<\/span>[\s\S]*?Waiting for you/);
+  assert.match(card, /<li class="is-done"[^>]*>[\s\S]*?>Request</);
+  for (const step of ["PO", "Delivery", "Invoice", "Payment"]) assert.match(card, new RegExp(`class="is-todo"[^>]*>[\\s\\S]*?>${step}<`));
+  assert.doesNotMatch(card, /fin-status-line/, "the card is compact: no status line");
   const more = html.slice(html.indexOf("suite-overflow-body"));
   assert.ok(more.indexOf(">Return<") > 0 && more.indexOf(">Return<") < more.indexOf(">Reject<"), "Return first, Reject last");
   assert.match(more, /class="btn btn-sm is-danger"[^>]*data-decide="reject"><i class="ti ti-x"/);
   assert.match(html, /<button type="button" class="btn btn-primary" data-decide="approve">Approve<\/button>/);
+});
+
+test("decision page: the waiting step is the one of the document type (RFQ award, purchase order)", () => {
+  const head = (type, can = { approve: true, reject: true }) => ({ ...requisition(can), type });
+  const award = page().trail({ steps: [{ key: "request", documents: [] }, { key: "rfq", documents: [{ no: "RFQ-1", href: "#/rfqs/RFQ-1" }] }] }, head("award"));
+  assert.match(award, /<li class="is-now"[^>]*>[\s\S]*?>RFQ<[\s\S]*?Award waiting for you/);
+  assert.doesNotMatch(award, /rec-step-name">Approval</, "no approval step when the case has none");
+  const order = page().trail({ steps: [{ key: "approval", documents: [{ status_code: "approved", who: "Asha", date: "2026-12-01" }] }] }, head("purchase_order"));
+  assert.match(order, /<li class="is-done"[^>]*>[\s\S]*?>Approval<[\s\S]*?Asha/);
+  assert.match(order, /<li class="is-now"[^>]*>[\s\S]*?>PO<[\s\S]*?Approval waiting for you/);
+});
+
+test("decision header: a More menu with one action is that action as a button; Reject is a red outline left of Approve", () => {
+  const view = page();
+  const only = view.top(requisition({ approve: true, return: false, reject: true }), null);
+  assert.doesNotMatch(only, /suite-overflow|>More</, "no menu for one action");
+  assert.match(only, /<button type="button" class="btn btn-danger" data-decide="reject">Reject<\/button><button type="button" class="btn btn-primary" data-decide="approve">Approve<\/button>/);
+  assert.equal((only.match(/btn-primary/g) || []).length, 1, "Approve stays the one primary");
+  const lone = view.top(requisition({ approve: true, return: true, reject: false }), null);
+  assert.match(lone, /<button type="button" class="btn" data-decide="return">Return<\/button>/, "a lone Return is a plain button");
+  assert.doesNotMatch(lone, /suite-overflow/);
+  const alone = view.top(requisition({ approve: false, return: false, reject: true }), null);
+  assert.match(alone, /btn-danger" data-decide="reject">Reject/);
+  assert.doesNotMatch(alone, /data-decide="approve"/);
+  const two = view.top(requisition({ approve: true, return: true, reject: true }), null);
+  assert.match(two, /suite-overflow/, "two or more keep the menu");
+  assert.doesNotMatch(two.slice(0, two.indexOf("suite-overflow")), /data-decide="reject"/);
+  assert.doesNotMatch(view.top(requisition({ approve: false, return: false, reject: false }), null), /suite-overflow|data-decide/);
 });
 
 test("decision header: someone who may not approve now sees why, never a disabled Approve", () => {

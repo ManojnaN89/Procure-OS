@@ -1839,7 +1839,7 @@ def test_the_exceptions_page_lists_a_waiting_decision_for_who_may_take_it_as_tex
         proposal_row.locator(".btn-next").click()
         header = page.locator(".rec-std-head")
         expect(header.get_by_role("button", name="Approve", exact=True)).to_be_visible()  # the one primary action
-        header.locator("summary", has_text="More").click()  # Return and Reject sit under More
+        expect(header.locator("summary", has_text="More")).to_have_count(0)  # Reject is the only extra action: a button, not a menu
         header.get_by_role("button", name="Reject", exact=True).click()
         dialog = page.locator("dialog.dec-dialog")
         note = dialog.get_by_role("textbox", name="Reason", exact=True)
