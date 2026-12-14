@@ -365,6 +365,18 @@ def refresh(db: Session, req: DraftRequest, as_of: date) -> None:
     route(db, req, as_of)
 
 
+def record_outcomes(db: Session, requests: list[DraftRequest]) -> None:
+    """After Autopilot submitted the requests itself: each one's outcome as it now stands (approved or submitted;
+    one still a draft has none)."""
+    nos = [req.no for req in requests if req.no]
+    rows = db.execute(text("select no, status from request where no = any(:nos)"), {"nos": nos}).all()
+    status: dict[str, str] = {no: state for no, state in rows}
+    for req in requests:
+        state = status.get(req.no or "")
+        if state in ("approved", "submitted"):
+            req.outcome = state
+
+
 def submit(db: Session, tenant: str, requests: list[DraftRequest], actor: Actor, as_of: date) -> None:
     """Send written drafts through approval. One the rules cannot route, or the budget blocks, stays a draft with the
     reason on it."""

@@ -649,6 +649,28 @@ def test_a_run_that_submits_approves_the_small_and_hands_the_rest_to_the_right_p
     assert workflow.approve(db, slug, waiting, logins.stores) == "approved"
 
 
+def test_when_autopilot_manages_the_run_the_panel_data_says_what_really_happened(
+    stock_company: tuple[str, Session, Logins],
+) -> None:
+    # Given a company run by Autopilot, whose stock check creates a small request that approves itself
+    slug, db, _ = stock_company
+    db.execute(text("update autopilot_policy_version set enabled = true where revision = 1"))
+    db.execute(text("delete from item_location where item_code <> 'A'"))  # only the spares item is below its point
+    db.commit()
+
+    # When the check creates and submits the request
+    result = replenishment.run(db, as_of=TODAY, tenant=slug, submit=True)
+
+    # Then the panel data counts it as approved, not as a draft
+    (made,) = result.requests
+    status = db.execute(text("select status from request where no = :n"), {"n": made.no}).scalar_one()
+    assert status == "approved" and made.outcome == "approved"
+    rows = replenishment.summary(result)["requests"]
+    assert [q["outcome"] for q in rows] == ["approved"]
+    assert sum(1 for q in rows if q["outcome"] == "approved") == 1
+    assert sum(1 for q in rows if not q["outcome"]) == 0
+
+
 def test_without_a_replenishment_department_the_requests_stay_drafts_and_the_run_says_why(
     stock_company: tuple[str, Session, Logins],
 ) -> None:
