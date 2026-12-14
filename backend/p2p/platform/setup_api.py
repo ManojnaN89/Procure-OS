@@ -360,6 +360,16 @@ POLICIES: dict[str, tuple[str, str, str, str, str, int | Decimal | None, int | D
         100,
         (),
     ),
+    "cost_recipe_aged_days": (
+        "org",
+        "int",
+        "Last price paid counts as old after (days)",
+        "A cost recipe's market check runs by itself for an item whose last price paid is older than this",
+        "90",
+        1,
+        3650,
+        (),
+    ),
     "negotiation_rfq_value": (
         "org",
         "decimal",
