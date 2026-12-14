@@ -498,13 +498,6 @@ def _outcome_task(db: Session, tenant: str, no: str, header: dict[str, Any]) -> 
     ).scalar()
     qty = sum((Decimal(line["qty"]) for line in open_lines), Decimal(0))
     title = f"Agree with {supplier} whether the {format_qty(qty)} returned on {no} will be replaced"
-    manager = None
-    for (code,) in db.execute(
-        text("select code from org_user where active and lower(designation) = 'purchase manager' order by code")
-    ).all():
-        manager = notifications.login_of(db, tenant, str(code))
-        if manager:
-            break
     return tasks.create_task(
         db,
         tenant,
@@ -512,7 +505,7 @@ def _outcome_task(db: Session, tenant: str, no: str, header: dict[str, Any]) -> 
         title=title,
         assignee=assignee,
         sla_hours=SLA_HOURS,
-        escalation_chain=[x for x in [manager] if x],
+        escalation_chain=notifications.purchase_manager_chain(db, tenant, never=assignee),
         payload={
             "return_no": no,
             "po_no": first["po_no"],

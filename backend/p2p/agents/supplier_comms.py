@@ -1378,7 +1378,7 @@ def _chase(
 
 
 def _overdue_task(db: Session, tenant: str, po: dict[str, Any], chasers: int) -> bool:
-    """After the last chaser: one task for the order's buyer, escalating to the first active purchase manager, once per
+    """After the last chaser: one task for the order's buyer, escalating to the purchase manager (else the Manager role), once per
     version (OP-14). True when it was made now."""
     po_no, version = str(po["no"]), int(po["version"])
     if db.execute(
@@ -1392,11 +1392,8 @@ def _overdue_task(db: Session, tenant: str, po: dict[str, Any], chasers: int) ->
     ).scalar()
     from p2p.platform import notifications  # noqa: PLC0415 - logins live in the control database
 
-    manager_code = db.execute(
-        text("select code from org_user where designation = 'Purchase Manager' and active order by code limit 1")
-    ).scalar()
-    manager = notifications.login_of(db, tenant, str(manager_code)) if manager_code else None
     buyer = notifications.login_of(db, tenant, po.get("buyer")) if po.get("buyer") else None
+    owner = buyer or users.first_with_role(db, "Buyer")
     audit.record(
         db, AGENT, "po.ack_overdue", "po", po_no, after={"version": version, "chasers": chasers},
         reason=f"{supplier} has not acknowledged version {version} after {count(chasers, 'reminder')}",
@@ -1404,8 +1401,8 @@ def _overdue_task(db: Session, tenant: str, po: dict[str, Any], chasers: int) ->
     tasks.create_task(
         db, tenant, kind=OVERDUE_TASK,
         title=f"{supplier} has not acknowledged {po_no} version {version} after {count(chasers, 'reminder')}"[:200],
-        assignee=buyer or users.first_with_role(db, "Buyer"), sla_hours=OVERDUE_SLA_HOURS,
-        escalation_chain=[int(manager)] if manager else None,
+        assignee=owner, sla_hours=OVERDUE_SLA_HOURS,
+        escalation_chain=notifications.purchase_manager_chain(db, tenant, never=owner) or None,
         calendar=reference.calendar_for_location(db, po["ship_to_location"]),
         payload={
             "po_no": po_no, "version": version, "sent_on": sent.astimezone(IST).date() if sent else None,
