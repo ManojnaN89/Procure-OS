@@ -21,10 +21,12 @@ const UI = load("ui-kit.js", "UI", {
 });
 UI.panelHasActions = () => true;
 const source = ui("js/views/rfq-negotiation-v2.js").replace(/^export /gm, "");
-const names = "html render defaultTicks askFor round2Messages planPreview validatePlanChange liveFigures buildFigures toViewModel draftPanelHtml awardPanelHtml changePanelHtml changeSummaryHtml awardBody liveActions";
+const names = "html render defaultTicks askFor round2Messages planPreview validatePlanChange liveFigures buildFigures toViewModel draftPanelHtml awardPanelHtml changePanelHtml changeSummaryHtml awardBody liveActions lateReplyPanelHtml walkAwayPanelHtml";
 const calls = [];
 let reply = () => ({});
-const API = { postJSON: async (url, body) => { calls.push([url, plainly(body)]); const res = reply(url); if (res instanceof Error) throw res; return res; } };
+// the app's API.postJSON answers { ok, data } and never throws; a reply that is an Error is a refusal with its sentence
+const API = { postJSON: async (url, body) => { calls.push([url, plainly(body)]); const res = reply(url);
+  return res instanceof Error ? { ok: false, data: { detail: res.detail } } : { ok: true, data: res }; } };
 const v2 = vm.runInNewContext(`${source}\n({ ${names.split(" ").join(", ")} })`, { escapeHtml, UI, plural, API, document: { createElement: () => ({ content: {} }) } });
 
 const example = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures/negotiation_v2_worked_example.json"), "utf8"));
@@ -415,7 +417,7 @@ test("the cost suggestion fills the item and Use suggestion posts the apply call
   assert.ok(v2.html(model).includes('data-neg2-use-suggestion="1"'));
   calls.length = 0;
   reply = () => ({ id: 3 });
-  same(await v2.liveActions(model).useSuggestion("1"), { ok: true });
+  same(await v2.liveActions(model).useSuggestion("1"), { ok: true, data: { id: 3 } });
   same(calls, [["/api/rfqs/RFQ-1/lines/1/cost-suggestion/apply", {}]]);
 });
 
@@ -427,4 +429,97 @@ test("with the comparison the prices read net of freight, like the target and th
   assert.equal(rows.S1.gapToTarget, "-5.16", "against the target 875.16");
   const landed = v2.toViewModel(finalData());
   assert.equal(landed.items[0].rows.find((r) => r.supplierId === "S1").current, "880.00", "no comparison: as it came");
+});
+
+// ---- the rounds: drafts and sends per supplier, terms, a late reply, the walk-away, the Manager's approval
+
+const roundsData = () => {
+  const data = apiData([apiItem({ approval: { needed: true, state: "pending", proposal_id: 7, can_approve: true } })], { can_change: true,
+    rounds: { limit: 2, next_round: 2, can_send: true, steps: [{ label: "Round 1", state: "done", detail: "" }], rows: [
+      { id: 11, round: 1, name: "Shree Wires", sent: "9 Dec", answered: "10 Dec", answer: "Revised to 880.00", status: "revise", reply_by: "12 Dec", lines: [1],
+        terms: { words: "delivery in 20 days and payment in 15 days", decision: "" }, can_decide: true, can_record_late: false },
+      { id: 12, round: 1, name: "Pune Copper", sent: "9 Dec", answered: null, answer: "No answer", status: "expired", reply_by: "12 Dec", lines: [1],
+        terms: null, can_decide: false, can_record_late: true }] } });
+  return v2.toViewModel(data);
+};
+
+test("the rounds table lists each answer with Accept or Reject for changed terms and Record reply for a late supplier", () => {
+  const markup = v2.html(roundsData());
+  const rounds = markup.split("data-neg2-rounds")[1];
+  assert.ok(rounds.includes("Revised to 880.00") && rounds.includes("Asks for delivery in 20 days and payment in 15 days"));
+  assert.match(rounds, /data-neg2-terms="accept" data-offer="11"[^>]*>Accept terms</);
+  assert.match(rounds, /data-neg2-terms="reject" data-offer="11"/);
+  assert.match(rounds, /data-neg2-late="12"[^>]*>Record reply</);
+  assert.doesNotMatch(rounds, /data-neg2-late="11"|data-neg2-terms="accept" data-offer="12"/);
+  assert.doesNotMatch(v2.html(before()), /data-neg2-rounds/, "no rounds, no table");
+});
+
+test("an item's walk-away can be changed by who may, and a plan waiting for the Manager can be approved by who may", () => {
+  const markup = v2.html(roundsData());
+  assert.match(markup, /data-neg2-walk="1"[^>]*>Change walk-away</);
+  assert.match(markup, /Waiting for the Manager to approve the plan/);
+  assert.match(markup, /data-neg2-approve="7"[^>]*>Approve plan</);
+  const plain = v2.toViewModel(apiData([apiItem()], { can_change: false }));
+  assert.doesNotMatch(v2.html(plain), /data-neg2-walk|data-neg2-approve/);
+  const panel = v2.walkAwayPanelHtml(roundsData(), roundsData().items[0]);
+  assert.ok(panel.includes("Walk-away of Copper winding wire") && panel.includes('value="900.90"') && panel.includes('name="reason"'));
+  const late = v2.lateReplyPanelHtml(roundsData(), roundsData().rounds[1]);
+  assert.ok(late.includes("Record the reply of Pune Copper") && late.includes('name="p1"') && late.includes("after the deadline of 12 Dec"));
+});
+
+test("Draft round asks the draft route for each supplier with its ticked items, and the panel shows the server's message to edit", async () => {
+  const model = v2.toViewModel(apiData([apiItem(), apiItem({ line: 2, name: "Bearing" })]));
+  const actions = v2.liveActions(model);
+  const messages = v2.round2Messages(model, v2.defaultTicks(model));
+  calls.length = 0;
+  reply = (url) => ({ line: 1, round: 1, message: `Server draft for ${calls.length}`, ask: { reply_by: "2026-12-18", freight: "included", final: false }, approval: { needed: false, state: "none" }, blocked: "" });
+  const got = await actions.draftRound(messages);
+  assert.equal(got.ok, true);
+  assert.equal(calls.length, messages.length);
+  assert.ok(calls.every(([url]) => url === "/api/rfqs/RFQ-1/negotiation/draft"));
+  same(calls[0][1], { line: 1, lines: [1, 2], supplier: calls[0][1].supplier });
+  const panel = v2.draftPanelHtml(model, {}, got.drafts);
+  assert.ok(panel.includes('name="message-S1"') && panel.includes("Server draft for 1") && panel.includes("Send round 1 (3)"));
+  reply = () => Object.assign(new Error("x"), { detail: "Tick at least one item to ask this supplier about." });
+  same(await actions.draftRound(messages), { ok: false, error: "Shree Wires: Tick at least one item to ask this supplier about." });
+});
+
+test("a draft that needs the Manager's approval asks for it, one waiting for it blocks the send, and Send posts each supplier's message", async () => {
+  const model = v2.toViewModel(apiData([apiItem()]));
+  const draft = (over) => ({ supplierId: "S1", supplier: "Shree Wires", items: 1, text: "Dear Shree", line: 1, lines: [1], round: 1, replyBy: "2026-12-18", freight: "included", final: false,
+    approval: { needed: false, state: "none" }, blocked: "", ...over });
+  assert.match(v2.draftPanelHtml(model, {}, [draft({ approval: { needed: true, state: "none" } })]), /Ask the Manager to approve/);
+  const waiting = v2.draftPanelHtml(model, {}, [draft({ approval: { needed: true, state: "pending" } })]);
+  assert.ok(waiting.includes("Waiting for the Manager") && /data-panel-primary[^>]*disabled/.test(waiting));
+  const actions = v2.liveActions(model);
+  calls.length = 0;
+  reply = () => ({ round: 1 });
+  const sent = await actions.sendRound([draft({ text: "Dear Shree, edited" }), draft({ supplierId: "S2", supplier: "Pune Copper" })]);
+  assert.equal(sent.ok, true);
+  assert.match(sent.message, /Round 1 sent to 2 suppliers/);
+  same(calls[0], ["/api/rfqs/RFQ-1/negotiation/send", { line: 1, lines: [1], supplier: "S1", freight: "included", reply_by: "2026-12-18", final: false, round: 1, message: "Dear Shree, edited" }]);
+  let n = 0;
+  reply = () => (++n === 2 ? Object.assign(new Error("x"), { detail: "The message cannot go: it holds a price the buyer keeps back." }) : { round: 1 });
+  const partial = await actions.sendRound([draft(), draft({ supplierId: "S2", supplier: "Pune Copper" })]);
+  same([partial.ok, partial.partial], [false, true]);
+  assert.equal(partial.error, "Sent to Shree Wires. Not sent to Pune Copper: The message cannot go: it holds a price the buyer keeps back.");
+  calls.length = 0;
+  reply = () => ({ id: 5 });
+  await actions.askApproval([draft({ approval: { needed: true, state: "none" } }), draft({ supplierId: "S2" })]);
+  same(calls, [["/api/rfqs/RFQ-1/negotiation/approval", { line: 1, lines: [1], supplier: "S1" }]]);
+});
+
+test("terms, a late reply, a walk-away and an approval go to their routes", async () => {
+  const actions = v2.liveActions(roundsData());
+  calls.length = 0;
+  reply = () => ({});
+  const accepted = await actions.decideTerms("11", "accept");
+  assert.match(accepted.message, /Terms accepted/);
+  await actions.recordLate("12", { action: "decline", prices: {}, how: "phone", note: "" });
+  await actions.changeWalkAway("1", "905.00", "Budget holder agreed");
+  await actions.approvePlan("7");
+  same(calls.map(([url]) => url), ["/api/rfqs/RFQ-1/negotiation/offers/11/terms", "/api/rfqs/RFQ-1/negotiation/offers/12/late-reply",
+    "/api/rfqs/RFQ-1/negotiation/walk-away", "/api/rfqs/RFQ-1/negotiation/approval/7/approve"]);
+  same(calls[0][1], { decision: "accept" });
+  same(calls[2][1], { line: 1, price: "905.00", reason: "Budget holder agreed" });
 });

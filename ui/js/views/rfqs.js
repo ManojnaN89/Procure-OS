@@ -1731,4 +1731,4 @@ const rfqComparisonReady = import("./rfq-compare.js").then(({ install }) => inst
   .then(() => import("./rfq-record.js")).then(({ install }) => install(RfqsView))
   .then(() => import("./rfq-quotes.js")).then(({ install }) => install(RfqsView))
   .then(() => import("./rfq-suppliers.js")).then(({ install }) => install(RfqsView))
-  .then(() => import("./rfq-negotiation.js")).then(({ install }) => install(RfqsView));
+  .then(() => import("./rfq-negotiation-v2.js")).then(({ install }) => install(RfqsView));

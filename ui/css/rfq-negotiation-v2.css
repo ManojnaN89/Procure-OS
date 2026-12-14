@@ -26,7 +26,7 @@
 
 /* an item */
 .nb-items { display: grid; gap: var(--space-3); }
-.nb-item, .nb-award { border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-surface); overflow: hidden; }
+.nb-item, .nb-award, .nb-rounds { border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-surface); overflow: hidden; }
 .nb-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-3); padding: 8px 14px; background: var(--color-surface-muted); border-bottom: 1px solid var(--color-border); }
 .nb-id { display: flex; align-items: baseline; gap: var(--space-2); }
 .nb-id b { font-size: var(--text-base); line-height: 20px; font-weight: var(--weight-semibold); }
@@ -112,3 +112,6 @@
 [data-neg2-reason] textarea { width: 100%; min-height: 64px; padding: 8px 10px; resize: vertical; }
 [data-neg2-reason][hidden] { display: none; }
 #negotiationV2Panel .sp-choices .pill { margin-left: 4px; }
+.nb-rounds { margin-top: var(--space-4); }
+.nb-msg textarea { width: 100%; font: inherit; line-height: 19px; }
+.nb-note .btn { margin-left: 6px; }

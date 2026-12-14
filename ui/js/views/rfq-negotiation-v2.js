@@ -1,6 +1,6 @@
 /**
- * The Negotiation tab of an RFQ, v2: the owner's flagship design (14 Dec; spec: negotiation-design/spec.md). Not routed yet:
- * the merge switches `rfqs.js` from "./rfq-negotiation.js" to this file (`install(view)` has the same shape).
+ * The Negotiation tab of an RFQ, v2: the owner's flagship design (14 Dec; spec: negotiation-design/spec.md). `rfqs.js` installs
+ * it (the older "./rfq-negotiation.js" is kept, with its test, and `install(view)` has the same shape).
  *
  * Everything on the screen is drawn from ONE view-model. `toViewModel(apiResponse)` makes it from today's
  * GET /api/rfqs/{no}/negotiation; the parts today's API does not have are TODO fields, each naming the lane that fills it.
@@ -441,11 +441,16 @@ export function toViewModel(raw, { sender = null, comparison = null, suggestions
           basis: basisText(item.plan, data.tolerance_pct), walkAwayNote: walkNote(item.plan),
           agedDays: item.last_paid?.aged ? item.last_paid.age_days : market.agedDays },
         suggestion: market.suggestion,
+        approval: item.approval?.needed ? { state: item.approval.state, proposalId: item.approval.proposal_id, canApprove: Boolean(item.approval.can_approve) } : null,
         savingAtTarget: item.open ? item.plan.saving_at_target : null,
         rows: itemRows(item, final, answered),
       };
     }),
     award: null, // the whole-RFQ plan (addAwardPlan); null = not known, the card is left out
+    canChange: Boolean(data.can_change), // may change a walk-away
+    rounds: (data.rounds?.rows || []).map((row) => ({ id: String(row.id), round: row.round, name: row.name, sent: row.sent, answered: row.answered,
+      answer: row.answer, status: row.status, replyBy: row.reply_by, lines: row.lines || [], terms: row.terms ? { words: row.terms.words, decision: row.terms.decision || "" } : null,
+      canDecide: Boolean(row.can_decide), canRecordLate: Boolean(row.can_record_late) })),
   };
   const seen = new Map();
   for (const item of vm.items) for (const row of item.rows) if (!seen.has(row.supplierId)) seen.set(row.supplierId, { id: row.supplierId, name: row.name, freight: null });
@@ -560,12 +565,17 @@ function limitsLine(item) {
 }
 
 /** Under the head: the target's basis, a walk-away the buyer changed, the aged flag, the suggestion and its button. */
-function notesLine(item) {
+function notesLine(item, ctx) {
   const { basis, walkAwayNote, agedDays } = item.limits;
+  const a = item.approval;
+  const open = !ctx.vm.stage.awarded;
   const s = item.suggestion;
   const parts = [
     basis ? `<span>Basis: ${esc(basis)}</span>` : "",
     walkAwayNote ? `<span>${esc(walkAwayNote)}</span>` : "",
+    a?.state === "pending" ? `<span class="amb">Waiting for the Manager to approve the plan${a.canApprove
+      ? ` <button type="button" class="btn btn-sm" data-neg2-approve="${esc(a.proposalId)}">Approve plan</button>` : ""}</span>` : "",
+    open && ctx.vm.canChange ? `<button type="button" class="btn btn-sm" data-neg2-walk="${esc(item.id)}" title="Change the walk-away: the target or more">Change walk-away</button>` : "",
     agedDays != null ? `<span class="amb">Last paid is ${esc(plural(agedDays, "day"))} old</span>` : "",
     s?.status === "none" ? `<span class="mut"${s.reason ? ` title="${esc(s.reason)}"` : ""}>No market check</span>` : "",
     s?.status === "applied" ? `<span class="sg">${esc(s.line)} · Suggestion taken: target <b>${esc(money(s.target))}</b>, walk-away <b>${esc(money(s.walkAway))}</b></span>` : "",
@@ -585,7 +595,7 @@ function itemCard(item, ctx) {
     ...(final ? [["Outcome", ""], ["Plan", "c"]] : [[`Round ${vm.stage.nextRound}`, "c"]])];
   return `<section class="nb-item" data-neg2-item="${esc(item.id)}">
     <div class="nb-head"><div class="nb-id"><b>${esc(item.lineNo)}. ${esc(item.name)}</b><span>${esc(item.qty)} ${esc(item.unit)}</span></div>${limitsLine(item)}${stat}</div>
-    ${notesLine(item)}${priceBar(item, final)}
+    ${notesLine(item, ctx)}${priceBar(item, final)}
     <table class="nb-tbl"><colgroup>${cols.map((w) => `<col style="width:${w}">`).join("")}</colgroup>
       <thead><tr>${heads.map(([text, cls]) => `<th class="${cls}">${text}</th>`).join("")}</tr></thead>
       <tbody>${item.rows.map((row) => supplierRow(item, row, ctx)).join("")}</tbody></table></section>`;
@@ -627,6 +637,21 @@ function actionButtons(ctx) {
     <button type="button" class="btn btn-primary" data-neg2-award>${changed ? "Award changed plan" : "Award as planned"} (${esc(plan.orderCount)} ${plan.orderCount === 1 ? "order" : "orders"})</button>`;
 }
 
+/** The rounds sent so far, a supplier's change of terms waiting for the buyer, and a late reply to record. */
+function roundsCard(vm) {
+  if (!vm.rounds?.length) return "";
+  const rows = vm.rounds.map((row) => {
+    const terms = row.terms
+      ? `<div class="nb-note" data-neg2-terms-note="${esc(row.id)}">Asks for ${esc(row.terms.words)}${row.terms.decision ? ` · ${esc(row.terms.decision)}` : ""}${row.canDecide
+        ? ` <button type="button" class="btn btn-sm" data-neg2-terms="accept" data-offer="${esc(row.id)}">Accept terms</button>
+          <button type="button" class="btn btn-sm" data-neg2-terms="reject" data-offer="${esc(row.id)}">Reject</button>` : ""}</div>` : "";
+    const late = row.canRecordLate ? ` <button type="button" class="btn btn-sm" data-neg2-late="${esc(row.id)}" title="The supplier answered after ${esc(row.replyBy)}">Record reply</button>` : "";
+    return `<tr><td>Round ${esc(row.round)}</td><td>${esc(row.name)}</td><td>${esc(row.sent)}</td><td>${esc(row.answered || "—")}</td><td class="wrap">${esc(row.answer)}${terms}${late}</td></tr>`;
+  }).join("");
+  return `<section class="nb-rounds" data-neg2-rounds><div class="nb-award-head"><div class="nb-award-title"><b>Rounds</b></div></div>
+    <table class="nb-tbl"><thead><tr><th>Round</th><th>Supplier</th><th>Sent</th><th>Answered</th><th>Answer</th></tr></thead><tbody>${rows}</tbody></table></section>`;
+}
+
 const figureCard = (f) => `<div class="kpi${f.tone === "good" ? " is-success" : ""}" data-neg2-figure="${esc(f.key)}">
   <div class="kpi-label">${esc(f.label)}</div><div class="kpi-value">${/^-?\d+(\.\d+)?$/.test(String(f.value)) ? esc(money(f.value)) : esc(f.value ?? "—")}</div><div class="kpi-sub">${esc(f.sub)}</div></div>`;
 
@@ -649,7 +674,7 @@ export function html(vm, ui = defaultUi(vm)) {
   const blocked = !vm.award && vm.awardBlocked && final ? `<div class="nb-reason custom" data-neg2-blocked>${esc(vm.awardBlocked)}</div>` : "";
   const lone = !vm.award && !final && !vm.stage.awarded ? `<div class="nb-bar">${actionButtons(ctx)}</div>` : "";
   return `${stepsStrip(vm)}${figures.length ? `<section class="nb-figures">${figures.map(figureCard).join("")}</section>` : ""}${lone}${blocked}
-    <div class="nb-items">${vm.items.map((item) => itemCard(item, ctx)).join("")}</div>${plan ? awardCard(ctx) : ""}`;
+    <div class="nb-items">${vm.items.map((item) => itemCard(item, ctx)).join("")}</div>${plan ? awardCard(ctx) : ""}${roundsCard(vm)}`;
 }
 
 export function render(host, vm, ui = defaultUi(vm)) {
@@ -658,20 +683,61 @@ export function render(host, vm, ui = defaultUi(vm)) {
 
 // ---- the side panels
 
+/** The drafts the panel shows: the server's (one per supplier, from the real draft route) or, with none, the screen's own text. */
+const localDrafts = (vm, ticks) => round2Messages(vm, ticks).map((m) => ({ supplierId: m.supplierId, supplier: m.supplier, items: m.items.length, text: m.text, local: true }));
+
+const draftNote = (d) => (d.blocked ? d.blocked : d.approval?.needed && d.approval.state === "pending" ? "Waiting for the Manager"
+  : d.approval?.needed && d.approval.state !== "approved" ? "Needs the Manager's approval of the target and walk-away first" : "");
+
 /** Draft round N: one message per supplier. */
-export function draftPanelHtml(vm, ticks) {
-  const messages = round2Messages(vm, ticks);
-  const groups = messages.map((message) => {
-    const [greeting, intro, ...rest] = message.text.split("\n");
-    const lines = rest.slice(0, message.items.length);
-    return { label: `${message.supplier} · ${plural(message.items.length, "item")}`,
-      html: `<div class="nb-msg" data-neg2-message="${esc(message.supplierId)}"><p>${esc(greeting)}</p><p>${esc(intro)}</p>
-        <ul>${lines.map((line) => `<li>${esc(line)}</li>`).join("")}</ul><p>${esc(rest[message.items.length])}</p></div>` };
+export function draftPanelHtml(vm, ticks, drafts = null) {
+  const shown = drafts ?? localDrafts(vm, ticks);
+  const groups = shown.map((d) => {
+    const label = `${d.supplier} · ${plural(d.items, "item")}`;
+    if (!d.local) {
+      return { label, html: `<div class="nb-msg" data-neg2-message="${esc(d.supplierId)}"><textarea name="message-${esc(d.supplierId)}" rows="9" aria-label="Message to ${esc(d.supplier)}" required>${esc(d.text)}</textarea>
+        ${draftNote(d) ? `<p class="nb-note" data-neg2-draft-note>${esc(draftNote(d))}</p>` : ""}</div>` };
+    }
+    const [greeting, intro, ...rest] = d.text.split("\n");
+    const lines = rest.slice(0, d.items);
+    return { label, html: `<div class="nb-msg" data-neg2-message="${esc(d.supplierId)}"><p>${esc(greeting)}</p><p>${esc(intro)}</p>
+        <ul>${lines.map((line) => `<li>${esc(line)}</li>`).join("")}</ul><p>${esc(rest[d.items])}</p></div>` };
   });
+  const asking = shown.some((d) => d.approval?.needed && d.approval.state === "none");
+  const waiting = shown.some((d) => d.blocked || (d.approval?.needed && d.approval.state === "pending"));
   return UI.sidePanel({
     id: "negotiationV2Panel", title: `Draft round ${vm.stage.nextRound}`, modal: true, subtitle: esc(vm.rfqNo),
-    status: `<span class="pill pill-draft">${esc(plural(messages.length, "message"))}</span>`, groups,
-    footer: UI.panelButtons({ primary: `Send round ${vm.stage.nextRound} (${messages.length})` }),
+    status: `<span class="pill pill-draft">${esc(plural(shown.length, "message"))}</span>`, groups,
+    footer: UI.panelButtons({ primary: asking ? "Ask the Manager to approve" : `Send round ${vm.stage.nextRound} (${shown.length})`, disabled: waiting && !asking,
+      note: waiting && !asking ? "Waiting for the Manager" : "" }),
+  });
+}
+
+/** Record a reply that came after the deadline: how it came, the answer, the revised prices. */
+export function lateReplyPanelHtml(vm, row) {
+  const names = new Map(vm.items.map((item) => [Number(item.lineNo), item.name]));
+  const prices = row.lines.map((line) => `<label class="field">${esc(names.get(Number(line)) || `Item ${line}`)}
+    <input type="number" name="p${esc(line)}" min="0.01" step="0.01" inputmode="decimal"></label>`).join("");
+  const form = `<label class="field">It came by<select name="how"><option value="email">Email</option><option value="phone">Phone</option><option value="other">Other</option></select></label>
+    <label class="field">Answer<select name="action"><option value="revise">Revised prices</option><option value="accept">Accepted our ask</option><option value="decline">Kept its price</option></select></label>
+    <div data-neg2-late-prices>${prices}<label class="field">Delivery days<input type="number" name="delivery_days" min="0" max="999" step="1"></label>
+      <label class="field">Payment days<input type="number" name="payment_days" min="0" max="365" step="1"></label></div>
+    <label class="field">Note<input type="text" name="note" maxlength="500"></label>`;
+  return UI.sidePanel({
+    id: "negotiationV2Panel", title: `Record the reply of ${row.name}`, modal: true, subtitle: esc(`${vm.rfqNo} · Round ${row.round}`), form: "negotiationV2Form", novalidate: true,
+    groups: [{ label: "The reply", html: form }, { label: "Audit", html: `<p class="sp-muted">Entered by you after the deadline of ${esc(row.replyBy)}; the audit trail says so.</p>` }],
+    footer: UI.panelButtons({ form: "negotiationV2Form", primary: "Record reply" }),
+  });
+}
+
+/** Change the walk-away of one item, with the reason. */
+export function walkAwayPanelHtml(vm, item) {
+  const form = `<label class="field">Walk-away (a unit)<input type="number" name="price" min="0.01" step="0.01" inputmode="decimal" required value="${esc(item.limits.walkAway)}"></label>
+    <label class="field">Reason<textarea name="reason" rows="3" maxlength="500" required></textarea></label>`;
+  return UI.sidePanel({
+    id: "negotiationV2Panel", title: `Walk-away of ${item.name}`, modal: true, subtitle: esc(vm.rfqNo), form: "negotiationV2Form", novalidate: true,
+    groups: [{ label: "The most we will pay", html: form }],
+    footer: UI.panelButtons({ form: "negotiationV2Form", primary: "Save walk-away" }),
   });
 }
 
@@ -735,20 +801,26 @@ export function changePanelHtml(vm, picks, reason = "") {
 // ---- the screen: state, events, panels
 
 /**
- * What the buttons do. Sending a round is still a stub: today's /negotiation/draft and /negotiation/send take one item for
- * one supplier, so a supplier would get a mail for each item, against "one message per supplier"; the merge with the
- * negotiation lane (multi-item negotiation_ask) connects it. Award, Save plan and Use suggestion are connected below
- * (`liveActions`); the stubs here are what a test or a screen without a server uses.
+ * What the buttons do. `stubActions` is what a test or a screen without a server uses; `liveActions` is the same set
+ * against the API of one RFQ. Every action answers { ok, error? } (and what it made).
  */
 export const stubActions = {
-  /** MERGE: negotiation_ask multi-item send. messages = round2Messages(vm, ticks). */
-  sendRound: async (_messages) => ({ ok: true, stub: true }),
+  /** The server's draft of each supplier's message: one per message of round2Messages. */
+  draftRound: async (messages) => ({ ok: true, drafts: messages.map((m) => ({ supplierId: m.supplierId, supplier: m.supplier, items: m.items.length, text: m.text })) }),
+  /** Sends the drafts (their text may have been edited). */
+  sendRound: async (_drafts) => ({ ok: true, stub: true }),
+  /** Asks the Manager to approve the target and walk-away of the drafts that need it. */
+  askApproval: async (_drafts) => ({ ok: true, stub: true }),
   /** plan = the Plan shown; reason = the written reason of a changed plan or "". */
   award: async (_plan, _reason) => ({ ok: true, stub: true }),
   /** Checks a changed plan before it is shown (picks: item to supplier). */
   savePlan: async (_picks, _reason) => ({ ok: true, stub: true }),
   /** Takes the suggested target and walk-away of an item (itemId = its line). */
   useSuggestion: async (_itemId) => ({ ok: true, stub: true }),
+  decideTerms: async (_offerId, _decision) => ({ ok: true, stub: true }),
+  recordLate: async (_offerId, _body) => ({ ok: true, stub: true }),
+  changeWalkAway: async (_itemId, _price, _reason) => ({ ok: true, stub: true }),
+  approvePlan: async (_proposalId) => ({ ok: true, stub: true }),
 };
 
 // ---- the buttons, connected to the server
@@ -767,34 +839,81 @@ export function awardBody(vm, plan, reason) {
   return { choices, splits, ...(reason ? { reason } : {}) };
 }
 
-const failure = (err) => ({ ok: false, error: err?.detail || err?.message || "That did not work." });
+/** What the server said, in words (a 422 list, a sentence, or the fallback). */
+function failWords(res, fallback = "That did not work.") {
+  const d = res?.data?.detail ?? res?.data?.error;
+  if (Array.isArray(d)) return d.map((x) => x?.msg || String(x)).join("; ") || fallback;
+  return d ? String(d) : fallback;
+}
 
-/** What the buttons do against the API of one RFQ. `sendRound` stays the stub until the negotiation lane's send is merged. */
+/** One POST as { ok, data } or { ok: false, error }. */
+async function post(path, body) {
+  try {
+    const res = await API.postJSON(path, body);
+    return res.ok ? { ok: true, data: res.data } : { ok: false, error: failWords(res) };
+  } catch {
+    return { ok: false, error: "Could not reach the server. Try again." };
+  }
+}
+
+/** The body of the draft route for one supplier's message: its ticked items, the first one as the opener. */
+const draftBody = (message) => ({ line: Number(message.items[0].itemId), lines: message.items.map((i) => Number(i.itemId)), supplier: message.supplierId });
+
+/** What the buttons do against the API of one RFQ. */
 export function liveActions(vm) {
   const base = `/api/rfqs/${encodeURIComponent(vm.rfqNo)}`;
+  const neg = `${base}/negotiation`;
   return {
     ...stubActions,
+    async draftRound(messages) {
+      const drafts = [];
+      for (const message of messages) {
+        const got = await post(`${neg}/draft`, draftBody(message));
+        if (!got.ok) return { ok: false, error: `${message.supplier}: ${got.error}` };
+        const d = got.data;
+        drafts.push({ supplierId: message.supplierId, supplier: message.supplier, items: message.items.length, text: d.message, line: d.line,
+          lines: message.items.map((i) => Number(i.itemId)), round: d.round, replyBy: d.ask?.reply_by, freight: d.ask?.freight, final: Boolean(d.ask?.final),
+          approval: d.approval, blocked: d.blocked || "" });
+      }
+      return { ok: true, drafts };
+    },
+    async sendRound(drafts) {
+      const sent = [];
+      for (const d of drafts) {
+        const got = await post(`${neg}/send`, { line: d.line, lines: d.lines, supplier: d.supplierId, freight: d.freight, reply_by: d.replyBy, final: d.final, round: d.round, message: d.text });
+        if (!got.ok) return { ok: false, partial: sent.length > 0, error: `${sent.length ? `Sent to ${sent.join(", ")}. ` : ""}Not sent to ${d.supplier}: ${got.error}` };
+        sent.push(d.supplier);
+      }
+      return { ok: true, message: `${vm.rfqNo} · Round ${vm.stage.nextRound} sent to ${plural(sent.length, "supplier")}` };
+    },
+    async askApproval(drafts) {
+      for (const d of drafts.filter((x) => x.approval?.needed && x.approval.state === "none")) {
+        const got = await post(`${neg}/approval`, { line: d.line, lines: d.lines, supplier: d.supplierId });
+        if (!got.ok) return { ok: false, error: `${d.supplier}: ${got.error}` };
+      }
+      return { ok: true, message: `${vm.rfqNo} · Plan sent to the Manager for approval` };
+    },
     async award(plan, reason) {
-      try {
-        const res = await API.postJSON(`${base}/award`, awardBody(vm, plan, reason));
-        const waiting = res?.status === "waiting" || res?.status === "award_proposed";
-        return { ok: true, ...(waiting ? { message: `${vm.rfqNo} · The award waits for approval (a price above the walk-away goes to the Manager)` } : {}) };
-      } catch (err) { return failure(err); }
+      const got = await post(`${base}/award`, awardBody(vm, plan, reason));
+      if (!got.ok) return got;
+      const waiting = got.data?.status === "waiting" || got.data?.status === "award_proposed";
+      return { ok: true, ...(waiting ? { message: `${vm.rfqNo} · The award waits for approval (a price above the walk-away goes to the Manager)` } : {}) };
     },
     async savePlan(picks, _reason) {
       // the server's own check of a plan: a supplier's minimum order or all-or-none condition refuses it here, before the buyer sees it
-      try {
-        const body = awardBody(vm, planPreview(vm, picks), "");
-        const res = await API.postJSON(`${base}/award/preview`, { choices: body.choices, splits: body.splits });
-        return res?.conditions?.length ? { ok: false, error: res.conditions.join("; ") } : { ok: true };
-      } catch (err) { return failure(err); }
+      const body = awardBody(vm, planPreview(vm, picks), "");
+      const got = await post(`${base}/award/preview`, { choices: body.choices, splits: body.splits });
+      if (!got.ok) return got;
+      return got.data?.conditions?.length ? { ok: false, error: got.data.conditions.join("; ") } : { ok: true };
     },
-    async useSuggestion(itemId) {
-      try {
-        await API.postJSON(`${base}/lines/${encodeURIComponent(itemId)}/cost-suggestion/apply`, {});
-        return { ok: true };
-      } catch (err) { return failure(err); }
+    useSuggestion: (itemId) => post(`${base}/lines/${encodeURIComponent(itemId)}/cost-suggestion/apply`, {}),
+    decideTerms: async (offerId, decision) => {
+      const got = await post(`${neg}/offers/${encodeURIComponent(offerId)}/terms`, { decision });
+      return got.ok ? { ...got, message: `${vm.rfqNo} · Terms ${decision === "accept" ? "accepted: the revised quote is in" : "rejected: the last quote stays"}` } : got;
     },
+    recordLate: (offerId, body) => post(`${neg}/offers/${encodeURIComponent(offerId)}/late-reply`, body),
+    changeWalkAway: (itemId, price, reason) => post(`${neg}/walk-away`, { line: Number(itemId), price, reason }),
+    approvePlan: (proposalId) => post(`${neg}/approval/${encodeURIComponent(proposalId)}/approve`, {}),
   };
 }
 
@@ -813,20 +932,76 @@ export function mount(host, vm, actions = stubActions, reload = null) {
   const ui = defaultUi(vm);
   const paint = () => render(host, vm, ui);
   const done = async (result, words, close) => {
-    if (!result.ok) { UI.toast(result.error || "That did not work.", "error"); return false; }
+    if (!result.ok) {
+      UI.toast(result.error || "That did not work.", "error");
+      if (result.partial && reload) { close?.(); await reload(); } // some messages did go: show what changed
+      return false;
+    }
     close?.();
     UI.toast(result.message || words, "success");
     if (reload) await reload();
     return true;
   };
-  const draft = (opener) => {
-    const { panel, close } = openPanel(host, draftPanelHtml(vm, ui.ticks), opener);
+  const draft = async (opener) => {
+    opener.disabled = true;
+    const got = await actions.draftRound(round2Messages(vm, ui.ticks));
+    opener.disabled = false;
+    if (!got.ok) { UI.toast(got.error || "The drafts could not be made.", "error"); return; }
+    const drafts = got.drafts;
+    const { panel, close } = openPanel(host, draftPanelHtml(vm, ui.ticks, drafts), opener);
     panel.querySelector("[data-panel-primary]").onclick = async (event) => {
       event.target.disabled = true;
-      const messages = round2Messages(vm, ui.ticks);
-      const ok = await done(await actions.sendRound(messages), `${vm.rfqNo} · Round ${vm.stage.nextRound} sent to ${plural(messages.length, "supplier")}`, close);
+      const edited = drafts.map((d) => ({ ...d, text: panel.querySelector(`[name="message-${CSS.escape(d.supplierId)}"]`)?.value ?? d.text }));
+      const asking = edited.some((d) => d.approval?.needed && d.approval.state === "none");
+      const ok = asking ? await done(await actions.askApproval(edited), `${vm.rfqNo} · Plan sent to the Manager for approval`, close)
+        : await done(await actions.sendRound(edited), `${vm.rfqNo} · Round ${vm.stage.nextRound} sent to ${plural(edited.length, "supplier")}`, close);
       if (!ok) event.target.disabled = false;
     };
+  };
+  const formPanel = (markup, opener, submit, notice = "That was not saved.") => {
+    const { panel, close } = openPanel(host, markup, opener);
+    const form = panel.querySelector("form");
+    const note = panel.querySelector("[data-panel-notice]");
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const result = await submit(form);
+      if (!result.ok) { if (note) note.textContent = result.error || notice; return; }
+      close();
+      UI.toast(result.message || `${vm.rfqNo} · Saved`, "success");
+      if (reload) await reload();
+    });
+    return { panel, form };
+  };
+  const late = (button) => {
+    const row = vm.rounds?.find((r) => r.id === button.dataset.neg2Late);
+    if (!row) return;
+    const { form } = formPanel(lateReplyPanelHtml(vm, row), button, async (f) => {
+      const action = f.elements.action.value;
+      const entered = Object.fromEntries(row.lines.map((line) => [line, f.elements[`p${line}`].value]).filter(([, v]) => v));
+      if (action === "revise" && Object.keys(entered).length !== row.lines.length) return { ok: false, error: "Enter the revised price of every item." };
+      const days = (name) => (action === "revise" && f.elements[name].value ? { [name]: Number(f.elements[name].value) } : {});
+      const result = await actions.recordLate(row.id, { action, prices: action === "revise" ? entered : {}, how: f.elements.how.value, note: f.elements.note.value, ...days("delivery_days"), ...days("payment_days") });
+      return result.ok ? { ...result, message: `${vm.rfqNo} · Reply of ${row.name} recorded` } : result;
+    });
+    const prices = form.querySelector("[data-neg2-late-prices]");
+    form.elements.action.onchange = () => { prices.hidden = form.elements.action.value !== "revise"; };
+  };
+  const walk = (button) => {
+    const found = vm.items.find((i) => i.id === button.dataset.neg2Walk);
+    if (!found) return;
+    formPanel(walkAwayPanelHtml(vm, found), button, async (f) => {
+      const reason = f.elements.reason.value.trim();
+      if (!reason) return { ok: false, error: "Say why the walk-away is changed." };
+      const result = await actions.changeWalkAway(found.id, f.elements.price.value, reason);
+      return result.ok ? { ...result, message: `${vm.rfqNo} · Walk-away of ${found.name} changed` } : result;
+    });
+  };
+  const terms = async (button) => {
+    const decision = button.dataset.neg2Terms;
+    if (decision === "reject" && !(await UI.confirmAction({ title: "Reject the delivery and payment terms?", confirmLabel: "Reject",
+      message: "The supplier's revised prices go with them: its last quote stays as it was.", danger: true }))) return;
+    button.disabled = true;
+    if (!(await done(await actions.decideTerms(button.dataset.offer, decision), `${vm.rfqNo} · Terms ${decision}ed`))) button.disabled = false;
   };
   const award = (opener) => {
     const plan = ui.custom ? planPreview(vm, ui.custom.picks) : vm.award.plan;
@@ -862,13 +1037,21 @@ export function mount(host, vm, actions = stubActions, reload = null) {
   };
   host.onclick = (event) => {
     const hit = (selector) => event.target.closest(selector);
-    if (hit("[data-neg2-draft]")) draft(hit("[data-neg2-draft]"));
+    if (hit("[data-neg2-draft]")) void draft(hit("[data-neg2-draft]"));
+    else if (hit("[data-neg2-late]")) late(hit("[data-neg2-late]"));
+    else if (hit("[data-neg2-walk]")) walk(hit("[data-neg2-walk]"));
+    else if (hit("[data-neg2-terms]")) void terms(hit("[data-neg2-terms]"));
+    else if (hit("[data-neg2-approve]")) {
+      const button = hit("[data-neg2-approve]");
+      button.disabled = true;
+      void actions.approvePlan(button.dataset.neg2Approve).then(async (res) => { if (!(await done(res, `${vm.rfqNo} · Plan approved`))) button.disabled = false; });
+    }
     else if (hit("[data-neg2-award]")) award(hit("[data-neg2-award]"));
     else if (hit("[data-neg2-change]")) change(hit("[data-neg2-change]"));
     else if (hit("[data-neg2-use-suggestion]")) {
       const button = hit("[data-neg2-use-suggestion]");
       button.disabled = true;
-      void actions.useSuggestion(button.dataset.neg2UseSuggestion).then((res) => done(res, `${vm.rfqNo} · Suggestion applied`));
+      void actions.useSuggestion(button.dataset.neg2UseSuggestion).then(async (res) => { if (!(await done(res, `${vm.rfqNo} · Suggestion applied`))) button.disabled = false; });
     }
   };
   host.onchange = (event) => {
