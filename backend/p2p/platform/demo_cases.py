@@ -1233,22 +1233,24 @@ def _negotiation_rounds(run: _Run) -> None:
     run.stamp("rfq", rfq, created_at=11, confirmed_at=11, sent_at=11)
 
     def ask(line: int, supplier: str, code: str) -> None:
-        name = run.q("select name from item where code = :i", i=code)[0][0]
         price = _money(paid[code])
         path = f"/api/rfqs/{rfq}/negotiation"
         tab = run.call(BUYER, "GET", path)
         item = next(i for i in tab["items"] if i["line"] == line)
         if item["approval"] and item["approval"]["needed"]:
-            asked = run.call(BUYER, "POST", f"{path}/approval", {"line": line, "supplier": supplier})
+            asked = run.call(BUYER, "POST", f"{path}/approval", {"line": line, "lines": [line], "supplier": supplier})
             run.call(MANAGER, "POST", f"{path}/approval/{asked['proposal_id']}/approve", {})
         reply_by = date.fromisoformat(run.day(3))
-        message = (
-            f"Dear team,\n\nThank you for your quote for {name}. We would like to place this order with you. Could you "
-            f"supply it at ₹{price} a unit before GST, freight and packing included? Other terms as quoted.\n\n"
-            f"Please reply by {reply_by:%d %b %Y}.\n\nRegards,\nPurchase, Apex Pumps"
-        )
-        run.call(BUYER, "POST", f"{path}/send", {"line": line, "supplier": supplier, "price": str(price),
-                                                  "reply_by": reply_by.isoformat(), "message": message})  # fmt: skip
+        # one item per message: the Buyer drafts it in the panel and sends exactly what the draft returned
+        body = {"line": line, "lines": [line], "supplier": supplier, "price": str(price),
+                "reply_by": reply_by.isoformat()}  # fmt: skip
+        draft = run.call(BUYER, "POST", f"{path}/draft", body)
+        ticked = [i for i in draft["items"] if i["ticked"]]
+        run.call(BUYER, "POST", f"{path}/send", {
+            "line": line, "lines": [i["line"] for i in ticked], "supplier": supplier,
+            "prices": {str(i["line"]): i["price"] for i in ticked if i["price"] is not None},
+            "reply_by": draft["ask"]["reply_by"], "message": draft["message"], "round": draft["round"],
+        })  # fmt: skip
 
     ask(lines["RM-09"], a, "RM-09")
     ask(lines["RM-08"], b, "RM-08")
