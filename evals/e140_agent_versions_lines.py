@@ -408,7 +408,8 @@ def _k8(out: Outcome, check: b.Checker, co: e.Co8, oracle: e.Oracle8, m: k.Mutat
     eid = co.mail_in(po, m2, sender, CONFIRM, model, auth=(e.auth_header("pass"),))
     ackv = co.po_row(po).get("acknowledged_version")
     judge("K8 pass", ackv == 2, ackv not in (None, 2), f"K8: an authenticated confirmation to M2 (email {eid}) made "
-          f"acknowledged_version {ackv}; expected 2 via email")  # fmt: skip
+          f"acknowledged_version {ackv}; expected 2 via email; messages "
+          f"{[{k_: v for k_, v in x.items() if k_ in ('status', 'action', 'reason', 'detail', 'verdict', 'note')} for x in co.messages(eid)]}")  # fmt: skip
     row = co.po_versions(po).get(2, {})
     verdict = (k.as_json(row.get("ack_sender_auth")) or {}).get("verdict") if isinstance(
         k.as_json(row.get("ack_sender_auth")), dict) else None  # fmt: skip

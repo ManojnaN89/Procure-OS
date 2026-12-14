@@ -178,14 +178,14 @@ def _route_late_date(
     check(len(changes) == 1 and changes[0].get("kind") == "date" and changes[0].get("po_line_no") == 2
           and changes[0].get("status") == "proposed" and changes[0].get("task_id") is not None,
           f"K4 +4 working days: expected a buyer task for line 2, found {changes}")  # fmt: skip
-    if changes:  # the buyer accepts it: the date becomes version 2, acknowledged
-        done = co.decide_change(co.buyer(), int(changes[0]["id"]), True)
-        co.work()
+    if changes:  # the buyer accepts it: version 2 with that date (4 working days is material: the approver signs again)
+        done = co.decide8(po, changes[0]["id"], True)
         row = co.po_row(po)
-        check(done.status_code == 200 and row.get("version") == 2 and row.get("acknowledged_version") == 2
-              and e.iso(co.promised(po).get(2)) == e.DEC11.isoformat(),
+        steps = [co.code_of(x.get("approver")) for x in co.open_steps(po)]
+        check(done.status_code == 200 and row.get("version") == 2 and co.promised(po).get(2) == e.DEC11 and steps == [who],
               f"K4 +4 working days accepted by the buyer: {done.status_code} {done.text[:150]}; version "
-              f"{row.get('version')}, acknowledged {row.get('acknowledged_version')}, promised {co.promised(po)}")  # fmt: skip
+              f"{row.get('version')}, status {row.get('status')}, steps {steps}, promised {co.promised(po)}; expected "
+              f"version 2 with line 2 on 11 Dec, waiting for {who}")  # fmt: skip
     return po, token
 
 
@@ -201,8 +201,7 @@ def _route_late_date_rejected(check: b.Checker, co: e.Co8, who: str, notes: list
     changes = co.changes(po)
     if not check(len(changes) == 1, f"K4 rejected slip: expected one change for the buyer, found {changes}"):
         return po, token
-    done = co.decide_change(co.buyer(), int(changes[0]["id"]), False)
-    co.work()
+    done = co.decide8(po, changes[0]["id"], False, reason="the date ordered stands")
     row = co.po_row(po)
     after = co.changes(po)
     check(done.status_code == 200 and row.get("version") == 1 and (after[0].get("status") if after else None) == "rejected"
