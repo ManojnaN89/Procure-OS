@@ -404,17 +404,6 @@ def _serials(db: Session, item_code: str, ln: LineIn, *, as_of: date) -> list[st
     return numbers
 
 
-def _purchase_manager_login(db: Session, tenant: str) -> int | None:
-    """The first active Purchase Manager with a login, the chain a receipt case escalates to."""
-    for (code,) in db.execute(
-        text("select code from org_user where active and lower(designation) = 'purchase manager' order by code")
-    ).all():
-        uid = notifications.login_of(db, tenant, str(code))
-        if uid is not None:
-            return uid
-    return None
-
-
 def open_excess(db: Session, gr_no: str, line_no: int, qty: Decimal, uom: str | None, hold_id: int | None) -> int:
     """One `receipt_excess` row, waiting for the buyer. The caller commits."""
     return int(
@@ -455,7 +444,7 @@ def excess_task(
         title=title,
         assignee=assignee,
         sla_hours=SLA_HOURS,
-        escalation_chain=[x for x in [_purchase_manager_login(db, tenant)] if x],
+        escalation_chain=notifications.purchase_manager_chain(db, tenant, never=assignee),
         payload={
             "gr_no": gr_no,
             "po_no": po["no"],

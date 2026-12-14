@@ -59,16 +59,6 @@ def buyer_of(db: Session, tenant: str, rfq_no: str) -> int:
     return found if found is not None else users.first_with_role(db, "Buyer")
 
 
-def _purchase_manager(db: Session, tenant: str) -> list[int]:
-    for (code,) in db.execute(
-        text("select code from org_user where active and lower(designation) = 'purchase manager' order by code")
-    ).all():
-        uid = notifications.login_of(db, tenant, str(code))
-        if uid is not None:
-            return [uid]
-    return []
-
-
 # ---- extending ------------------------------------------------------------------------------------------------------
 
 
@@ -279,8 +269,9 @@ def _open_case(db: Session, tenant: str, rfq_no: str, due: date, comp: Any) -> i
         reason=f"{count(k, 'quote')} counted at closing; {comp.min_quotes} wanted",
     )  # fmt: skip
     db.commit()
+    buyer = buyer_of(db, tenant, rfq_no)
     return tasks.create_task(
-        db, tenant, kind=NO_RESPONSE, title=title, assignee=buyer_of(db, tenant, rfq_no),
-        sla_hours=NO_RESPONSE_SLA_HOURS, escalation_chain=_purchase_manager(db, tenant), payload=payload,
+        db, tenant, kind=NO_RESPONSE, title=title, assignee=buyer, sla_hours=NO_RESPONSE_SLA_HOURS,
+        escalation_chain=notifications.purchase_manager_chain(db, tenant, never=buyer), payload=payload,
         actor=ACTOR, email=False,
     )  # fmt: skip

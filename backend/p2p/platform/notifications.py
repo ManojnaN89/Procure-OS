@@ -6,7 +6,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from p2p.formulas.calendar import business_now
-from p2p.platform import audit, email_layout, emails, outbox, public_url, routing, tenants, users, worker
+from p2p.platform import audit, email_layout, emails, outbox, permissions, public_url, routing, tenants, users, worker
 from p2p.platform.control_models import AppUser
 from p2p.platform.sod import Actor, user
 
@@ -18,6 +18,22 @@ def login_of(db: Session, tenant: str, org_code: str | None) -> int | None:
         return None
     email = db.execute(text("select email from org_user where code = :c and active"), {"c": org_code}).scalar()
     return users.user_id_by_email(tenant, str(email), active_only=True) if email else None
+
+
+MANAGER_PERMISSION = "team.reassign"  # what makes someone the purchase manager when no one has the title
+
+
+def purchase_manager_chain(db: Session, tenant: str, *, never: int | None = None) -> list[int]:
+    """Who a stuck purchase task escalates to: the first active person titled Purchase Manager who has a login, else the
+    logins whose role may move purchase work between buyers (the Manager role, as the company configures it). Never
+    `never` (the task's own owner). Empty when nobody qualifies."""
+    for (code,) in db.execute(
+        text("select code from org_user where active and lower(designation) = 'purchase manager' order by code")
+    ).all():
+        uid = login_of(db, tenant, str(code))
+        if uid is not None and uid != never:
+            return [uid]
+    return [uid for uid in sorted(permissions.holders(db, MANAGER_PERMISSION) - {never}) if users.is_active(uid)]
 
 
 def email_of(user_id: int) -> str | None:
