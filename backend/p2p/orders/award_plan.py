@@ -29,7 +29,7 @@ def open_lines(lines: Sequence["LineComparison"]) -> list["LineComparison"]:
 
 def items_of(lines: Sequence["LineComparison"], inputs: Inputs, walk: Mapping[int, Decimal]) -> list[sel.PlanItem]:
     return [
-        sel.PlanItem(x.rfq_line_no, x.name, inputs[x.rfq_line_no][0], tuple(inputs[x.rfq_line_no][1]),
+        sel.PlanItem(x.rfq_line_no, x.name or f"line {x.rfq_line_no}", inputs[x.rfq_line_no][0], tuple(inputs[x.rfq_line_no][1]),
                      walk.get(x.rfq_line_no))
         for x in lines
     ]  # fmt: skip

@@ -8,6 +8,8 @@ The worked example is the owner's copper, bearing and gasket (Shree, Pune and De
 import json
 from datetime import date, datetime, time
 from decimal import Decimal
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from sqlalchemy import text
@@ -17,7 +19,7 @@ from test_sourcing import Outbox, _auto_send, _request, _source, db, outbox  # n
 
 from p2p.formulas import selection as sel
 from p2p.formulas.calendar import IST
-from p2p.orders import autopilot_release, quotes, selection_rule
+from p2p.orders import autopilot_release, award_plan, quotes, selection_rule
 from p2p.orders import service as ordering
 from p2p.platform import proposals, sod
 from p2p.sourcing import award_walk_away, negotiation_walk_away
@@ -106,6 +108,18 @@ def test_each_item_at_its_cheapest_price_would_cost_more_because_pune_adds_a_thi
 
     assert got.cheapest is not None and got.cheapest.total == D("232050.00") and got.cheapest.orders == 3
     assert [got.cheapest.of_item(n)[0][0] for n in (1, 2, 3)] == ["SH", "PU", "DE"]
+
+
+def test_a_line_with_no_name_is_called_by_its_number_in_the_reason_there_is_no_plan() -> None:
+    line: Any = SimpleNamespace(rfq_line_no=4, name=None)  # an RFQ line typed without a name
+    items = award_plan.items_of(
+        [line], {4: (D(10), [offer("SH", "50")])}, {4: D(40)}
+    )  # 50 is above its walk-away of 40
+
+    got = sel.plan_award(items, TERMS)
+
+    assert got.recommended is None
+    assert got.reason == "No plan: line 4 has no price inside its walk-away"
 
 
 def test_no_single_supplier_is_allowed_after_round_two() -> None:
