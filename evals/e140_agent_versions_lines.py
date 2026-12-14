@@ -223,10 +223,7 @@ def _k5c_order(check: b.Checker, co: e.Co8, notes: list[str]) -> tuple[str, dict
     reqs = [x[0] for x in co.q(
         "select distinct mb.request_no from material_request_buy mb join material_request_line l on l.id = mb.mr_line_id "
         "join material_request mr on mr.no = l.mr_no where mr.order_no = :o and l.item_code = 'RM-03'", o=mo)]  # fmt: skip
-    if not check(len(reqs) == 1, f"K5c set-up: {mo}'s RM-03 is bought on requests {reqs}; expected one (Q17 cover); "
-                 f"MRs {co.q('select no, status, reserved_qty from material_request m left join (select mr_no, sum(reserved_qty) reserved_qty from material_request_line group by mr_no) l on l.mr_no = m.no where m.order_no = :o', o=mo)} "
-                 f"demand {co.q('select id, status, disposition, source_kind from autopilot_demand_line order by id desc limit 6')} "
-                 f"checks {co.q('select mr_no, status from stock_check order by id desc limit 6')}",
+    if not check(len(reqs) == 1, f"K5c set-up: {mo}'s RM-03 is bought on requests {reqs}; expected one (Q17 cover)",
                  "medium"):  # fmt: skip
         return "", {}
     req = reqs[0]
@@ -290,7 +287,8 @@ def _k5(check: b.Checker, co: e.Co8, m: k.Mutations, judge: Judge, model: aif.Mo
     want = {1: e.DEC7, 2: e.DEC10, 3: e.DEC14}  # 7 -> 10 Dec: 3 working days, within the allowance
     m.case("every_line_moved", "K5 a date for line 2 only", got, want, {1: e.DEC10, 2: e.DEC10, 3: e.DEC10})
     judge("K5", got == want, got != want and got != before, f"K5: after the mail naming RM-03 (email {eid}) the promised "
-          f"dates are {got}; only line 2 moves 7 -> 10 Dec (DF-27): {want}")  # fmt: skip
+          f"dates are {got}; only line 2 moves 7 -> 10 Dec (DF-27): {want}; messages "
+          f"{[{k_: v for k_, v in x.items() if k_ in ('status', 'action', 'reason', 'detail')} for x in co.messages(eid)]}")  # fmt: skip
     rows = [(int(x.get("po_line_no") or 0), b.day(x.get("promised_date")), x.get("po_version"), x.get("source"))
             for x in co.commitments(po, cm)]  # fmt: skip
     detail(rows == [(2, e.DEC10, 1, "agent_date")], f"K5: new po_commitment rows {rows}; expected one: line 2, 10 Dec, "

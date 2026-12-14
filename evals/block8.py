@@ -825,16 +825,24 @@ class Co8(t.Co7):
         msg.set_content(body)
         if model is None:
             email_id = aif.ingest(self, msg.as_bytes())
-            self.work()
-            aif.run_jobs(self.slug, ["supplier_message"])
-            self.work()
+            self._read_on_the_pinned_day()
             return email_id
         with aif.no_live_models(model):
             email_id = aif.ingest(self, msg.as_bytes())
-            self.work()
-            aif.run_jobs(self.slug, ["supplier_message"])
-            self.work()
+            self._read_on_the_pinned_day()
         return email_id
+
+    def _read_on_the_pinned_day(self) -> None:
+        """The worker reads the mail on the scenario's business day: the job is brought back to that day (its own clock
+        is later than every day of the walk), so a date the supplier gives is judged against that day, not the machine's."""
+        from block0d import control_write
+        from p2p.formulas.calendar import business_today
+
+        at = datetime.combine(business_today(), time(10), tzinfo=IST)
+        control_write("update job set run_at = :a where tenant_slug = :t and kind = 'supplier_message' and status = 'queued'",
+                      a=at, t=self.slug)  # fmt: skip
+        aif.run_jobs(self.slug, ["supplier_message"], now=at + timedelta(minutes=1))
+        self.work()
 
 
 def auth_header(result: str, domain: str = "deccancastings.example", server: str = AUTHSERV) -> str:
