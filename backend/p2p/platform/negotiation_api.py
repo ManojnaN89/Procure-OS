@@ -9,10 +9,12 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.formulas.calendar import business_now, business_today
+from p2p.orders import quotes
 from p2p.platform import emails, permissions, proposals, routing
 from p2p.platform.permissions import PermissionDenied, reads, require
 from p2p.platform.sod import user
 from p2p.sourcing import negotiation_ask as ask
+from p2p.sourcing import negotiations
 from p2p.sourcing import negotiation_map
 from p2p.sourcing import negotiation_walk_away as walk_away
 
@@ -72,6 +74,28 @@ def send(no: str, payload: ask.AskSend, db: Db, ctx: Sender) -> dict[str, Any]:
         raise _fail(db, exc) from None
     emails.commit_and_send(db)
     return done
+
+
+@router.post("/rfqs/{no}/negotiation/offers/{offer_id}/late-reply")
+def late_reply(no: str, offer_id: int, payload: negotiations.LateReply, db: Db, ctx: Sender) -> dict[str, Any]:
+    """The buyer records a supplier's reply that came after the deadline (by email or phone), until the RFQ is awarded."""
+    _rfq(db, no)
+    try:
+        entry = negotiations.BuyerEntry(payload.how, payload.note.strip())
+        quote_no = negotiations.record_late(db, no, offer_id, payload, entry, user(ctx.user_id), business_now())
+    except negotiations.NegotiationError as exc:
+        db.rollback()
+        raise HTTPException(exc.status, str(exc)) from None
+    except quotes.QuoteInputError as exc:
+        db.rollback()
+        raise HTTPException(422, str(exc)) from None
+    except quotes.QuoteError as exc:
+        db.rollback()
+        raise HTTPException(409, str(exc)) from None
+    db.commit()
+    if quote_no:
+        quotes.after_portal_quote(db, no)
+    return {"quote_no": quote_no, "response": payload.action}
 
 
 @router.post("/rfqs/{no}/negotiation/walk-away")

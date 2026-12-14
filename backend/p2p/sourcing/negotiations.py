@@ -2,9 +2,10 @@
 
 import json
 import re
+from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 from sqlalchemy import text
@@ -43,6 +44,21 @@ class CounterOffer(BaseModel):
 class Answer(BaseModel):
     action: str
     prices: dict[int, Decimal] = Field(default_factory=dict, max_length=500)
+
+
+class LateReply(Answer):
+    """What the buyer types in for a reply that came after the deadline."""
+
+    how: Literal["email", "phone", "other"] = "email"
+    note: str = Field(default="", max_length=500)
+
+
+@dataclass(frozen=True)
+class BuyerEntry:
+    """A reply the buyer records for the supplier because it came after the deadline (by email or phone)."""
+
+    how: str
+    note: str
 
 
 def _price(value: Decimal) -> Decimal:
@@ -351,11 +367,12 @@ def respond(
     actor: Actor,
     now: datetime,
     *,
-    address: str,
-    contact: int,
+    address: str | None = None,
+    contact: int | None = None,
     email_id: int | None = None,
     auth: dict[str, Any] | None = None,
     received_on: date | None = None,
+    entry: BuyerEntry | None = None,
 ) -> str | None:
     offer = (
         db.execute(
@@ -375,7 +392,12 @@ def respond(
         if email_id is not None and offer["response_email_id"] == email_id:
             return str(offer["response_quote_no"]) if offer["response_quote_no"] else None
         raise NegotiationError("This counter-offer already has a response.")
-    if today > offer["reply_by"] or not quotes.quoted_on_time(db, no, supplier, rfq["due_date"]):
+    late = today > offer["reply_by"]
+    if late and entry is None:
+        raise NegotiationError("This counter-offer has expired. Ask the buyer to open another round.")
+    if entry is not None and not late:
+        raise NegotiationError(f"The supplier can still answer until {offer['reply_by']:%d %b %Y}.")
+    if not quotes.quoted_on_time(db, no, supplier, rfq["due_date"]):
         raise NegotiationError("This counter-offer has expired. Ask the buyer to open another round.")
     if db.execute(
         text("select 1 from rfq_counter_offer where rfq_no = :n and round > :r limit 1"),
@@ -384,6 +406,8 @@ def respond(
         raise NegotiationError("A newer negotiation round has superseded this counter-offer.")
     if answer.action not in ("accept", "revise", "decline") or (answer.prices and answer.action != "revise"):
         raise NegotiationError("Choose Accept, Revise or Decline.", 422)
+    if entry is not None:
+        _not_awarded(db, no, offer["targets"])
     base = _base_quote(db, no, supplier)
     if base["no"] != offer["base_quote_no"]:
         raise NegotiationError("The supplier has a newer quote. Ask the buyer for a fresh counter-offer.")
@@ -394,7 +418,7 @@ def respond(
         prices = {line: _price(price) for line, price in answer.prices.items()}
     quote_no = None
     if answer.action != "decline":
-        quote_no = _revise(db, no, base, prices, actor, now, today, address, contact, email_id, auth)
+        quote_no = _revise(db, no, base, prices, actor, now, today, address, contact, email_id, auth, entry)
     db.execute(
         text(
             "update rfq_counter_offer set response = :a, responded_at = :at, response_quote_no = :q, "
@@ -408,8 +432,58 @@ def respond(
         f"rfq.counter_offer.{answer.action}",
         "rfq",
         no,
-        after={"id": offer_id, "round": offer["round"], "supplier": supplier, "quote": quote_no, "email": email_id},
+        reason=f"Entered by the buyer after the deadline ({entry.how}): {entry.note}".strip() if entry else None,
+        after={"id": offer_id, "round": offer["round"], "supplier": supplier, "quote": quote_no, "email": email_id}
+        | ({"entered_by_buyer": True, "after_deadline": True, "how": entry.how, "note": entry.note} if entry else {}),
     )
+    return quote_no
+
+
+def _not_awarded(db: Session, no: str, targets: dict[str, Any]) -> None:
+    awarded = db.execute(
+        text(
+            "select rfq_line_no from award where rfq_no = :n and status in ('final', 'approved') and lapsed_at is null "
+            "and rfq_line_no = any(:l)"
+        ),
+        {"n": no, "l": [int(line) for line in targets]},
+    ).first()
+    if awarded:
+        raise NegotiationError("An item of this round is already awarded, so a reply can no longer be recorded.")
+
+
+def record_late(
+    db: Session, no: str, offer_id: int, answer: Answer, entry: BuyerEntry, actor: Actor, now: datetime
+) -> str | None:
+    """The buyer records a reply that came after the deadline, until the RFQ is awarded (the RFQ stops being `sent`).
+    The reply is entered under the buyer's login, so the buyer's entry is also the acceptance of what it holds."""
+    if actor.kind != "user":
+        raise NegotiationError("A buyer must record a late reply.", 403)
+    row = db.execute(
+        text(
+            "select r.delivery_location, c.supplier_code from rfq r join rfq_counter_offer c on c.rfq_no = r.no "
+            "where r.no = :n and c.id = :i"
+        ),
+        {"n": no, "i": offer_id},
+    ).first()
+    if row is None:
+        raise NegotiationError("Counter-offer not found.", 404)
+    permissions.need(db, int(actor.id), "rfq.send", location=row[0])
+    quote_no = respond(db, no, row[1], offer_id, answer, actor, now, entry=entry)
+    for draft in db.execute(  # the emailed copy waiting as "Reply to check" is now dealt with
+        text(
+            "select id from quote_draft where rfq_no = :n and supplier_code = :s and status = 'needs_person' "
+            "and problems::text like '%counter-offer has expired%'"
+        ),
+        {"n": no, "s": row[1]},
+    ).scalars().all():  # fmt: skip
+        db.execute(
+            text(
+                "update quote_draft set status = 'dismissed', decided_by = :by, decided_at = :at, decision_note = :note "
+                "where id = :i"
+            ),
+            {"by": f"user:{actor.id}", "at": now, "i": draft, "note": f"Recorded by the buyer as the reply to offer {offer_id}"},
+        )
+        audit.record(db, actor, "quote_draft.dismiss", "quote_draft", draft, reason=f"recorded as the reply to offer {offer_id}")
     return quote_no
 
 
@@ -421,10 +495,11 @@ def _revise(
     actor: Actor,
     now: datetime,
     today: date,
-    address: str,
-    contact: int,
+    address: str | None,
+    contact: int | None,
     email_id: int | None,
     auth: dict[str, Any] | None,
+    entry: BuyerEntry | None = None,
 ) -> str:
     lines = []
     for row in _lines(db, base["no"]):
@@ -467,7 +542,7 @@ def _revise(
         base["supplier_code"],
         lines,
         **header,
-        channel="email" if email_id else "portal",
+        channel="entered" if entry else "email" if email_id else "portal",
         email_id=email_id,
         contact_id=contact,
         sender_address=address,

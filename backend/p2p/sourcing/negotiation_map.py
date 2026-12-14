@@ -361,12 +361,13 @@ def _answer(row: dict[str, Any]) -> str:
 
 
 def _round_rows(db: Session, no: str, qty: dict[int, Decimal], history: list[dict[str, Any]],
-                names: dict[str, str]) -> list[dict[str, Any]]:  # fmt: skip
+                names: dict[str, str], *, can_record: bool) -> list[dict[str, Any]]:  # fmt: skip
     base = {
         r[0]: r[1]
         for r in db.execute(text("select id, base_quote_no from rfq_counter_offer where rfq_no = :n"), {"n": no})
     }
     rows = []
+    latest = max((r["round"] for r in history), default=0)
     for row in history:
         moved, total = 0, Decimal(0)
         if row["response_quote_no"]:
@@ -382,7 +383,9 @@ def _round_rows(db: Session, no: str, qty: dict[int, Decimal], history: list[dic
             "sent": _day(row["sent_at"].date() if row["sent_at"] else None),
             "answered": _day(row["responded_at"].date() if row["responded_at"] else None),
             "answer": _answer(row), "status": row["status"], "asked": len(row["targets"]), "moved": moved,
-            "moved_value": _s(total) if moved else None,
+            "moved_value": _s(total) if moved else None, "id": row["id"], "reply_by": row["reply_by"].isoformat(),
+            "lines": [int(k) for k in row["targets"]],
+            "can_record_late": can_record and row["status"] == "expired" and row["round"] == latest,
         })  # fmt: skip
     return rows
 
@@ -501,7 +504,7 @@ def build(db: Session, no: str, today: date, *, can_send: bool) -> dict[str, Any
                 moved_total += Decimal(lane["moved"]["value"])
                 moved_items.add(item["line"])
     names = {o.supplier_code: o.supplier_name for ln in comp.lines for o in ln.offers}
-    round_rows = _round_rows(db, no, qty, history, names)
+    round_rows = _round_rows(db, no, qty, history, names, can_record=can_send and rfq["status"] == "sent")
     first_on = db.execute(
         text("select min(received_on) from quote where rfq_no = :n and revision = 1"), {"n": no}
     ).scalar()
