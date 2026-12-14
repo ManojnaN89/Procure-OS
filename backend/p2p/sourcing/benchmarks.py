@@ -318,8 +318,9 @@ def conversions(db: Session, item: str) -> dict[tuple[str, str], Decimal]:
 
 def as_rule(r: dict[str, Any]) -> rules.Benchmark:
     return rules.Benchmark(
-        int(r["id"]), Decimal(r["price"]), str(r["uom"]), r["effective_date"], r["region_code"], str(r["status"])
-    )
+        int(r["id"]), Decimal(r["price"]), str(r["uom"]), r["effective_date"], r["region_code"], str(r["status"]),
+        str(r["basis"]),
+    )  # fmt: skip
 
 
 def records(

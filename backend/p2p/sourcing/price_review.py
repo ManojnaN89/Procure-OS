@@ -233,7 +233,8 @@ class Markets:
 
 def counting_markets(db: Session, item: str, uom: str, scope: Scope, on: date, max_age_days: int) -> Markets:
     """The benchmarks of an item that count as market evidence for a price in `uom` within `scope` (D41: verified,
-    fresh, in region, in a convertible unit), with their prices in that unit."""
+    fresh, in region, in a convertible unit, on the delivered basis of a landed quote price; an ex-works one is left out
+    with its reason in `described`, never converted), with their prices in that unit."""
     rows = benchmarks.records(db, item=item)
     described = benchmarks.described(db, rows, on=on, max_age_days=max_age_days, scope=scope, uom=uom)
     conv = benchmarks.conversions(db, item)
