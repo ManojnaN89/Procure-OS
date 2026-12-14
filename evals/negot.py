@@ -1025,10 +1025,10 @@ def spec_scene(
     gate_limits(sc)
     if stage >= 1:
         send_round(co, sc)
-        _answer_round(co, sc, ROUND1, extra)
+        _answer_round(co, sc, ROUND1, extras)
     if stage >= 2:
         send_round(co, sc)
-        _answer_round(co, sc, ROUND2, extra)
+        _answer_round(co, sc, ROUND2, extras)
     return sc
 
 
@@ -1083,7 +1083,7 @@ def audit_message(
 
 
 def supplier_names(co: Apex) -> dict[str, str]:
-    return {r[0]: r[1] for r in co.q("select code, name from supplier")}
+    return {r[0]: r[1] for r in co.q("select code, coalesce(trade_name, legal_name) from supplier")}
 
 
 def mails_to(

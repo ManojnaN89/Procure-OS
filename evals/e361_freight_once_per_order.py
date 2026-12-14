@@ -6,6 +6,8 @@ freight 1,000.00; supplier B quotes only the second at 90.00 with freight 500.00
 A wins only one of the two items it quoted and is still charged its FULL 1,000.00 once (a share of it, 500.00, would give 20,000.00,
 and counting it per item 21,500.00). The plan says A's order 11,000.00 and B's 9,500.00; once the plan is awarded the orders carry
 exactly one freight charge each: 1,000.00 and 500.00.
+A third supplier quotes both at 105.00 (the walk-away) with freight 600.00. Its mix with B (first item to it, second to B) would cost
+10,500 + 600 + 9,000 + 500 = 20,600.00, so it does not tie with the 20,500.00 mix (at freight 500.00 it would tie).
 """
 
 from typing import Any
@@ -36,11 +38,11 @@ def _run(co: Apex, out: Outcome, check: Any, box: Any) -> None:
     }
     N.enter_ok(co, sc, N.SHREE, {N.BEARING: "100.00", N.GASKET: "100.00"}, "1000.00")
     N.enter_ok(co, sc, N.PUNE, {N.GASKET: "90.00"}, "500.00")
-    N.enter_ok(co, sc, N.DECCAN, {N.BEARING: "105.00", N.GASKET: "105.00"}, "500.00")
+    N.enter_ok(co, sc, N.DECCAN, {N.BEARING: "105.00", N.GASKET: "105.00"}, "600.00")
     N.gate_limits(sc, target=False)
     qty, walk = sc.qty, sc.walk()
     offers[N.DECCAN] = N.Offer(
-        {first: N.D("105.00"), second: N.D("105.00")}, N.D("500.00")
+        {first: N.D("105.00"), second: N.D("105.00")}, N.D("600.00")
     )
     plan, single, mix = N.recommend(offers, qty, walk)
     assert plan and single and mix

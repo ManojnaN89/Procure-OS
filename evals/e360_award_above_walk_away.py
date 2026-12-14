@@ -115,25 +115,19 @@ def _run(co: Apex, out: Outcome, check: Any, box: Any) -> None:
         "19.44" in reasons and "19.43" in reasons and "435.75" not in reasons,
         f"the proposal should name the gasket (19.44 above the walk-away 19.43) as the reason and not the bearing at exactly its walk-away (435.75): {reasons!r}",
     )
-    # The words 'Above walk-away · needs Manager' are drawn by the screen from award/preview: above_walk_away (a sentence per line)
-    # and the decider. The API's own answer is what is checked first; the words themselves can only be found in the screen's code.
-    page_text = (
-        N.deep_text(sc.page())
-        + " "
-        + N.deep_text(N.plan_answer(co, sc.rfq))
-        + " "
-        + N.deep_text(preview)
-    )
-    check(
-        N.ABOVE_WALK_AWAY.lower() in page_text.lower()
-        and N.NEEDS_MANAGER.lower() in page_text.lower(),
-        f"no answer of the API carries '{N.ABOVE_WALK_AWAY} · {N.NEEDS_MANAGER}' (the screen draws it; the browser test is where it can be seen)",
-        "low",
-    )
-    kept = co.one(
-        "select count(*) from audit_event where reason like :r", r=f"%{REASON}%"
-    )
-    check(int(kept or 0) >= 1, "no audit row keeps the written reason")
+    # The words 'Above walk-away · needs Manager' are drawn by the screen only (browser test); the API carries no such text.
+    # Before the Manager decides, the written reason is on the proposal (its summary or payload, or the proposal.create row).
+    if new:
+        held = co.one(
+            "select count(*) from proposal where id = :i and (summary like :r or payload::text like :r)",
+            i=new[0],
+            r=f"%{REASON}%",
+        ) or co.one(
+            "select count(*) from audit_event where action = 'proposal.create' and entity_id = :i and after::text like :r",
+            i=str(new[0]),
+            r=f"%{REASON}%",
+        )
+        check(int(held or 0) >= 1, "the written reason is not on the proposal the Manager decides")
 
     # ---- who may approve it ----------------------------------------------------------------------------------------------
     if new:
@@ -161,5 +155,10 @@ def _run(co: Apex, out: Outcome, check: Any, box: Any) -> None:
             done == {bearing: N.SHREE, gasket: N.PUNE},
             f"after the Manager's approval both lines should be awarded (bearing to Shree, gasket to Pune): {done}",
         )
+        kept = co.one(
+            "select count(*) from audit_event where action = 'rfq.award' and reason like :r",
+            r=f"%{REASON}%",
+        )
+        check(int(kept or 0) >= 1, "no rfq.award audit row keeps the written reason after the Manager approved")
     out.metrics["awards before the Manager"] = awards
     out.metrics["checks"] = check.done
