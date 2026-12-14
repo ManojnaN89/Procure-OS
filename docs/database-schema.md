@@ -297,7 +297,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **model_cache** · request_hash* text, response jsonb, created_at timestamptz
 
-**model_call** · id* bigint, at timestamptz, step text, provider? text, model? text, prompt_version? text, tokens_in int, tokens_out int, cost_usd num, ms int, attempts int, outcome text, error? text, request_hash? text, masked? jsonb, run_id? int, capability? text, user_id? int, workflow_id? int, entity? text, entity_id? text, provider_attempts? jsonb
+**model_call** · id* bigint, at timestamptz, step text, provider? text, model? text, prompt_version? text, tokens_in int, tokens_out int, cost_usd num, ms int, attempts int, outcome text, error? text, request_hash? text, masked? jsonb, run_id? int, capability? text, user_id? int, workflow_id? int, entity? text, entity_id? text, provider_attempts? jsonb, web_searches int
 
 **mrp_exception** · id* bigint, run_id bigint, line_no int, item_code text, location text, source_ref text, kind text, qty num, uom text, current_due_on date, target_due_on? date, firm bool, inside_fence bool, policy_revision bigint
 

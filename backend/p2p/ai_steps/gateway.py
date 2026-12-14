@@ -92,6 +92,7 @@ class Completion:
     ms: int
     attempts: int
     cached: bool = False
+    searches: int = 0  # web searches made (billed per search; `model_call.web_searches`)
 
 
 @dataclass(frozen=True)
@@ -487,7 +488,7 @@ class Gateway:
                 estimate = estimate_tokens(" ".join(m["content"] for m in messages)) + max_tokens
                 if db is not None:
                     try:
-                        costs.check_cap(db, provider, model, estimate * SEARCH_RESERVE)
+                        costs.check_cap(db, provider, model, estimate * SEARCH_RESERVE, searches=max_uses)
                     except costs.CostCapReached as exc:
                         last_error, capped = exc, (provider, model)
                         continue
@@ -648,6 +649,7 @@ class Gateway:
                     part.tokens_out,
                     part.cache_write,
                     part.cache_read,
+                    part.searches,
                 )
                 for part in usage
                 if part.billed
@@ -663,6 +665,7 @@ class Gateway:
             cost,
             int((time.monotonic() - started) * 1000),
             attempts,
+            searches=sum(part.searches for part in usage),
         )
 
     def _fail(
@@ -725,8 +728,8 @@ class Gateway:
             text(
                 "insert into model_call (at, step, provider, model, prompt_version, tokens_in, tokens_out, cost_usd, ms, attempts, "
                 "outcome, error, request_hash, masked, run_id, capability, user_id, workflow_id, entity, entity_id,"
-                " provider_attempts) values "
-                "(:at, :s, :p, :m, :pv, :ti, :to, :c, :ms, :a, :o, :e, :h, cast(:mk as jsonb), :run, :cap, :uid, :wf, :ent, :eid, cast(:pa as jsonb))"
+                " provider_attempts, web_searches) values "
+                "(:at, :s, :p, :m, :pv, :ti, :to, :c, :ms, :a, :o, :e, :h, cast(:mk as jsonb), :run, :cap, :uid, :wf, :ent, :eid, cast(:pa as jsonb), :ws)"
             ),
             {
                 **_traced(),
@@ -745,6 +748,7 @@ class Gateway:
                 "h": cache_key,
                 "mk": json.dumps(masked) if masked else None,
                 "pa": json.dumps(provider_attempts) if provider_attempts else None,
+                "ws": done.searches,
             },
         )
         if commit:

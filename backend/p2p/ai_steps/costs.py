@@ -49,6 +49,10 @@ class Price:
     source: str = ""
     cache_write_multiplier: Decimal = Decimal("1.25")
     cache_read_multiplier: Decimal = Decimal("0.1")
+    # Web search is billed per search, on top of tokens. Anthropic's published price is $10 per 1,000 searches
+    # (https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool#usage-and-pricing); it is set in
+    # the `usd_per_1000_searches` column of model_prices.csv, 0 where the model cannot search.
+    usd_per_1000_searches: Decimal = Decimal(0)
 
 
 def _file() -> Path:
@@ -62,7 +66,7 @@ def _row(r: dict[str, str]) -> Price:
         str(r["provider"]), str(r["model"]), date.fromisoformat(str(r["effective_from"])),
         Decimal(str(r["usd_in_per_mtok"])), Decimal(str(r["usd_out_per_mtok"])), str(r.get("plan") or ""),
         str(r.get("source") or ""), Decimal(str(r.get("cache_write_multiplier") or "1.25")),
-        Decimal(str(r.get("cache_read_multiplier") or "0.1")),
+        Decimal(str(r.get("cache_read_multiplier") or "0.1")), Decimal(str(r.get("usd_per_1000_searches") or "0")),
     )  # fmt: skip
 
 
@@ -99,8 +103,9 @@ def cost(
     tokens_out: int,
     cache_write: int = 0,
     cache_read: int = 0,
+    searches: int = 0,
 ) -> Decimal:
-    """US dollars for one call, to 6 places (0 for a model with no price)."""
+    """US dollars for one call, to 6 places (0 for a model with no price): tokens, plus web searches at their own price."""
     if p is None:
         return Decimal(0).quantize(PLACES)
     billed_in = (
@@ -109,6 +114,7 @@ def cost(
         + Decimal(cache_read) * p.cache_read_multiplier
     )
     raw = (billed_in * p.usd_in_per_mtok + Decimal(tokens_out) * p.usd_out_per_mtok) / MILLION
+    raw += Decimal(searches) * p.usd_per_1000_searches / 1000
     return raw.quantize(PLACES, rounding=ROUND_HALF_UP)
 
 
@@ -158,8 +164,11 @@ def check_stopped(db: Session, at: datetime | None = None) -> None:
         raise CostCapReached("This month's AI budget has been used up.")
 
 
-def check_cap(db: Session, provider: str, model: str, estimated_tokens: int, *, at: datetime | None = None) -> None:
-    """Raise CostCapReached when this call could take the month past the cap. No cap: nothing to check."""
+def check_cap(
+    db: Session, provider: str, model: str, estimated_tokens: int, *, at: datetime | None = None, searches: int = 0
+) -> None:
+    """Raise CostCapReached when this call could take the month past the cap. No cap: nothing to check. `searches` is
+    the most web searches the call may make (billed on top of the tokens)."""
     limit = cap(db)
     if limit is None:
         return
@@ -171,8 +180,12 @@ def check_cap(db: Session, provider: str, model: str, estimated_tokens: int, *, 
     if p is None:
         raise CostCapReached(f"no price is known for {provider}/{model}, and a monthly AI budget is set")
     worst = cost(
-        Price(p.provider, p.model, p.effective_from, p.usd_out_per_mtok, p.usd_out_per_mtok), estimated_tokens, 0
-    )
+        Price(
+            p.provider, p.model, p.effective_from, p.usd_out_per_mtok, p.usd_out_per_mtok,
+            usd_per_1000_searches=p.usd_per_1000_searches,
+        ),
+        estimated_tokens, 0, searches=searches,
+    )  # fmt: skip
     if spent + worst > limit:
         raise CostCapReached("This call could exceed this month's AI budget.")
 

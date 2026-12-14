@@ -46,6 +46,7 @@ class ModelTokens:
     cache_write: int = 0
     cache_read: int = 0
     billed: bool = True
+    searches: int = 0  # web searches the response reports (billed per search, on top of tokens)
 
     @property
     def total_input(self) -> int:
@@ -76,7 +77,9 @@ class SearchHit:
 
 Messages = list[dict[str, str]]
 FIXED_SEED = 42
-WEB_SEARCH_TOOL = "web_search_20250305"  # the basic tool: its results come back as plain result blocks (no code-run filtering)
+WEB_SEARCH_TOOL = (
+    "web_search_20250305"  # the basic tool: its results come back as plain result blocks (no code-run filtering)
+)
 MAX_PAUSE_RESUMES = 3
 
 
@@ -182,6 +185,7 @@ def _anthropic_tokens(model: str, usage: Any, declined: bool, category: str | No
         usage.cache_creation_input_tokens or 0,
         usage.cache_read_input_tokens or 0,
         billed,
+        getattr(getattr(usage, "server_tool_use", None), "web_search_requests", 0) or 0,  # an iteration has none,
     )
 
 
