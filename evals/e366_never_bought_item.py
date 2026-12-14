@@ -4,7 +4,8 @@ An item with no last paid (an Apex item no order has ever bought; the eval looks
 RFQ of 100, two suppliers quoting 100.00 and 110.00:
 - it goes straight to ONE best-and-final round: the first draft is round 1 and marked final, the mail asks for the page's target
   (which must be one of the quotes, 'the best other quote, as quoted'), never carries the walk-away (target + 5%, half up, which the
-  page shows), and no further round can be drafted; outcomes show after it;
+  page shows), and no further round can be drafted; outcomes show after it. When the target is another supplier's quote the mail
+  asks for 'your best and final price' with NO figure (owner rule: a competitor's price is never sent);
 - with no target either (a single quote, nobody to compare with) the mail asks for 'your best and final price' and carries no figure;
 - a reply after the deadline: the buyer records it (the day pinned after the counter-offer's reply-by date), an audit row says it
   was entered late (after the deadline) by the buyer; after the award a reply can no longer be recorded;
@@ -108,12 +109,22 @@ def _best_and_final(co: Apex, check: Any, box: Any, item: str) -> None:
         check(
             len(got) == 1, f"the final round sent {sup} {len(got)} mails, one is wanted"
         )
-        if got and target is not None:
+        if got:
             body = str(got[0]["body"])
+            others = {N.SHREE: "110.00", N.PUNE: "100.00"}  # the other supplier's quote: never sent
             check(
-                N.figure(body, target),
-                f"the mail to {sup} does not ask for the target {target}",
+                re.search(r"best and final price", body, re.IGNORECASE) is not None,
+                f"the mail to {sup} does not ask for 'your best and final price'",
             )
+            check(
+                not N.figure(body, others[sup]),
+                f"the mail to {sup} carries the other supplier's price {others[sup]}",
+            )
+            if target is not None:
+                check(
+                    not N.figure(body, target),
+                    f"the mail to {sup} carries the target {target}, which is another supplier's quote",
+                )
             if plan.get("walk_away"):
                 check(
                     not N.figure(body, plan["walk_away"]),

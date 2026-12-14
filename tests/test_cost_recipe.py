@@ -211,6 +211,22 @@ def test_a_sign_in_the_quote_is_a_direction() -> None:
 
 
 @pytest.mark.parametrize(
+    ("quote", "pct", "ok"),
+    [
+        ("Wage settlements added 6.0% to labour cost since April.", "6.0", True),
+        ("Labour cost grew 6.0% since April.", "6.0", True),
+        ("Labour cost was reduced by 6.0% since April.", "-6.0", True),
+        ("Wage settlements added 6.0% to labour cost since April.", "-6.0", False),
+    ],
+)
+def test_added_and_reduced_are_directions(quote: str, pct: str, ok: bool) -> None:
+    sources = [{"url": STEEL_URL, "title": "t", "quote": quote}]
+
+    change, why = move_step.check(_answer(change_pct=pct, sources=sources), HITS, SINCE, NOW)
+    assert (change == D(pct).quantize(D("0.01"))) if ok else (change is None and "other way" in why[0])
+
+
+@pytest.mark.parametrize(
     "quote",
     [
         "Steel was 50,000 on 8 May 2026 and 54,000 on 1 November 2026.",  # numbers with no currency or unit

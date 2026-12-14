@@ -111,7 +111,7 @@ def _run(co: Apex, out: Outcome, check: Any, box: Any) -> None:
     )
     rows = shown()
     ex = [b for b in rows if b.get("basis") == "ex_works"]
-    delivered = {str(b["price"]): b for b in rows if b.get("basis") == "delivered"}
+    delivered = {str(N.D(b["price"]).quantize(N.D("0.01"))): b for b in rows if b.get("basis") == "delivered"}
     check(
         len(ex) == 1
         and ex[0].get("counts") is False

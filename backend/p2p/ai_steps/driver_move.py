@@ -48,10 +48,12 @@ HUNDRED = Decimal(100)
 TWO_PLACES = Decimal("0.01")
 
 UP = re.compile(
-    r"\b(rose|risen|up|increase[ds]?|higher|gain(?:ed|s)?|climb(?:ed|s)?|jump(?:ed|s)?|surge[ds]?|hike[ds]?)\b", re.I
+    r"\b(rose|risen|up|increase[ds]?|higher|gain(?:ed|s)?|climb(?:ed|s)?|jump(?:ed|s)?|surge[ds]?|hike[ds]?|add(?:ed|s)?|grew|raised)\b",
+    re.I,
 )
 DOWN = re.compile(
-    r"\b(fell|fallen|down|decrease[ds]?|lower|declin(?:ed|es)|drop(?:ped|s)?|eased|slipp(?:ed|ing)|cut)\b", re.I
+    r"\b(fell|fallen|down|decrease[ds]?|lower|declin(?:ed|es)|drop(?:ped|s)?|eased|slipp(?:ed|ing)|cut|reduce[ds]?|shrank|dipped|trimmed)\b",
+    re.I,
 )
 PERCENT = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)\s*(?:%|per\s?cent\b|percent\b)", re.I)
 SIGNS = {"+": 1, "-": -1, "\u2212": -1, "\u2013": -1}
