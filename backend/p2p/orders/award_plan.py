@@ -35,18 +35,14 @@ def items_of(lines: Sequence["LineComparison"], inputs: Inputs, walk: Mapping[in
     ]  # fmt: skip
 
 
-def terms_of(
-    quote_rows: Sequence[Mapping[str, Any]], inputs: Inputs, charges: Mapping[str, Decimal]
-) -> dict[str, sel.SupplierTerms]:
-    """Each quote's conditions and its charges counted once: with the GST on them when GST is counted (no input credit)."""
-    rate: dict[str, Decimal] = {}
-    for _, offers in inputs.values():
-        for o in offers:
-            rate[o.supplier_code] = max(rate.get(o.supplier_code, D(0)), o.rate_counted)
+def terms_of(quote_rows: Sequence[Mapping[str, Any]], charges: Mapping[str, Decimal]) -> dict[str, sel.SupplierTerms]:
+    """Each quote's conditions and its charges counted once. `charges` is what the comparison already worked out for
+    the quote: its freight shared over its lines, with the GST on each share at that line's own rate when GST is
+    counted (no input credit)."""
     return {
         q["supplier_code"]: sel.SupplierTerms(
             q["supplier_code"],
-            charges[q["supplier_code"]] + round_money(charges[q["supplier_code"]] * rate.get(q["supplier_code"], D(0)) / 100),
+            charges[q["supplier_code"]],
             q.get("min_order_value"),
             bool(q.get("all_or_none")),
             q["supplier_name"],

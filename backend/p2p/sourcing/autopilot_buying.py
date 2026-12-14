@@ -289,11 +289,10 @@ def _send(db: Session, tenant: str, rfq: dict[str, Any], now: datetime, attempt_
 
 def _recommended(line: quotes.LineComparison, walk: Mapping[int, Decimal] | None = None) -> list[tuple[str, Decimal]]:
     if allocation := line.supplier_allocation:
-        return (
-            [(part["supplier_code"], part["qty"]) for part in allocation["parts"]]
-            if allocation["status"] == "ready"
-            else []
-        )
+        parts = [(part["supplier_code"], part["qty"]) for part in allocation["parts"]]
+        if allocation["status"] != "ready" or (walk and award_plan.above_walk_away(line, parts, walk)):
+            return []  # above the walk-away: a buyer's reason and the Manager's approval, never the system's
+        return parts
     if line.split_saves or line.capped:
         return []  # a line that sharing would save on, or that the supplier limit changed, waits for the buyer
     if line.recommended and walk and award_plan.above_walk_away(line, [(line.recommended, line.qty)], walk):

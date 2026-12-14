@@ -18,6 +18,7 @@ from test_sourcing import PASSWORD, TODAY, _headers, _price, db  # noqa: F401 - 
 
 from p2p.formulas.calendar import business_today
 from p2p.formulas.scope import Scope
+from p2p.invoices import price_measures
 from p2p.main import app
 from p2p.platform import users
 from p2p.requests import estimates
@@ -459,3 +460,29 @@ def test_the_upload_template_has_our_columns(market: Session) -> None:
     got = client.get("/api/benchmarks/template", headers=_headers(market.info["slug"], market.info["buyer"], "Buyer"))
     first = io.StringIO(got.content.decode("utf-8-sig")).readline().strip()
     assert first == "item_code,price,uom,basis,effective_date,region_code,source_kind,source_name,source_ref,note"
+
+
+def test_given_a_cheaper_ex_works_benchmark_when_the_market_gap_is_kept_then_only_delivered_ones_count(
+    market: Session,
+) -> None:
+    on = TODAY - timedelta(days=5)
+    delivered = _bench(market, "58900", on)
+    ex_works = benchmarks.add(
+        market,
+        {"item_code": "A", "price": D("40000"), "uom": "NOS", "effective_date": on, "basis": "ex_works",
+         "source_kind": "price_list", "source_name": "Factory list"},
+        market.info["buyer"], today=TODAY,
+    )  # fmt: skip
+    _verify(market, delivered)
+    _verify(market, ex_works)
+
+    done = price_measures.market_gap(market, TODAY)
+
+    row = (
+        market.execute(text("select reference_price, reference from price_measure where measure = 'market_gap'"))
+        .mappings()
+        .one()
+    )
+    assert done == {"market_gap": 1}
+    assert D(row["reference_price"]) == D("58900")
+    assert row["reference"] == "lowest of 1 benchmarks"

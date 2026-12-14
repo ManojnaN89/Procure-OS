@@ -1,6 +1,8 @@
 """Autopilot RFQ deadlines, ingress and automatic award decisions."""
 
 from datetime import timedelta
+from decimal import Decimal
+from types import SimpleNamespace
 
 from sqlalchemy import text
 from test_autopilot_policy import NOW, TODAY
@@ -68,3 +70,39 @@ def test_unauthenticated_quote_is_held_for_review(shop, outbox):
     )
     # Then no quote is available to the ranking.
     assert (result.status, result.quote_no, result.reasons) == ("needs_review", None, ["unverified_quote"])
+
+
+def _line(allocation: dict | None, recommended: str | None = None) -> SimpleNamespace:
+    offers = [
+        SimpleNamespace(supplier_code=code, supplier_name=code, net_price=Decimal(price))
+        for code, price in (("S1", "100"), ("S2", "120"))
+    ]
+    return SimpleNamespace(
+        rfq_line_no=1, offers=offers, supplier_allocation=allocation, split_saves=False, capped=False,
+        recommended=recommended, qty=Decimal(10),
+    )  # fmt: skip
+
+
+def _shares(status: str = "ready") -> dict:
+    return {
+        "status": status,
+        "parts": [{"supplier_code": "S1", "qty": Decimal(6)}, {"supplier_code": "S2", "qty": Decimal(4)}],
+    }
+
+
+def test_given_a_share_rule_line_when_a_part_is_above_the_walk_away_then_the_autopilot_picks_nothing():
+    # Given a line on a supplier share rule whose second supplier quotes 120, above a walk-away of 110
+    line = _line(_shares())
+    # When the Autopilot reads the recommendation
+    # Then every part is held back for a buyer; with the walk-away at 120 (a price at it is inside) both are taken
+    assert buying._recommended(line, {1: Decimal(110)}) == []  # noqa: SLF001
+    assert buying._recommended(line, {1: Decimal(120)}) == [("S1", Decimal(6)), ("S2", Decimal(4))]  # noqa: SLF001
+    assert buying._recommended(line, {}) == [("S1", Decimal(6)), ("S2", Decimal(4))]  # noqa: SLF001
+    assert buying._recommended(line) == [("S1", Decimal(6)), ("S2", Decimal(4))]  # noqa: SLF001
+    assert buying._recommended(_line(_shares("stop")), {}) == []  # noqa: SLF001
+
+
+def test_given_a_recommended_supplier_above_the_walk_away_then_the_autopilot_picks_nothing():
+    line = _line(None, "S2")
+    assert buying._recommended(line, {1: Decimal(110)}) == []  # noqa: SLF001
+    assert buying._recommended(line, {1: Decimal(120)}) == [("S2", Decimal(10))]  # noqa: SLF001
