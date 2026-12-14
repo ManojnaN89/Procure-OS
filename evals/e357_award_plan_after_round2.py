@@ -8,15 +8,19 @@ After round 2 the plan the page recommends must be: copper to the first supplier
 2,30,250.00; the orders 1,78,000.00 (the Manager approves, above Rs 1,00,000) and 52,250.00 (the buyer's award issues it); the
 cheapest-per-item alternative 2,32,050.00 (three orders); no single supplier allowed. The oracle (`negot.best_plans`) tries every
 assignment in whole paise and is checked against the spec's figures first. The recommended plan is then awarded and the orders read.
+Prices, targets and walk-aways are per unit, net of discount, WITHOUT freight (owner, 14 Dec): after round 2 the outcomes are read on
+the net quotes (Shree's copper 875.00 is an Award against 875.16; with its freight share added it would be 890.00 and only 'Can award').
+The plan's approvers are read from the buyer's tier (`approval_limit` on the Negotiation page: an order above it goes up), then from the
+orders the award really makes.
 """
 
 from typing import Any
 
 import negot as N
-from g9 import Apex, js
+from g9 import Apex
 from lib import Outcome
 
-# --- names this eval assumes (all in evals/negot.py): AWARD_PLAN, F_REC, F_CHEAP, F_SINGLE, F_ALLOWED, F_ORDERS, F_APPROVER ---
+# --- routes and fields (all in evals/negot.py): AWARD_PLAN (the RFQ page's comparison.award_plan), F_REC, F_CHEAP, F_SINGLE, F_ORDERS, NEG_PAGE ---
 
 ID = "E357"
 TITLE = "The award plan after round 2: one plan for the whole RFQ, freight once per order, cheapest-per-item beside it"
@@ -36,16 +40,17 @@ def _run(co: Apex, out: Outcome, check: Any, box: Any) -> None:
     sc = N.spec_scene(co, box, 2)
     N.spec_oracle_selfcheck(sc, check)
     ln = sc.lines
-    # the limits do not move after round 2 (the spec's outcomes are against the targets of round 2)
-    for code, ask in N.SPEC_TARGET.items():
+    # The limits after round 2 (spec section 1): the walk-away is last paid + 5% and does not move; the target is the lowest of last
+    # paid + 2% and the best OTHER quote as quoted (net), so the bearing's target falls to Deccan's 420.00 once Pune is the lead at 418.00.
+    for code in N.SPEC_TARGET:
         plan = sc.item(code)["plan"]
+        quotes = [N.D(p[code]) for p in N.ROUND2.values() if p.get(code)]
+        want = N.target_with_quotes(sc.last_paid[ln[code]], quotes)
         check(
-            N.D(plan["target"]) == ask and N.D(plan["walk_away"]) == N.SPEC_WALK[code],
-            f"{code}: after round 2 the target / walk-away are {plan['target']} / {plan['walk_away']}, the spec keeps {ask} / {N.SPEC_WALK[code]}",
+            N.D(plan["target"]) == want and N.D(plan["walk_away"]) == N.SPEC_WALK[code],
+            f"{code}: after round 2 the target / walk-away are {plan['target']} / {plan['walk_away']}, the spec's rules give {want} / {N.SPEC_WALK[code]}",
         )
-    r = N.call(co, "Buyer", "GET", N.AWARD_PLAN.format(rfq=sc.rfq), "AWARD_PLAN")
-    check(r.status_code == 200, f"the award plan answered {r.status_code} {r.text[:200]}")
-    answer = js(r)
+    answer = N.plan_answer(co, sc.rfq)
     rec, cheap = N.read_plan(answer, N.F_REC), N.read_plan(answer, N.F_CHEAP)
     want_sup = {ln[N.COPPER]: N.SHREE, ln[N.BEARING]: N.DECCAN, ln[N.GASKET]: N.DECCAN}
     check(
@@ -53,7 +58,8 @@ def _run(co: Apex, out: Outcome, check: Any, box: Any) -> None:
         f"recommended plan total {rec.total}, the spec says {N.inr(N.SPEC_AFTER_TOTAL)}",
     )
     check(
-        {k: v["total"] for k, v in rec.orders.items()} == {N.SHREE: N.SPEC_SHREE_ORDER, N.DECCAN: N.SPEC_DECCAN_ORDER},
+        {k: v["total"] for k, v in rec.orders.items()}
+        == {N.SHREE: N.SPEC_SHREE_ORDER, N.DECCAN: N.SPEC_DECCAN_ORDER},
         f"recommended orders { ({k: str(v['total']) for k, v in rec.orders.items()}) }, the spec says Shree {N.SPEC_SHREE_ORDER} and Deccan {N.SPEC_DECCAN_ORDER} (freight once per order)",
     )
     if rec.lines:
@@ -61,15 +67,22 @@ def _run(co: Apex, out: Outcome, check: Any, box: Any) -> None:
             rec.lines == want_sup,
             f"recommended items to suppliers {rec.lines}, the spec says {want_sup}",
         )
-    approvers = {k: v["approver"].lower() for k, v in rec.orders.items()}
+    # who approves: the API names no approver per order (the screen works it out); it gives the buyer's tier on the Negotiation page
+    limit = sc.page().get("approval_limit")
     check(
-        "manager" in approvers.get(N.SHREE, ""),
-        f"the 1,78,000.00 order should be approved by the Manager (above Rs 1,00,000), the plan says {approvers.get(N.SHREE)!r}",
+        limit is not None and N.D(limit) == N.D("100000.00"),
+        f"the buyer's tier on the Negotiation page is {limit!r}, the spec says orders up to Rs 1,00,000 are issued by the buyer's award",
     )
-    check(
-        "buyer" in approvers.get(N.DECCAN, ""),
-        f"the 52,250.00 order should be issued by the buyer's award, the plan says {approvers.get(N.DECCAN)!r}",
-    )
+    if limit is not None:
+        orders = {k: v["total"] for k, v in rec.orders.items()}
+        check(
+            orders.get(N.SHREE, N.D(0)) > N.D(limit),
+            f"the 1,78,000.00 order should be above the buyer's tier ({limit}), so the Purchase manager approves it: {orders.get(N.SHREE)}",
+        )
+        check(
+            orders.get(N.DECCAN, N.D("1e9")) <= N.D(limit),
+            f"the 52,250.00 order should be inside the buyer's tier ({limit}), so the buyer's award issues it: {orders.get(N.DECCAN)}",
+        )
     check(
         cheap.total == N.SPEC_CHEAPEST_TOTAL,
         f"cheapest-per-item total {cheap.total}, the spec says {N.inr(N.SPEC_CHEAPEST_TOTAL)}",
@@ -87,20 +100,47 @@ def _run(co: Apex, out: Outcome, check: Any, box: Any) -> None:
         cheap.total - rec.total == N.D("1800.00"),
         f"the cheapest per item should cost 1,800.00 more than the plan, it costs {cheap.total - rec.total}",
     )
-    single = answer.get(N.F_SINGLE)
-    allowed = single.get(N.F_ALLOWED) if isinstance(single, dict) else single
     check(
-        allowed is False,
-        f"no single supplier is allowed here (Shree's bearing and gasket and Pune's copper and gasket are above the walk-away, Deccan has no copper); the plan says {single!r}",
+        not N.single_allowed(answer),
+        f"no single supplier is allowed here (Shree's bearing and gasket and Pune's copper and gasket are above the walk-away, Deccan has no copper); the plan says {answer.get(N.F_SINGLE)!r}",
     )
-    text = N.deep_text(answer)
+    # the outcomes of the final round, per supplier per item, on the net quotes (spec section 5): none of the lanes may be landed
+    page = sc.page()
+    want_outcome = {
+        N.COPPER: {N.SHREE: "award", N.PUNE: "drop"},
+        N.BEARING: {N.PUNE: "award", N.DECCAN: "award", N.SHREE: "drop"},
+        N.GASKET: {N.DECCAN: "award", N.SHREE: "drop", N.PUNE: "drop"},
+    }
+    for code, per in want_outcome.items():
+        item = next(i for i in page["items"] if i["line"] == ln[code])
+        got = {
+            x["supplier"]: (x.get("outcome") or {}).get("kind")
+            for x in item["lanes"]
+            if x.get("eligible")
+        }
+        check(
+            got == per,
+            f"{code}: after round 2 the outcomes are {got}, the spec says {per} (target {item['plan']['target']}, walk-away {item['plan']['walk_away']}, net prices)",
+        )
+        for x in item["lanes"]:
+            quoted = (
+                N.D(N.ROUND2[x["supplier"]][code])
+                if N.ROUND2[x["supplier"]].get(code)
+                else None
+            )
+            if x.get("eligible") and quoted is not None:
+                check(
+                    N.D(x["now"]) == quoted,
+                    f"{code}: {x['supplier']}'s price on the page is {x['now']}; the quote is {quoted} net, and the page compares net unit prices without freight",
+                )
+    text = N.deep_text(answer) + " " + N.deep_text(page)
     check(
         N.SPEC_BEFORE_TOTAL - N.SPEC_AFTER_TOTAL == N.SPEC_SAVING_VS_BEFORE,
         "the eval's own saving figure is wrong",
     )
     check(
         N.figure(text, N.SPEC_SAVING_VS_BEFORE),
-        "the saving against the plan before round 2 (9,050.00) is not on the plan",
+        "the saving against the plan before round 2 (9,050.00) is not on the plan or the Negotiation page (neither carries it in this build)",
         "low",
     )
 
@@ -133,14 +173,17 @@ def _run(co: Apex, out: Outcome, check: Any, box: Any) -> None:
             p=shree["no"],
         )
         manager = any(
-            co.people.get(str(s["approver"]), {}).get("designation") == "Manager" or "manager" in str(s["role"]).lower()
+            co.people.get(str(s["approver"]), {}).get("designation") == "Manager"
+            or "manager" in str(s["role"]).lower()
             for s in steps
         )
         check(
             manager and shree["status"] == "submitted",
             f"{shree['no']} should wait for the Manager: status {shree['status']}, steps {steps}",
         )
-        refused = co.call(co.who("Buyer"), "POST", f"/api/purchase-orders/{shree['no']}/approve", {})
+        refused = co.call(
+            co.who("Buyer"), "POST", f"/api/purchase-orders/{shree['no']}/approve", {}
+        )
         check(
             refused.status_code in (403, 409),
             f"the buyer approving the Manager's order answered {refused.status_code}, expected a refusal",

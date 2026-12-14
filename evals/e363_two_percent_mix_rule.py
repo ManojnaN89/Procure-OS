@@ -13,13 +13,15 @@ Each is entered as a revision of B's quote and the plan read. The eval proves it
 from typing import Any
 
 import negot as N
-from g9 import Apex, js
+from g9 import Apex
 from lib import Outcome
 
-# --- names this eval assumes (all in evals/negot.py): AWARD_PLAN, F_REC, F_SINGLE, F_ALLOWED ---
+# --- routes and fields (all in evals/negot.py): AWARD_PLAN (the RFQ page's comparison.award_plan), F_REC ---
 
 ID = "E363"
-TITLE = "The 2% rule: a mix saving under 2% gives one supplier; 2.00% or more gives the mix"
+TITLE = (
+    "The 2% rule: a mix saving under 2% gives one supplier; 2.00% or more gives the mix"
+)
 REQUIREMENT = "Negotiation spec s4: one supplier for everything unless a mix of suppliers (at most 3) saves at least 2% over the best single supplier"
 PREFIX = "e363"
 CASES = [("96.00", False), ("95.82", False), ("95.80", True), ("95.00", True)]
@@ -34,7 +36,9 @@ def _run(co: Apex, out: Outcome, check: Any, box: Any) -> None:
     sc = N.make_rfq(co, items, [N.SHREE, N.PUNE, N.DECCAN], box=box)
     x, y = sc.lines[N.BEARING], sc.lines[N.GASKET]
     N.enter_ok(co, sc, N.SHREE, {N.BEARING: "100.00", N.GASKET: "100.00"}, "1000.00")
-    N.enter_ok(co, sc, N.DECCAN, {N.BEARING: "105.00", N.GASKET: "105.00"}, "1000.00")  # dearer than A: never the best
+    N.enter_ok(
+        co, sc, N.DECCAN, {N.BEARING: "105.00", N.GASKET: "105.00"}, "1000.00"
+    )  # dearer than A: never the best
     N.enter_ok(co, sc, N.PUNE, {N.GASKET: "96.00"}, "0.00")
     N.gate_limits(sc, target=False)
     single = N.D("21000.00")
@@ -66,12 +70,7 @@ def _run(co: Apex, out: Outcome, check: Any, box: Any) -> None:
                 "the 2.00% boundary is not exact in the eval's own figures",
             )
         N.enter_ok(co, sc, N.PUNE, {N.GASKET: price}, "0.00")
-        r = N.call(co, "Buyer", "GET", N.AWARD_PLAN.format(rfq=sc.rfq), "AWARD_PLAN")
-        check(
-            r.status_code == 200,
-            f"p {price}: the award plan answered {r.status_code} {r.text[:200]}",
-        )
-        rec = N.read_plan(js(r), N.F_REC)
+        rec = N.read_plan(N.plan_answer(co, sc.rfq), N.F_REC)
         got = {k: str(v["total"]) for k, v in rec.orders.items()}
         want = {k: str(v) for k, v in plan.orders.items()}
         check(

@@ -14,10 +14,10 @@ the answer (the unconstrained best plan differs), so a platform that ignores the
 from typing import Any
 
 import negot as N
-from g9 import Apex, js
+from g9 import Apex
 from lib import Outcome
 
-# --- names this eval assumes (all in evals/negot.py): AWARD_PLAN, F_REC, Q_MIN_ORDER, Q_ALL_OR_NONE ---
+# --- routes and fields (all in evals/negot.py): AWARD_PLAN (the RFQ page's comparison.award_plan), F_REC, Q_MIN_ORDER, Q_ALL_OR_NONE ---
 
 ID = "E362"
 TITLE = "A plan that breaks a minimum order value or all-items-or-none is not offered (and cannot be awarded)"
@@ -36,19 +36,26 @@ def _run(co: Apex, out: Outcome, check: Any, box: Any) -> None:
     A, B, C = N.SHREE, N.PUNE, N.DECCAN
     N.enter_ok(co, sc, A, {N.BEARING: "100.00", N.GASKET: "100.00"})
     N.enter_ok(co, sc, B, {N.BEARING: "95.00"}, extra={N.Q_MIN_ORDER: "10000.00"})
-    N.enter_ok(co, sc, C, {N.BEARING: "106.00", N.GASKET: "106.00"})  # parked above every walk-away until step 3
+    N.enter_ok(
+        co, sc, C, {N.BEARING: "106.00", N.GASKET: "106.00"}
+    )  # parked above every walk-away until step 3
     N.gate_limits(sc, target=False)
     qty, walk = sc.qty, sc.walk()
     D = N.D
 
     def plan_is(
-        label: str, offers: dict[str, N.Offer], want_total: str, want_orders: dict[str, str], differs: bool = True
+        label: str,
+        offers: dict[str, N.Offer],
+        want_total: str,
+        want_orders: dict[str, str],
+        differs: bool = True,
     ) -> None:
         plain = {s: N.Offer(o.prices, o.freight) for s, o in offers.items()}
         best = N.recommend(offers, qty, walk)[0]
         free = N.recommend(plain, qty, walk)[0]
         check(
-            not differs or (best is not None and free is not None and best.total != free.total),
+            not differs
+            or (best is not None and free is not None and best.total != free.total),
             f"{label}: the eval's own case does not tell a limit from none",
         )
         check(
@@ -57,18 +64,18 @@ def _run(co: Apex, out: Outcome, check: Any, box: Any) -> None:
             and {k: str(v) for k, v in best.orders.items()} == want_orders,
             f"{label}: the eval's own plan is {best and best.orders}",
         )
-        r = N.call(co, "Buyer", "GET", N.AWARD_PLAN.format(rfq=sc.rfq), "AWARD_PLAN")
-        check(r.status_code == 200, f"{label}: the award plan answered {r.status_code} {r.text[:200]}")
-        rec = N.read_plan(js(r), N.F_REC)
+        answer = N.plan_answer(co, sc.rfq)
+        rec = N.read_plan(answer, N.F_REC)
         got = {k: str(v["total"]) for k, v in rec.orders.items()}
         check(
             rec.total == D(want_total) and got == want_orders,
             f"{label}: the plan is {rec.total} {got}, expected {want_total} {want_orders}",
         )
-        text = N.deep_text(js(r).get(N.F_REC))
+        text = N.deep_text(answer.get(N.F_REC))
         if differs and free is not None:
             check(
-                not N.figure(text, free.total), f"{label}: the plan offers {free.total}, the plan that breaks the limit"
+                not N.figure(text, free.total),
+                f"{label}: the plan offers {free.total}, the plan that breaks the limit",
             )
 
     # ---- 1: B's minimum order value is not met by what it would win ----------------------------------------------------------
@@ -77,7 +84,12 @@ def _run(co: Apex, out: Outcome, check: Any, box: Any) -> None:
         B: N.Offer({x: D("95.00")}, min_order=D("10000.00")),
         C: N.Offer({x: D("106.00"), y: D("106.00")}),
     }
-    plan_is("step 1 (minimum order value 10,000.00 against goods of 9,500.00)", offers, "20000.00", {A: "20000.00"})
+    plan_is(
+        "step 1 (minimum order value 10,000.00 against goods of 9,500.00)",
+        offers,
+        "20000.00",
+        {A: "20000.00"},
+    )
     # ---- 2: exactly met ------------------------------------------------------------------------------------------------------
     N.enter_ok(co, sc, B, {N.BEARING: "95.00"}, extra={N.Q_MIN_ORDER: "9500.00"})
     offers[B] = N.Offer({x: D("95.00")}, min_order=D("9500.00"))
@@ -89,7 +101,13 @@ def _run(co: Apex, out: Outcome, check: Any, box: Any) -> None:
         differs=False,
     )
     # ---- 3: all items or none ------------------------------------------------------------------------------------------------
-    N.enter_ok(co, sc, C, {N.BEARING: "104.00", N.GASKET: "90.00"}, extra={N.Q_ALL_OR_NONE: True})
+    N.enter_ok(
+        co,
+        sc,
+        C,
+        {N.BEARING: "104.00", N.GASKET: "90.00"},
+        extra={N.Q_ALL_OR_NONE: True},
+    )
     offers[C] = N.Offer({x: D("104.00"), y: D("90.00")}, all_or_none=True)
     plan_is("step 3 (C all items or none)", offers, "19400.00", {C: "19400.00"})
     # the forbidden mixes cannot be awarded, even with a reason; the allowed one can
@@ -100,5 +118,8 @@ def _run(co: Apex, out: Outcome, check: Any, box: Any) -> None:
     )
     check(not co.awards(sc.rfq), f"a refused award left rows: {co.awards(sc.rfq)}")
     r = co.award(sc.rfq, {x: B, y: A}, reason="E362: the buyer prefers the mix")
-    check(r.status_code in (200, 202), f"awarding the allowed mix B + A answered {r.status_code} {r.text[:200]}")
+    check(
+        r.status_code in (200, 202),
+        f"awarding the allowed mix B + A answered {r.status_code} {r.text[:200]}",
+    )
     out.metrics["checks"] = check.done

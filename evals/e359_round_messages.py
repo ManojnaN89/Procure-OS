@@ -7,7 +7,7 @@ sent and answered. Checked, from the platform's own draft and from the mail that
 - round 2 (the final round) is proposed with the default ticks: per item the lead plus the next two cheapest who replied, so with
   four suppliers on the bearing the dearest (SUP-002, 460.00) is NOT ticked and the three others are; copper and gasket go to
   everyone who quoted them (three suppliers each);
-- the asks are the targets 875.16, 423.30 and 18.87 (the walk-away is never sent: 900.90, 435.75, 19.43 appear nowhere), one message
+- the asks are the targets 875.16, 423.30 and 18.87, net unit prices before freight (the walk-away is never sent: 900.90, 435.75, 19.43 appear nowhere), one message
   per supplier listing exactly its ticked items, each with its own ask; Deccan (no copper) gets only the bearing and the gasket;
 - unticking an item (the buyer's choice: Shree's gasket) removes it from that supplier's message and only from it; a supplier with
   nothing ticked (SUP-002) gets no round-2 mail;
@@ -21,7 +21,8 @@ import negot as N
 from g9 import Apex
 from lib import Outcome
 
-# --- names this eval assumes (all in evals/negot.py): ROUND_DRAFT, ROUND_SEND, F_MESSAGES, F_SUPPLIER, F_BODY, F_ITEMS, F_TICKED, F_LINE, F_ASK ---
+# --- routes and fields (all in evals/negot.py): ROUND_DRAFT and ROUND_SEND are per supplier; `negot.draft_round` makes the whole round
+# --- out of them (round 1 asks every supplier about every item it quoted, later rounds use the platform's own default ticks) ---
 
 ID = "E359"
 TITLE = "Round messages: one per supplier, asks as the spec says, no walk-away or other supplier's name or price, target only in the final round"
@@ -55,7 +56,9 @@ def _run(co: Apex, out: Outcome, check: Any, box: Any) -> None:
         N.DECCAN: [N.BEARING, N.GASKET], FOURTH: [N.BEARING],
     }  # fmt: skip
 
-    def audit(label: str, sup: str, body: str, asks: list[Any], forbidden: list[Any]) -> None:
+    def audit(
+        label: str, sup: str, body: str, asks: list[Any], forbidden: list[Any]
+    ) -> None:
         others = [p for s in everyone if s != sup for p in prices[s]]
         for problem in N.audit_message(
             body, own_prices=prices[sup], other_prices=others, asks=asks, forbidden_figures=forbidden,
@@ -96,7 +99,11 @@ def _run(co: Apex, out: Outcome, check: Any, box: Any) -> None:
     for sup in (N.SHREE, N.PUNE, N.DECCAN):
         check(sup in by_sup, f"round 2: no message drafted for {sup}")
     for sup, m in by_sup.items():
-        ticked = {code_of_line[int(i[N.F_LINE])] for i in m[N.F_ITEMS] if i.get(N.F_TICKED, True)}
+        ticked = {
+            code_of_line[int(i[N.F_LINE])]
+            for i in m[N.F_ITEMS]
+            if i.get(N.F_TICKED, True)
+        }
         if sup == FOURTH:
             check(
                 not ticked,
@@ -115,7 +122,9 @@ def _run(co: Apex, out: Outcome, check: Any, box: Any) -> None:
                     f"round 2: {sup}'s ask for {code} is {i[N.F_ASK]}, the target is {targets[code]}",
                 )
     if FOURTH not in by_sup:
-        out.notes.append(f"{FOURTH} has no message in the round 2 draft at all (nothing ticked): accepted")
+        out.notes.append(
+            f"{FOURTH} has no message in the round 2 draft at all (nothing ticked): accepted"
+        )
 
     # ---- round 2 as sent: the buyer unticks Shree's gasket ------------------------------------------------------------------
     ticks = N.default_ticks(draft)
@@ -139,7 +148,9 @@ def _run(co: Apex, out: Outcome, check: Any, box: Any) -> None:
         if not got:
             continue
         body = str(got[0]["body"])
-        skipped = [targets[c] for c in (N.COPPER, N.BEARING, N.GASKET) if c not in items]
+        skipped = [
+            targets[c] for c in (N.COPPER, N.BEARING, N.GASKET) if c not in items
+        ]
         audit(
             "round 2",
             sup,

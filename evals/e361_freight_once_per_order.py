@@ -11,10 +11,10 @@ exactly one freight charge each: 1,000.00 and 500.00.
 from typing import Any
 
 import negot as N
-from g9 import Apex, js
+from g9 import Apex
 from lib import Outcome
 
-# --- names this eval assumes (all in evals/negot.py): AWARD_PLAN, F_REC, F_ORDERS, F_FREIGHT ---
+# --- routes and fields (all in evals/negot.py): AWARD_PLAN (the RFQ page's comparison.award_plan), F_REC, F_ORDERS, F_FREIGHT (the order's `charges`) ---
 
 ID = "E361"
 TITLE = "Freight once per order: a supplier winning some of its quoted items is charged its full freight once"
@@ -39,27 +39,33 @@ def _run(co: Apex, out: Outcome, check: Any, box: Any) -> None:
     N.enter_ok(co, sc, N.DECCAN, {N.BEARING: "105.00", N.GASKET: "105.00"}, "500.00")
     N.gate_limits(sc, target=False)
     qty, walk = sc.qty, sc.walk()
-    offers[N.DECCAN] = N.Offer({first: N.D("105.00"), second: N.D("105.00")}, N.D("500.00"))
+    offers[N.DECCAN] = N.Offer(
+        {first: N.D("105.00"), second: N.D("105.00")}, N.D("500.00")
+    )
     plan, single, mix = N.recommend(offers, qty, walk)
     assert plan and single and mix
     check(
-        plan.orders == {N.SHREE: N.D("11000.00"), N.PUNE: N.D("9500.00")} and plan.total == N.D("20500.00"),
+        plan.orders == {N.SHREE: N.D("11000.00"), N.PUNE: N.D("9500.00")}
+        and plan.total == N.D("20500.00"),
         f"the eval's own plan is {plan.orders}",
     )
     check(
         (single.total - mix.total) * 100 >= single.total * 2,
         "the eval's own case is not a 2% saving",
     )
-    r = N.call(co, "Buyer", "GET", N.AWARD_PLAN.format(rfq=sc.rfq), "AWARD_PLAN")
-    check(r.status_code == 200, f"the award plan answered {r.status_code} {r.text[:200]}")
-    rec = N.read_plan(js(r), N.F_REC)
+    answer = N.plan_answer(co, sc.rfq)
+    rec = N.read_plan(answer, N.F_REC)
     got = {k: v["total"] for k, v in rec.orders.items()}
     check(
         got == plan.orders,
         f"the plan's orders are { ({k: str(v) for k, v in got.items()}) }, expected { ({k: str(v) for k, v in plan.orders.items()}) }: freight in full, once, per order",
     )
-    check(rec.total == plan.total, f"the plan totals {rec.total}, expected {plan.total}")
-    freight = {k: v["freight"] for k, v in rec.orders.items() if v["freight"] is not None}
+    check(
+        rec.total == plan.total, f"the plan totals {rec.total}, expected {plan.total}"
+    )
+    freight = {
+        k: v["freight"] for k, v in rec.orders.items() if v["freight"] is not None
+    }
     if freight:
         check(
             freight == {N.SHREE: N.D("1000.00"), N.PUNE: N.D("500.00")},
@@ -81,7 +87,9 @@ def _run(co: Apex, out: Outcome, check: Any, box: Any) -> None:
         o = orders.get(sup)
         if o is None:
             continue
-        charges = co.qd("select type, amount from po_charge where po_no = :p", p=o["no"])
+        charges = co.qd(
+            "select type, amount from po_charge where po_no = :p", p=o["no"]
+        )
         freight_rows = [c for c in charges if c["type"] == "freight"]
         check(
             len(freight_rows) == 1 and N.D(freight_rows[0]["amount"]) == N.D(want),

@@ -5,15 +5,19 @@ awarded now: copper to Shree, bearing to Pune, gasket to Deccan = three orders, 
 45,200.00 + 11,100.00). Leads: copper Shree 900.00 (24.84 above the target), bearing Pune 432.00 (8.70), gasket Deccan 19.20 (0.33);
 saving if each lead reaches its target 4,968.00 + 870.00 + 165.00 = 6,003.00. Outcomes (Award / Can award / Drop) show only
 after the final round: no lane has one now. After round 2 the same items show them (E357 holds the prices).
+
+Everything is per unit, NET of discount and WITHOUT freight (owner, 14 Dec): the lead's gap is its quoted price minus the target
+(900.00 - 875.16 = 24.84, not 915.00 with Shree's freight share), and Shree's copper at 900.00 is INSIDE the walk-away 900.90 (landed
+it would be 915.00, above it), which is why the plan still gives the copper to Shree: 2,39,300.00 with the three freights counted once.
 """
 
 from typing import Any
 
 import negot as N
-from g9 import Apex, js
+from g9 import Apex
 from lib import Outcome
 
-# --- names this eval assumes (all in evals/negot.py): AWARD_PLAN, F_REC, F_ORDERS, F_ROLE ---
+# --- routes and fields (all in evals/negot.py): AWARD_PLAN (the RFQ page's comparison.award_plan), F_REC, F_ORDERS, NEG_PAGE ---
 
 ID = "E358"
 TITLE = "The award plan before round 2: three orders, 2,39,300.00; leads, saving at target and no outcome badges yet"
@@ -32,9 +36,7 @@ def _run(co: Apex, out: Outcome, check: Any, box: Any) -> None:
     sc = N.spec_scene(co, box, 1)
     N.spec_oracle_selfcheck(sc, check)
     ln = sc.lines
-    r = N.call(co, "Buyer", "GET", N.AWARD_PLAN.format(rfq=sc.rfq), "AWARD_PLAN")
-    check(r.status_code == 200, f"the award plan answered {r.status_code} {r.text[:200]}")
-    rec = N.read_plan(js(r), N.F_REC)
+    rec = N.read_plan(N.plan_answer(co, sc.rfq), N.F_REC)
     check(
         rec.total == N.SPEC_BEFORE_TOTAL,
         f"the plan before round 2 totals {rec.total}, the spec says {N.inr(N.SPEC_BEFORE_TOTAL)}",
@@ -51,10 +53,11 @@ def _run(co: Apex, out: Outcome, check: Any, box: Any) -> None:
     )
     if rec.lines:
         check(
-            rec.lines == {ln[N.COPPER]: N.SHREE, ln[N.BEARING]: N.PUNE, ln[N.GASKET]: N.DECCAN},
+            rec.lines
+            == {ln[N.COPPER]: N.SHREE, ln[N.BEARING]: N.PUNE, ln[N.GASKET]: N.DECCAN},
             f"items to suppliers {rec.lines}: the spec says copper Shree, bearing Pune, gasket Deccan",
         )
-    # leads and their gaps: the lead is the cheapest now (the gap is a unit price against the target; section 5 has no freight in it)
+    # leads and their gaps: the lead is the cheapest NET unit price now; the gap is that price against the target (no freight in it)
     leads = {N.COPPER: N.SHREE, N.BEARING: N.PUNE, N.GASKET: N.DECCAN}
     gaps = {N.COPPER: N.D("24.84"), N.BEARING: N.D("8.70"), N.GASKET: N.D("0.33")}
     page = sc.page()
@@ -65,11 +68,18 @@ def _run(co: Apex, out: Outcome, check: Any, box: Any) -> None:
             lane is not None and lane["supplier"] == sup,
             f"{code}: the lead is {lane and lane['supplier']}, the spec says {sup}",
         )
-        if lane is not None and lane.get("gap") and N.D(lane["gap"]["gap"]) != gaps[code]:
+        if lane is not None:
             check(
-                False,
-                f"{code}: the lead is {lane['gap']['gap']} above the target; section 5 says {gaps[code]} (the header of the spec says 'landed', section 5 shows prices without freight)",
-                "low",
+                N.D(lane["now"]) <= N.D(item["plan"]["walk_away"]) or code != N.COPPER,
+                f"{code}: Shree's copper {lane['now']} is inside the walk-away {item['plan']['walk_away']} on the net price (900.00 against 900.90)",
+            )
+            check(
+                N.D(lane["now"]) == N.D(N.ROUND1[sup][code]),
+                f"{code}: the lead's price on the page is {lane['now']}; its quote is {N.ROUND1[sup][code]} net of freight, and the page compares net unit prices",
+            )
+            check(
+                lane.get("gap") is not None and N.D(lane["gap"]["gap"]) == gaps[code],
+                f"{code}: the lead is {lane.get('gap') and lane['gap']['gap']} above the target; section 5 says {gaps[code]} (net unit price minus target, no freight)",
             )
         check(
             not any(x.get("outcome") for x in item["lanes"]),

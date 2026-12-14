@@ -271,8 +271,11 @@ about it (E353).
 | E366 | An item never bought: one best-and-final round asking for the target (else 'your best and final price', no figure), no second round; a late reply recorded by the buyer is audited and refused after the award; a changed delivery/payment term waits for accept or reject | no | the negotiation build |
 
 E357-E366 (negotiation and award, written from `negotiation-design/spec.md` only, before the feature existed): the shared set-up,
-the independent award-plan oracle and every ASSUMED route or field name are in `evals/negot.py`, in the one block at its top marked
-EXISTS / NEW; a missing route or field ends the eval with one finding naming the constant to change. The Apex items RM-08, RM-09 and
+the independent award-plan oracle and every route and field name are in `evals/negot.py`, in the one block at its top (on 14 Dec the
+names were pointed at the real routes of the award, cost recipe and negotiation work); a missing route or field ends the eval with one
+finding naming the constant to change. Prices, targets and walk-aways are compared per unit, NET of discount and WITHOUT freight (owner,
+14 Dec); freight counts once per supplier order in a plan's totals only. A round is one message to one supplier in the platform, so
+`negot.draft_round` / `send_round` make a round out of them and `supplier_reply` answers as the portal route does. The Apex items RM-08, RM-09 and
 RM-07 stand in for copper, bearing and gasket (renamed as the owner), with the last prices paid planted as `PO-E7-*` orders.
 
 Notes for the next person. The field name of the box in E355 is `tell_others` (the award service's own parameter); if the API names it

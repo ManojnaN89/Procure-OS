@@ -1,14 +1,17 @@
-"""Shared set-up, oracle and assumed names for the negotiation and award evals E357-E366 (owner decisions, 14 Dec 2026).
+"""Shared set-up, oracle and the routes for the negotiation and award evals E357-E366 (owner decisions, 14 Dec 2026).
 
-Written from the spec alone (`negotiation-design/spec.md`), never from the implementation. Everything here is either set-up
-(a company, an RFQ with several items, the planted last prices paid), plumbing (the buyer's calls), or the independent oracle:
+Written from the spec alone (`negotiation-design/spec.md`), never from the implementation; on 14 Dec the routes and field names
+below were pointed at the real code (the block that follows). Everything here is either set-up (a company, an RFQ with several
+items, the planted last prices paid), plumbing (the buyer's calls, the supplier's answers), or the independent oracle:
 an award-plan solver that tries every assignment of items to suppliers in whole paise (`best_plans`), the spec's limits
 (`target_of`, `walk_away_of`) and the message audit (`audit_message`).
 
-The feature was being built elsewhere while these evals were written. `GET /api/rfqs/{no}/negotiation`, `POST .../award`,
-`POST .../invitees`, `POST .../quotes` and the benchmark API exist; the names below marked NEW are what the spec implies. They are
-ALL in the one block that follows, so whoever merges can change a name without touching any logic. A missing route or field
-stops the eval with ONE finding that names the constant to change (`Missing`), never a chain of KeyErrors.
+Prices are per unit, NET of discount and WITHOUT freight or packing, before GST (owner, 14 Dec): the target, the walk-away, the last
+paid and every offer are compared on that basis; freight counts once per supplier order, only in a plan's totals. The oracle never
+adds freight to a unit price.
+
+A missing route or field stops the eval with ONE finding that names the constant to change (`Missing`), never a chain of
+KeyErrors; a refusal by the platform that the case cannot get past is one finding too (`Refused`).
 """
 
 import datetime as dt
@@ -19,72 +22,83 @@ from decimal import ROUND_HALF_UP, Decimal
 from itertools import product
 from typing import Any
 
+import aif
 import g9
 import lib
 from g9 import Apex, js
 from sqlalchemy import text
 
 # =====================================================================================================================
-# ASSUMED NAMES. EXISTS = seen in this worktree's routers; NEW = what the spec implies (change here, nowhere else).
+# THE ROUTES AND FIELDS (one block: change a name here, nowhere else). Every route below was read from the code of the
+# worktrees w7-award (award plan, award gate), w7-recipe (cost recipe, suggestion) and w7-neg (negotiation rounds) on 14 Dec 2026.
 # =====================================================================================================================
-NEG_PAGE = "/api/rfqs/{rfq}/negotiation"  # EXISTS: GET -> items[].plan{ask,target,walk_away,target_basis}, lanes[].outcome{kind}
-AWARD = "/api/rfqs/{rfq}/award"  # EXISTS: POST {choices:{line:supplier}, reason}
-QUOTES = "/api/rfqs/{rfq}/quotes"  # EXISTS: POST one quote revision per call (the buyer records a reply this way)
-INVITEES = "/api/rfqs/{rfq}/invitees"  # EXISTS
-ROUND_DRAFT = (
-    "/api/rfqs/{rfq}/negotiation/round/draft"  # NEW: POST {} -> {round, final, messages:[{supplier, message, items}]}
+NEG_PAGE = "/api/rfqs/{rfq}/negotiation"  # GET -> items[].plan{ask,target,walk_away,target_basis}, items[].lanes[], rounds.rows[]
+AWARD = "/api/rfqs/{rfq}/award"  # POST {choices:{line:supplier}, reason}
+QUOTES = "/api/rfqs/{rfq}/quotes"  # POST one quote revision per call (the buyer records a first quote this way)
+INVITEES = "/api/rfqs/{rfq}/invitees"
+# The award plan is part of the comparison the RFQ page reads: GET /api/rfqs/{no} -> comparison.award_plan
+# (orders/award_plan.py `as_json`: recommended, single (None = no single supplier allowed), mix, cheapest_per_item, ...).
+AWARD_PLAN = "/api/rfqs/{rfq}"
+AWARD_PREVIEW = "/api/rfqs/{rfq}/award/preview"  # POST {choices} -> above_walk_away[], decider, conditions[]
+# A round is one message to ONE supplier (no whole-RFQ draft route): `draft_round` / `send_round` below make a round of them.
+ROUND_DRAFT = "/api/rfqs/{rfq}/negotiation/draft"  # POST {line, lines, supplier, freight} -> {round, last_round, items[], message, approval}
+ROUND_SEND = "/api/rfqs/{rfq}/negotiation/send"  # POST {line, lines, supplier, freight, reply_by, message, round}
+ROUND_ASK_APPROVAL = "/api/rfqs/{rfq}/negotiation/approval"  # POST {line, lines, supplier}: the Manager approves target and walk-away
+ROUND_APPROVE = "/api/rfqs/{rfq}/negotiation/approval/{proposal}/approve"  # POST (the approver the `po` rows name)
+# The supplier answers from its portal link; the eval does what the portal route does (negotiations.respond), see `supplier_reply`.
+# The buyer records a reply that came after the deadline, and decides on changed delivery or payment days:
+REPLY_RECORD = "/api/rfqs/{rfq}/negotiation/offers/{offer}/late-reply"  # POST {action, prices, delivery_days, payment_days, how, note}
+CHANGE_DECIDE = (
+    "/api/rfqs/{rfq}/negotiation/offers/{offer}/terms"  # POST {decision: accept|reject}
 )
-ROUND_SEND = (
-    "/api/rfqs/{rfq}/negotiation/round/send"  # NEW: POST {ticks:{supplier:[line,...]}} sends one mail per supplier
+RECIPE_PROPOSE = "/api/cost-recipes/item/{item}/propose"  # POST: the model drafts a recipe, kept as proposed
+RECIPE_CONFIRM = "/api/cost-recipes/item/{item}/confirm"  # POST {drivers:[{name,share}], fixed_share}
+SUGGESTION = "/api/rfqs/{rfq}/lines/{line}/cost-suggestion"  # GET what is kept this week (no model asked)
+SUGGESTION_CHECK = "/api/rfqs/{rfq}/lines/{line}/cost-suggestion/check"  # POST the market check now (the search runs)
+SUGGESTION_USE = (
+    "/api/rfqs/{rfq}/lines/{line}/cost-suggestion/apply"  # POST the buyer's click
 )
-AWARD_PLAN = (
-    "/api/rfqs/{rfq}/negotiation/award-plan"  # NEW: GET -> {recommended, cheapest_per_item, single_supplier, ...}
-)
-REPLY_RECORD = (
-    "/api/rfqs/{rfq}/negotiation/reply"  # NEW: POST the buyer records a supplier's reply (also after the deadline)
-)
-CHANGE_DECIDE = "/api/rfqs/{rfq}/negotiation/changes/{change}/decide"  # NEW: POST {decision: accept|reject}
-RECIPE_PROPOSE = "/api/items/{item}/cost-recipe/propose"  # NEW: POST the AI proposes a recipe (unconfirmed)
-RECIPE_CONFIRM = (
-    "/api/items/{item}/cost-recipe/confirm"  # NEW: POST {drivers:[{name,share}], fixed_share} a buyer or admin confirms
-)
-SUGGESTION = (
-    "/api/rfqs/{rfq}/negotiation/suggestion"  # NEW: GET ?line=N -> {drivers, move_pct, target, walk_away, working}
-)
-SUGGESTION_USE = "/api/rfqs/{rfq}/negotiation/suggestion/use"  # NEW: POST {line} the buyer's click
-WEB_SEARCH_HOOK = (
-    "p2p.sourcing.market_search",
-    "search",
-)  # NEW: (module, function) the drivers' price moves are searched with
+# The web search goes through `Gateway.search` (driver_move.find calls it); (module, dotted name) so an eval can fake it.
+WEB_SEARCH_HOOK = ("p2p.ai_steps.gateway", "Gateway.search")
 
-# fields of the NEW responses
-F_MESSAGES, F_SUPPLIER, F_BODY, F_ITEMS = "messages", "supplier", "message", "items"
-F_TICKED, F_LINE, F_ASK, F_ROUND, F_FINAL = "ticked", "line", "ask", "round", "final"
-F_REC, F_CHEAP, F_SINGLE = "recommended", "cheapest_per_item", "single_supplier"
-F_ORDERS, F_TOTAL, F_FREIGHT, F_APPROVER, F_ORDER_LINES = (
-    "orders",
+# fields of the answers
+F_MESSAGES, F_SUPPLIER, F_BODY, F_ITEMS = (
+    "messages",
+    "supplier",
+    "message",
+    "items",
+)  # of the round draft `draft_round` builds
+F_TICKED, F_LINE, F_ASK, F_ROUND, F_FINAL = (
+    "ticked",
+    "line",
+    "price",
+    "round",
+    "final",
+)  # an item of a panel: ticked, line, its ask
+F_REC, F_CHEAP, F_SINGLE = "recommended", "cheapest_per_item", "single"
+# an order of a plan is a supplier: {code, name, goods, charges, total, items:[{line, qty, value}]}; the API names no approver
+# (the screen works it out from the buyer's tier: `approval_limit` on the negotiation GET)
+F_ORDERS, F_PLAN_SUPPLIER, F_TOTAL, F_FREIGHT, F_APPROVER, F_ORDER_LINES = (
+    "suppliers",
+    "code",
     "total",
-    "freight",
+    "charges",
     "approver",
-    "lines",
+    "items",
 )
-F_ALLOWED = "allowed"  # inside single_supplier: true when some one supplier can take everything
-F_ROLE = "role"  # a lane's role: Lead, Backup, Dropped, No reply
-F_CHANGES, F_CHANGE_ID = (
-    "changes",
-    "id",
-)  # on the negotiation page: the supplier's proposed changes of delivery or payment days
+F_ROLE = "role"  # TODO(w7-neg): the spec's lane roles (Lead, Backup, Dropped, No reply) are not in the negotiation answer yet (lanes have is_ask, tick, outcome)
 # fields of the quote body for the supplier's own limits and terms
 Q_MIN_ORDER, Q_ALL_OR_NONE, Q_PAYMENT_DAYS = (
     "min_order_value",
     "all_or_none",
     "payment_days",
 )
-# words the screen must show
+# words the screen must show. The first two are drawn by the screen (ui/js/views/rfq-negotiation-v2.js), the API carries
+# `above_walk_away` and `decider` (award/preview); the market check is the API's status 'no_market_check'.
 ABOVE_WALK_AWAY = "Above walk-away"
 NEEDS_MANAGER = "needs Manager"
-EX_WORKS_REASON = "ex works: not comparable with a delivered price"
-NO_MARKET_CHECK = "No market check"
+EX_WORKS_REASON = "ex works: not comparable with a delivered price"  # formulas/benchmarks.py BASIS_REASON
+NO_MARKET_CHECK = "no_market_check"  # cost_suggestion.suggest: status; the screen says 'No market check'
 # =====================================================================================================================
 
 CENT = Decimal("0.01")
@@ -97,6 +111,10 @@ class Missing(Exception):
     def __init__(self, const: str, detail: str) -> None:
         super().__init__(f"{const}: {detail}")
         self.const = const
+
+
+class Refused(Exception):
+    """The platform refused a step the case cannot go on without (its reason is the finding)."""
 
 
 class Setup(Exception):
@@ -134,12 +152,25 @@ def walk_away_of(last_paid: Decimal, walk_pct: Decimal = Decimal(5)) -> Decimal:
     return paise(last_paid * (100 + walk_pct) / 100)
 
 
+def target_with_quotes(last_paid: Decimal, quotes: Iterable[Decimal]) -> Decimal:
+    """Section 1: the target is the LOWEST of its candidates. Here two: last paid + 2%, and the best OTHER quote as quoted (net
+    unit price): the cheapest quote that is not the lead's, when there are at least two quotes."""
+    ordered = sorted(quotes)
+    return (
+        min(target_of(last_paid), ordered[1])
+        if len(ordered) > 1
+        else target_of(last_paid)
+    )
+
+
 def suggestion_of(
     last_paid: Decimal, shares_and_moves: Iterable[tuple[Decimal, Decimal]]
 ) -> tuple[Decimal, Decimal, Decimal]:
     """Section 2 in code: move = sum(share x change); target = last paid x (1+move) x 1.02, walk-away x 1.05; one rounding,
     half up, at the end. Returns (move as a fraction, target, walk-away)."""
-    move = sum((share / 100 * change / 100 for share, change in shares_and_moves), Decimal(0))
+    move = sum(
+        (share / 100 * change / 100 for share, change in shares_and_moves), Decimal(0)
+    )
     base = last_paid * (1 + move)
     return move, paise(base * Decimal("1.02")), paise(base * Decimal("1.05"))
 
@@ -163,7 +194,9 @@ class Offer:
 class Plan:
     assign: dict[int, str]
     total: Decimal
-    orders: dict[str, Decimal]  # supplier -> order value before GST, freight counted once
+    orders: dict[
+        str, Decimal
+    ]  # supplier -> order value before GST, freight counted once
 
 
 def best_plans(
@@ -179,7 +212,12 @@ def best_plans(
     freight) and its all-items-or-none respected. Ties: fewer suppliers first."""
     lines = sorted(qty)
     options = [
-        [s for s, o in offers.items() if ln in o.prices and (not only_within_walk_away or o.prices[ln] <= walk[ln])]
+        [
+            s
+            for s, o in offers.items()
+            if ln in o.prices
+            and (not only_within_walk_away or o.prices[ln] <= walk[ln])
+        ]
         for ln in lines
     ]
     plans: list[Plan] = []
@@ -190,7 +228,11 @@ def best_plans(
         goods = {
             s: paise(
                 sum(
-                    (offers[s].prices[ln] * qty[ln] for ln, sup in zip(lines, combo, strict=True) if sup == s),
+                    (
+                        offers[s].prices[ln] * qty[ln]
+                        for ln, sup in zip(lines, combo, strict=True)
+                        if sup == s
+                    ),
                     Decimal(0),
                 )
             )
@@ -233,11 +275,17 @@ def recommend(
     return single, single, mix
 
 
-def cheapest_per_item(offers: dict[str, Offer], qty: dict[int, Decimal], walk: dict[int, Decimal]) -> Plan:
+def cheapest_per_item(
+    offers: dict[str, Offer], qty: dict[int, Decimal], walk: dict[int, Decimal]
+) -> Plan:
     """Each item to its own cheapest quote inside the walk-away, whatever it does to the number of orders."""
     assign = {
         ln: min(
-            (s for s, o in offers.items() if ln in o.prices and o.prices[ln] <= walk[ln]),
+            (
+                s
+                for s, o in offers.items()
+                if ln in o.prices and o.prices[ln] <= walk[ln]
+            ),
             key=lambda s: offers[s].prices[ln],
         )
         for ln in sorted(qty)
@@ -246,7 +294,11 @@ def cheapest_per_item(offers: dict[str, Offer], qty: dict[int, Decimal], walk: d
     orders = {
         s: paise(
             sum(
-                (offers[s].prices[ln] * qty[ln] for ln, sup in assign.items() if sup == s),
+                (
+                    offers[s].prices[ln] * qty[ln]
+                    for ln, sup in assign.items()
+                    if sup == s
+                ),
                 Decimal(0),
             )
             + offers[s].freight
@@ -259,13 +311,19 @@ def cheapest_per_item(offers: dict[str, Offer], qty: dict[int, Decimal], walk: d
 # ---- reading answers --------------------------------------------------------------------------------------------------
 def route_missing(resp: Any) -> bool:
     """FastAPI's own unknown-route 404 says exactly 'Not Found'; the app's own 404s say 'Not found' or more. 405 is a missing route."""
-    return resp.status_code == 405 or (resp.status_code == 404 and js(resp).get("detail") == "Not Found")
+    return resp.status_code == 405 or (
+        resp.status_code == 404 and js(resp).get("detail") == "Not Found"
+    )
 
 
-def call(co: Apex, who: str, method: str, path: str, const: str, body: Any = None, **kw: Any) -> Any:
+def call(
+    co: Apex, who: str, method: str, path: str, const: str, body: Any = None, **kw: Any
+) -> Any:
     r = co.call(co.who(who), method, path, body, **kw)
     if route_missing(r):
-        raise Missing(const, f"{method} {path} answered {r.status_code}: the route does not exist")
+        raise Missing(
+            const, f"{method} {path} answered {r.status_code}: the route does not exist"
+        )
     return r
 
 
@@ -301,13 +359,34 @@ class PlanView:
     lines: dict[int, str]
 
 
+def plan_of(resp: Any) -> dict[str, Any]:
+    """The award plan out of the RFQ page's answer (comparison.award_plan)."""
+    body = js(resp)
+    comparison = need(body, "comparison", "AWARD_PLAN", "the RFQ page")
+    return need(comparison, "award_plan", "AWARD_PLAN", "the comparison")  # type: ignore[no-any-return]
+
+
+def plan_answer(co: Apex, rfq: str) -> dict[str, Any]:
+    r = call(co, "Buyer", "GET", AWARD_PLAN.format(rfq=rfq), "AWARD_PLAN")
+    if r.status_code != 200:
+        raise Missing(
+            "AWARD_PLAN", f"the RFQ page answered {r.status_code} {r.text[:200]}"
+        )
+    return plan_of(r)
+
+
+def single_allowed(answer: dict[str, Any]) -> bool:
+    """Some one supplier can take everything (the award plan's `single` is a plan; None says no one can)."""
+    return answer.get(F_SINGLE) is not None
+
+
 def read_plan(answer: dict[str, Any], key: str) -> PlanView:
     node = need(answer, key, f"F_REC/F_CHEAP ({key!r})", "the award plan")
     total = paise(D(need(node, F_TOTAL, "F_TOTAL", f"plan {key}")))
     orders: dict[str, dict[str, Any]] = {}
     lines: dict[int, str] = {}
     for o in need(node, F_ORDERS, "F_ORDERS", f"plan {key}"):
-        sup = str(need(o, F_SUPPLIER, "F_SUPPLIER", "an order of the plan"))
+        sup = str(need(o, F_PLAN_SUPPLIER, "F_PLAN_SUPPLIER", "an order of the plan"))
         orders[sup] = {
             "total": paise(D(need(o, F_TOTAL, "F_TOTAL", "an order of the plan"))),
             "approver": str(o.get(F_APPROVER) or ""),
@@ -329,8 +408,12 @@ class Scene:
     box: Any
     suppliers: list[str]
     planted: str = "2026-11-02"
-    mails: dict[int, list[dict[str, Any]]] = field(default_factory=dict)  # round -> mails the round sent
-    drafts: dict[int, Any] = field(default_factory=dict)  # round -> the draft the platform proposed
+    mails: dict[int, list[dict[str, Any]]] = field(
+        default_factory=dict
+    )  # round -> mails the round sent
+    drafts: dict[int, Any] = field(
+        default_factory=dict
+    )  # round -> the draft the platform proposed
 
     def page(self) -> dict[str, Any]:
         return self.co.get(self.co.who("Buyer"), NEG_PAGE.format(rfq=self.rfq))
@@ -340,10 +423,14 @@ class Scene:
         return next(i for i in page["items"] if i["line"] == self.lines[code])
 
     def walk(self) -> dict[int, Decimal]:
-        return {ln: walk_away_of(lp) for ln, lp in self.last_paid.items() if lp is not None}
+        return {
+            ln: walk_away_of(lp) for ln, lp in self.last_paid.items() if lp is not None
+        }
 
     def target(self) -> dict[int, Decimal]:
-        return {ln: target_of(lp) for ln, lp in self.last_paid.items() if lp is not None}
+        return {
+            ln: target_of(lp) for ln, lp in self.last_paid.items() if lp is not None
+        }
 
 
 def make_rfq(
@@ -359,6 +446,10 @@ def make_rfq(
     which needs no approval when the system makes it), the buyer sources it. Item names may be changed (as the owner)."""
     co.autopilot_off()
     co.selection_by_total_cost()
+    # The tab negotiates an item only when it is an A item, a line worth the line minimum or an RFQ worth the RFQ minimum
+    # (settings negotiation_line_value 50,000 and negotiation_rfq_value 5,00,000). The spec's worked RFQ and these small ones
+    # are all negotiated, so the RFQ minimum is set to Re 1: every RFQ qualifies. (Real gap or owner call: see the report.)
+    aif.set_org(co, "negotiation_rfq_value", "1")
     buyer = co.who("Buyer")
     codes = [c for c, _, _ in items]
     with lib.owner_session(co.slug) as s:
@@ -381,7 +472,9 @@ def make_rfq(
     co.work()
     with lib.owner_session(co.slug) as s:
         s.execute(
-            text("update item_location set reorder_policy = 'none' where item_code = any(:c)"),
+            text(
+                "update item_location set reorder_policy = 'none' where item_code = any(:c)"
+            ),
             {"c": codes},
         )
         s.commit()
@@ -405,21 +498,31 @@ def make_rfq(
     sourced = co.call(buyer, "POST", f"/api/requisitions/{together[0]}/source", {})
     rfqs = js(sourced).get("rfqs") or []
     if len(rfqs) != 1:
-        raise Setup(f"sourcing {together[0]} made {rfqs} ({sourced.status_code} {sourced.text[:200]})")
+        raise Setup(
+            f"sourcing {together[0]} made {rfqs} ({sourced.status_code} {sourced.text[:200]})"
+        )
     rfq = str(rfqs[0])
     co.work()
     r = co.call(buyer, "POST", INVITEES.format(rfq=rfq), {"suppliers": invited})
     if r.status_code != 200:
-        raise Setup(f"inviting {invited} to {rfq} answered {r.status_code} {r.text[:200]}")
-    for pid, payload in co.q("select id, payload::text from proposal where action = 'rfq.send' and status = 'pending'"):
+        raise Setup(
+            f"inviting {invited} to {rfq} answered {r.status_code} {r.text[:200]}"
+        )
+    for pid, payload in co.q(
+        "select id, payload::text from proposal where action = 'rfq.send' and status = 'pending'"
+    ):
         if rfq in payload:
             co.call(buyer, "POST", f"/api/admin/proposals/{pid}/approve", {})
     co.work()
-    rows = co.q("select item_code, line_no, uom, qty from rfq_line where rfq_no = :r", r=rfq)
+    rows = co.q(
+        "select item_code, line_no, uom, qty from rfq_line where rfq_no = :r", r=rfq
+    )
     lines = {str(c): int(n) for c, n, _, _ in rows}
     uom = {str(c): u for c, _, u, _ in rows}
     if set(lines) != set(codes) or sorted(co.invited(rfq)) != sorted(invited):
-        raise Setup(f"{rfq} has lines {lines} and suppliers {co.invited(rfq)}, wanted {codes} and {invited}")
+        raise Setup(
+            f"{rfq} has lines {lines} and suppliers {co.invited(rfq)}, wanted {codes} and {invited}"
+        )
     qty = {lines[c]: D(q) for c, _, _, q in rows}
     for code, wanted, _ in items:
         if qty[lines[code]] != Decimal(wanted):
@@ -499,45 +602,272 @@ def enter_ok(
 ) -> None:
     r = enter(co, sc, supplier, prices, freight, **kw)
     if r.status_code != 200:
-        raise Setup(f"{supplier}'s quote on {sc.rfq} answered {r.status_code} {r.text[:200]}")
+        raise Setup(
+            f"{supplier}'s quote on {sc.rfq} answered {r.status_code} {r.text[:200]}"
+        )
+
+
+def _ask(
+    co: Apex, sc: Scene, path: str, const: str, supplier: str, lines: list[int], *, platform_ticks: bool = False,
+    **more: Any,
+) -> Any:  # fmt: skip
+    """One call about one supplier's message. `lines` are the items ticked (the first opens the panel); with `platform_ticks`
+    none are sent and the platform ticks its own default items (the opener is always one of them)."""
+    body = {
+        "line": lines[0], "lines": [] if platform_ticks else lines, "supplier": supplier,
+        "freight": "extra",  # an ask is a net unit price: the supplier's freight is charged beside it
+        **more,
+    }  # fmt: skip
+    return call(co, "Buyer", "POST", path.format(rfq=sc.rfq), const, body)
+
+
+def round_ticks(page: dict[str, Any], everyone: bool) -> dict[str, list[int]]:
+    """Which items each supplier is asked about, read off the Negotiation page: every item it quoted (round 1 asks each
+    supplier for the last price paid) or the items it is ticked for (the lead and the next two cheapest)."""
+    out: dict[str, list[int]] = {}
+    for item in page["items"]:
+        if not item.get("suggested") or not item.get("open") or item.get("awarded"):
+            continue
+        for lane in item["lanes"]:
+            if lane.get("eligible") and (everyone or lane.get("tick")):
+                out.setdefault(str(lane["supplier"]), []).append(int(item["line"]))
+    return out
 
 
 def draft_round(co: Apex, sc: Scene) -> dict[str, Any]:
-    r = call(co, "Buyer", "POST", ROUND_DRAFT.format(rfq=sc.rfq), "ROUND_DRAFT", {})
-    if r.status_code != 200:
-        raise Missing("ROUND_DRAFT", f"the draft answered {r.status_code} {r.text[:200]}")
-    d = js(r)
-    need(d, F_MESSAGES, "F_MESSAGES", "the round draft")
-    return d  # type: ignore[no-any-return]
+    """The next round as the platform proposes it, one panel per supplier (there is no draft of a whole round): the answer is
+    {round, final, messages:[{supplier, message, items:[{line, ticked, price, kind}]}]}. Round 1 is every item of every
+    supplier that quoted it; later rounds are the platform's own default ticks (`lines` left empty). A supplier with
+    nothing ticked has a message with an empty body and its items unticked."""
+    page = sc.page()
+    first = not sc.drafts
+    wanted = round_ticks(page, everyone=first)
+    messages: list[dict[str, Any]] = []
+    rounds: set[int] = set()
+    last = False
+    kinds: set[str] = set()
+    for sup in dict.fromkeys(
+        str(lane["supplier"])
+        for i in page["items"]
+        for lane in i["lanes"]
+        if lane.get("eligible")
+    ):
+        lines = wanted.get(sup)
+        if not lines:
+            unticked = [
+                {F_LINE: int(i["line"]), F_TICKED: False, F_ASK: None}
+                for i in page["items"]
+                if any(x["supplier"] == sup and x.get("eligible") for x in i["lanes"])
+            ]
+            messages.append({F_SUPPLIER: sup, F_BODY: "", F_ITEMS: unticked})
+            continue
+        r = _ask(
+            co, sc, ROUND_DRAFT, "ROUND_DRAFT", sup, lines, platform_ticks=not first
+        )
+        if r.status_code != 200:
+            raise Refused(
+                f"the draft for {sup} on lines {lines} answered {r.status_code} {r.text[:200]}"
+            )
+        d = js(r)
+        panel = need(d, F_ITEMS, "F_ITEMS", "a round panel")
+        if d.get("blocked"):
+            raise Refused(f"the draft for {sup} is blocked: {d['blocked']}")
+        rounds.add(int(d[F_ROUND]))
+        last = last or bool(d.get("last_round"))
+        kinds |= {str(x.get("kind")) for x in panel if x.get(F_TICKED)}
+        messages.append(
+            {
+                F_SUPPLIER: sup,
+                F_BODY: d["message"],
+                F_ITEMS: panel,
+                "approval": d.get("approval"),
+            }
+        )
+    if not rounds:
+        raise Refused(
+            "no supplier can be asked about any item: "
+            + deep_text([i["lanes"] for i in page["items"]])[:200]
+        )
+    if len(rounds) > 1:
+        raise Refused(
+            f"the suppliers' panels are for different rounds: {sorted(rounds)}"
+        )
+    return {
+        F_ROUND: rounds.pop(),
+        F_FINAL: last or kinds == {"best_final"},
+        F_MESSAGES: messages,
+    }
 
 
 def default_ticks(draft: dict[str, Any]) -> dict[str, list[int]]:
     return {
-        str(m[F_SUPPLIER]): [int(i[F_LINE]) for i in m[F_ITEMS] if i.get(F_TICKED, True)]
+        str(m[F_SUPPLIER]): [
+            int(i[F_LINE]) for i in m[F_ITEMS] if i.get(F_TICKED, True)
+        ]
         for m in draft[F_MESSAGES]
         if any(i.get(F_TICKED, True) for i in m[F_ITEMS])
     }
 
 
-def send_round(co: Apex, sc: Scene, ticks: dict[str, list[int]] | None = None) -> list[dict[str, Any]]:
-    """Draft the next round, send it (to the default ticks unless given), and return the mails it sent."""
+def _approve_plans(
+    co: Apex, sc: Scene, supplier: str, lines: list[int], panel: dict[str, Any]
+) -> None:
+    """An item whose best offer is above the buyer's band needs the Manager's approval of its target and walk-away before the
+    message can go: the buyer asks, the approver the `po` rows name (the Manager) approves."""
+    if (
+        not (panel.get("approval") or {}).get("needed")
+        or panel["approval"].get("state") == "approved"
+    ):
+        return
+    asked = _ask(co, sc, ROUND_ASK_APPROVAL, "ROUND_ASK_APPROVAL", supplier, lines)
+    if asked.status_code != 200:
+        raise Refused(
+            f"asking the Manager to approve the plan answered {asked.status_code} {asked.text[:200]}"
+        )
+    pending = co.q(
+        "select id from proposal where action = 'rfq.negotiation_plan' and status = 'pending' and payload->>'rfq_no' = :r",
+        r=sc.rfq,
+    )
+    for (pid,) in pending:
+        done = call(
+            co,
+            "Manager",
+            "POST",
+            ROUND_APPROVE.format(rfq=sc.rfq, proposal=pid),
+            "ROUND_APPROVE",
+            {},
+        )
+        if done.status_code != 200:
+            raise Refused(
+                f"the Manager approving plan {pid} answered {done.status_code} {done.text[:200]}"
+            )
+
+
+def send_round(
+    co: Apex, sc: Scene, ticks: dict[str, list[int]] | None = None
+) -> list[dict[str, Any]]:
+    """Draft the next round, send it (to the default ticks unless given: one message to each supplier with every item ticked
+    for it), and return the mails it sent."""
     d = draft_round(co, sc)
     n = int(d.get(F_ROUND) or len(sc.drafts) + 1)
     sc.drafts[n] = d
     mark = len(sc.box.sent)
-    r = call(
-        co,
-        "Buyer",
-        "POST",
-        ROUND_SEND.format(rfq=sc.rfq),
-        "ROUND_SEND",
-        {"ticks": ticks if ticks is not None else default_ticks(d)},
-    )
-    if r.status_code != 200:
-        raise Missing("ROUND_SEND", f"sending round {n} answered {r.status_code} {r.text[:200]}")
+    for sup, lines in (ticks if ticks is not None else default_ticks(d)).items():
+        if not lines:
+            continue
+        drafted = _ask(
+            co, sc, ROUND_DRAFT, "ROUND_DRAFT", sup, lines
+        )  # the message for exactly these items
+        if drafted.status_code != 200:
+            raise Refused(
+                f"the message to {sup} on lines {lines} answered {drafted.status_code} {drafted.text[:200]}"
+            )
+        panel = js(drafted)
+        need(panel, F_BODY, "F_BODY", "a round panel")
+        _approve_plans(co, sc, sup, lines, panel)
+        r = _ask(
+            co, sc, ROUND_SEND, "ROUND_SEND", sup, lines,
+            reply_by=panel["ask"]["reply_by"], message=panel[F_BODY], round=n,
+        )  # fmt: skip
+        if r.status_code != 200:
+            raise Refused(
+                f"sending round {n} to {sup} answered {r.status_code} {r.text[:200]}"
+            )
     co.work()
     sc.mails[n] = list(sc.box.sent[mark:])
     return sc.mails[n]
+
+
+def supplier_reply(
+    co: Apex, sc: Scene, supplier: str, prices: dict[str, str | None], *, delivery_days: int | None = None,
+    payment_days: int | None = None,
+) -> int:  # fmt: skip
+    """The supplier answers its open counter-offer from its link, the way the portal route does (negotiations.respond, as
+    the supplier's service actor): the prices it gives for the items it was asked about (by item code), or a decline when
+    they are its current prices. Returns the counter-offer's id."""
+    from p2p.formulas.calendar import business_now
+    from p2p.orders import quotes
+    from p2p.platform.sod import Actor
+    from p2p.sourcing import negotiations
+
+    rows = co.qd(
+        "select id, targets, base_quote_no from rfq_counter_offer where rfq_no = :r and supplier_code = :s "
+        "and response is null order by round desc, id desc limit 1",
+        r=sc.rfq,
+        s=supplier,
+    )
+    if not rows:
+        raise Setup(f"{supplier} has no open counter-offer on {sc.rfq} to answer")
+    offer = rows[0]
+    asked = [int(k) for k in offer["targets"]]
+    code_of = {v: k for k, v in sc.lines.items()}
+    now = {
+        int(r["rfq_line_no"]): D(r["unit_price"])
+        for r in co.qd(
+            "select rfq_line_no, unit_price from quote_line where quote_no = :q",
+            q=offer["base_quote_no"],
+        )
+    }
+    given = {
+        ln: D(prices[code_of[ln]])
+        for ln in asked
+        if prices.get(code_of[ln]) is not None
+    }
+    if len(given) != len(asked):
+        raise Setup(
+            f"{supplier}'s answer lacks a price for some asked item: asked {asked}, given {sorted(given)}"
+        )
+    same = (
+        all(given[ln] == now[ln] for ln in asked)
+        and delivery_days is None
+        and payment_days is None
+    )
+    answer = negotiations.Answer(
+        action="decline" if same else "revise", prices={} if same else given, delivery_days=delivery_days,
+        payment_days=payment_days,
+    )  # fmt: skip
+    contact = co.qd(
+        "select id, email from supplier_contact where supplier_code = :s order by id limit 1",
+        s=supplier,
+    )[0]
+    try:
+        quote_no = negotiations.respond(
+            co.db, sc.rfq, supplier, int(offer["id"]), answer, Actor("service", f"supplier-portal:{supplier}"),
+            business_now(), address=contact["email"], contact=int(contact["id"]),
+        )  # fmt: skip
+    except (
+        negotiations.NegotiationError,
+        quotes.QuoteError,
+        quotes.QuoteInputError,
+    ) as exc:
+        co.db.rollback()
+        raise Setup(f"{supplier}'s answer to {sc.rfq} was refused: {exc}") from None
+    co.db.commit()
+    if quote_no:
+        quotes.after_portal_quote(co.db, sc.rfq)
+    return int(offer["id"])
+
+
+def open_offer(co: Apex, sc: Scene, supplier: str) -> dict[str, Any]:
+    """The supplier's latest counter-offer on the RFQ (id, round, reply_by, status)."""
+    rows = co.qd(
+        "select id, round, reply_by, response, terms_decision from rfq_counter_offer where rfq_no = :r and supplier_code = :s "
+        "order by round desc, id desc limit 1",
+        r=sc.rfq,
+        s=supplier,
+    )
+    if not rows:
+        raise Setup(f"{supplier} has no counter-offer on {sc.rfq}")
+    return rows[0]
+
+
+def terms_changes(page: dict[str, Any]) -> list[dict[str, Any]]:
+    """The delivery or payment changes waiting for the buyer: the rounds' rows that are in review (row id = the offer's id)."""
+    return [
+        r
+        for r in (page.get("rounds") or {}).get("rows", [])
+        if r.get("status") == "review"
+    ]
 
 
 def gate_limits(sc: Scene, target: bool = True) -> None:
@@ -548,18 +878,30 @@ def gate_limits(sc: Scene, target: bool = True) -> None:
         lp = sc.last_paid[ln]
         item = next((i for i in page.get("items", []) if i["line"] == ln), None)
         if item is None or not item.get("plan"):
-            raise Setup(f"{sc.rfq}: no plan for {code} on the page: {deep_text(page)[:200]}")
+            raise Setup(
+                f"{sc.rfq}: no plan for {code} on the page: {deep_text(page)[:200]}"
+            )
         plan = item["plan"]
-        want = (lp, target_of(lp) if target else None, walk_away_of(lp)) if lp is not None else (None, None, None)
+        want = (
+            (lp, target_of(lp) if target else None, walk_away_of(lp))
+            if lp is not None
+            else (None, None, None)
+        )
         keys = ("ask", "target", "walk_away") if target else ("ask", "walk_away")
         got = tuple(D(plan[k]) if plan.get(k) is not None else None for k in keys)
-        want = tuple(w for w, k in zip(want, ("ask", "target", "walk_away"), strict=True) if k in keys)
+        want = tuple(
+            w
+            for w, k in zip(want, ("ask", "target", "walk_away"), strict=True)
+            if k in keys
+        )
         if lp is not None and got != want:
             raise Setup(
                 f"{sc.rfq} {code}: last paid / target / walk-away are {got}, the spec says {want} (a benchmark or older order?)"
             )
         if lp is not None and target and plan.get("target_basis") != "last_paid":
-            raise Setup(f"{sc.rfq} {code}: the target's basis is {plan.get('target_basis')!r}, expected last_paid")
+            raise Setup(
+                f"{sc.rfq} {code}: the target's basis is {plan.get('target_basis')!r}, expected last_paid"
+            )
 
 
 def run_eval(prefix: str, body: Callable[..., None]) -> Any:
@@ -573,6 +915,8 @@ def run_eval(prefix: str, body: Callable[..., None]) -> Any:
                 "high",
                 f"MISSING in this build, nothing judged after it (change {exc.const} in evals/negot.py): {exc}",
             )
+        except Refused as exc:
+            out.find("high", f"REFUSED by the platform, nothing judged after it: {exc}")
         except Setup as exc:
             out.find("medium", f"SET-UP could not be made, nothing judged: {exc}")
 
@@ -632,7 +976,8 @@ def spec_oracle_selfcheck(sc: Scene, check: Check) -> None:
     for code, want in SPEC_TARGET.items():
         ln = sc.lines[code]
         check(
-            target_of(sc.last_paid[ln]) == want and walk_away_of(sc.last_paid[ln]) == SPEC_WALK[code],
+            target_of(sc.last_paid[ln]) == want
+            and walk_away_of(sc.last_paid[ln]) == SPEC_WALK[code],
             f"the eval's own limits for {code} are wrong",
         )  # type: ignore[arg-type]
     before, _, _ = recommend(offers_of(sc, ROUND1), qty, walk)
@@ -643,7 +988,9 @@ def spec_oracle_selfcheck(sc: Scene, check: Check) -> None:
         f"the eval's own plan before round 2 is {before and before.total}, the spec says {SPEC_BEFORE_TOTAL}",
     )
     check(
-        after is not None and after.total == SPEC_AFTER_TOTAL and len(after.orders) == 2,
+        after is not None
+        and after.total == SPEC_AFTER_TOTAL
+        and len(after.orders) == 2,
         f"the eval's own plan after round 2 is {after and after.total}, the spec says {SPEC_AFTER_TOTAL}",
     )
     check(
@@ -678,17 +1025,27 @@ def spec_scene(
     gate_limits(sc)
     if stage >= 1:
         send_round(co, sc)
-        for sup, prices in ROUND1.items():
-            enter_ok(co, sc, sup, prices, FREIGHT[sup])
-        for sup, prices, freight in extras:
-            enter_ok(co, sc, sup, prices, freight)
+        _answer_round(co, sc, ROUND1, extra)
     if stage >= 2:
         send_round(co, sc)
-        for sup, prices in ROUND2.items():
-            enter_ok(co, sc, sup, prices, FREIGHT[sup])
-        for sup, prices, freight in extras:
-            enter_ok(co, sc, sup, prices, freight)
+        _answer_round(co, sc, ROUND2, extra)
     return sc
+
+
+def _answer_round(
+    co: Apex,
+    sc: Scene,
+    table: dict[str, dict[str, str | None]],
+    extra: list[tuple[str, dict[str, str | None], str]],
+) -> None:
+    """Every supplier asked in the round answers from its link: with the table's prices, the extra suppliers keeping theirs."""
+    for sup, prices in [*table.items(), *[(e[0], e[1]) for e in extra]]:
+        if co.qd(
+            "select 1 from rfq_counter_offer where rfq_no = :r and supplier_code = :s and response is null",
+            r=sc.rfq,
+            s=sup,
+        ):
+            supplier_reply(co, sc, sup, prices)
 
 
 # ---- the message audit (section 3) ------------------------------------------------------------------------------------
@@ -713,7 +1070,9 @@ def audit_message(
             )
     if re.search(r"walk[- ]?away", body, re.IGNORECASE):
         bad.append("it uses the words 'walk-away'")
-    own = {D(p).quantize(CENT) for p in own_prices} | {D(p).quantize(CENT) for p in asks}
+    own = {D(p).quantize(CENT) for p in own_prices} | {
+        D(p).quantize(CENT) for p in asks
+    }
     for price in {D(p).quantize(CENT) for p in other_prices} - own:
         if figure(body, price):
             bad.append(f"it carries {price:.2f}, another supplier's price")
@@ -727,7 +1086,9 @@ def supplier_names(co: Apex) -> dict[str, str]:
     return {r[0]: r[1] for r in co.q("select code, name from supplier")}
 
 
-def mails_to(sc: Scene, supplier: str, mails: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def mails_to(
+    sc: Scene, supplier: str, mails: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
     to = sc.co.contact_email(supplier).lower()
     return [m for m in mails if to in str(m.get("to") or "").lower()]
 
