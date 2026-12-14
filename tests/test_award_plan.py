@@ -26,15 +26,28 @@ TERMS = {
     "PU": sel.SupplierTerms("PU", D(2000), name="Pune"),
     "DE": sel.SupplierTerms("DE", D(1500), name="Deccan"),
 }
-LIMITS = {1: D("900.90"), 2: D("435.75"), 3: D("19.43")}  # last paid 858, 415 and 18.50, plus 5%
+LIMITS = {
+    1: D("900.90"),
+    2: D("435.75"),
+    3: D("19.43"),
+}  # last paid 858, 415 and 18.50, plus 5%
 
 
 def offer(code: str, price: str, available: str | None = None, moq: str | None = None) -> sel.SplitOffer:
-    return sel.SplitOffer(code, D(price), D(0), D(available) if available else None, D(moq) if moq else None, D(0))
+    return sel.SplitOffer(
+        code,
+        D(price),
+        D(0),
+        D(available) if available else None,
+        D(moq) if moq else None,
+        D(0),
+    )
 
 
 def example(
-    copper: list[tuple[str, str]], bearing: list[tuple[str, str]], gasket: list[tuple[str, str]]
+    copper: list[tuple[str, str]],
+    bearing: list[tuple[str, str]],
+    gasket: list[tuple[str, str]],
 ) -> list[sel.PlanItem]:
     def of(rows: list[tuple[str, str]]) -> tuple[sel.SplitOffer, ...]:
         return tuple(offer(c, p) for c, p in rows)
@@ -71,7 +84,10 @@ def test_after_round_two_copper_goes_to_shree_and_bearing_and_gasket_to_deccan_i
     best = got.recommended
     assert best is not None
     assert (best.total, best.orders) == (D("230250.00"), 2)
-    assert {c: best.of_supplier(c) for c in best.suppliers} == {"SH": D("178000.00"), "DE": D("52250.00")}
+    assert {c: best.of_supplier(c) for c in best.suppliers} == {
+        "SH": D("178000.00"),
+        "DE": D("52250.00"),
+    }
     assert best.of_item(1) == [("SH", D(200))] and best.of_item(2) == [("DE", D(100))]
     assert best.of_item(3) == [("DE", D(500))]
     assert got.reason == (
@@ -154,7 +170,10 @@ def test_a_mix_that_saves_nothing_is_never_recommended() -> None:
 
 def test_freight_counts_once_for_a_supplier_however_many_items_it_gets() -> None:
     # A charges 50 freight, B 10; B is cheaper on both items by 2 each, so B for both is 196 + 10, not 196 + 20
-    terms = {"A": sel.SupplierTerms("A", D(50), name="A"), "B": sel.SupplierTerms("B", D(10), name="B")}
+    terms = {
+        "A": sel.SupplierTerms("A", D(50), name="A"),
+        "B": sel.SupplierTerms("B", D(10), name="B"),
+    }
     items = [
         sel.PlanItem(1, "X", D(1), (offer("A", "100"), offer("B", "98"))),
         sel.PlanItem(2, "Y", D(1), (offer("A", "100"), offer("B", "98"))),
@@ -301,14 +320,24 @@ def _rfq(shop: Session, outbox: Outbox) -> str:
             {"po": f"OLD-{code}", "i": code, "p": LAST_PAID[code]},
         )
     shop.commit()
-    request = _request(shop, "R-PLAN", [(c, QTY[c], None, "C1") for c in ("CU", "BR", "GK")], total="250000")
+    request = _request(
+        shop,
+        "R-PLAN",
+        [(c, QTY[c], None, "C1") for c in ("CU", "BR", "GK")],
+        total="250000",
+    )
     _owner_rule(shop)
     return _source(shop, request).rfqs[0]
 
 
 def _owner_rule(shop: Session) -> None:
     selection_rule.save_rule(
-        shop, sod.user(1), effective_from=TODAY, split_min_saving_pct=D("2"), max_suppliers=3, note="owner decision"
+        shop,
+        sod.user(1),
+        effective_from=TODAY,
+        split_min_saving_pct=D("2"),
+        max_suppliers=3,
+        note="owner decision",
     )
 
 
@@ -346,8 +375,14 @@ def test_the_comparison_recommends_the_plan_and_the_api_shows_it(shop: Session, 
     ]  # fmt: skip
     got = comp.award_plan
     assert got is not None and got["applied"] is True and got["single"] is None
-    assert (got["recommended"]["total"], got["recommended"]["orders"]) == ("230250.00", 2)
-    assert {s["code"]: s["total"] for s in got["recommended"]["suppliers"]} == {"S3": "52250.00", "S1": "178000.00"}
+    assert (got["recommended"]["total"], got["recommended"]["orders"]) == (
+        "230250.00",
+        2,
+    )
+    assert {s["code"]: s["total"] for s in got["recommended"]["suppliers"]} == {
+        "S3": "52250.00",
+        "S1": "178000.00",
+    }
     assert got["cheapest_per_item"]["total"] == "232050.00"
     assert got["reason"].endswith("Copper to Alpha Traders, Bearing and Gasket to Charlie Works")
     assert "for the whole RFQ" in comp.lines[1].why
@@ -362,13 +397,20 @@ def test_taking_the_recommended_plan_needs_no_reason_and_makes_two_orders_worth_
 
     assert done.complete and done.overridden == [] and done.proposal_id is None
     rows = shop.execute(text("select rfq_line_no, supplier_code, overridden from award order by 1")).all()
-    assert [tuple(r) for r in rows] == [(1, "S1", False), (2, "S3", False), (3, "S3", False)]
+    assert [tuple(r) for r in rows] == [
+        (1, "S1", False),
+        (2, "S3", False),
+        (3, "S3", False),
+    ]
 
 
 def test_choosing_pune_for_the_bearing_changes_the_plan_so_it_needs_a_reason(shop: Session, outbox: Outbox) -> None:
     rfq = _round_two(shop, outbox)
 
-    with pytest.raises(quotes.QuoteError, match="a reason is required: a choice is not the recommended offer"):
+    with pytest.raises(
+        quotes.QuoteError,
+        match="a reason is required: a choice is not the recommended offer",
+    ):
         quotes.award(shop, rfq, {1: "S1", 2: "S2", 3: "S3"}, BUYER, as_of=TODAY)
 
 
@@ -421,7 +463,10 @@ def test_a_mix_saving_more_than_the_percent_is_recommended_over_one_supplier(sho
 def test_a_price_above_the_walk_away_needs_a_reason(shop: Session, outbox: Outbox) -> None:
     rfq = _round_two(shop, outbox)
 
-    with pytest.raises(quotes.QuoteError, match="a reason is required: .*a price is above the walk-away"):
+    with pytest.raises(
+        quotes.QuoteError,
+        match="a reason is required: .*a price is above the walk-away",
+    ):
         quotes.award(shop, rfq, {1: "S2", 2: "S3", 3: "S3"}, BUYER, as_of=TODAY)  # Pune's copper is 910 over 900.90
     assert shop.execute(text("select count(*) from award")).scalar_one() == 0
 
@@ -440,7 +485,11 @@ def test_a_price_above_the_walk_away_with_a_reason_waits_for_the_manager_and_is_
         text("select action, required_permission, status, payload->'manager_always'->>0 from proposal where id = :i"),
         {"i": got.proposal_id},
     ).one()
-    assert (action, permission, status) == ("rfq.award_short", "sourcing.route_approve", "pending")
+    assert (action, permission, status) == (
+        "rfq.award_short",
+        "sourcing.route_approve",
+        "pending",
+    )
     assert always == "a price above the walk-away (line 1: Bravo Supplies ₹ 910.00 is above the walk-away ₹ 900.90)"
     assert shop.execute(text("select status from rfq where no = :n"), {"n": rfq}).scalar_one() == "award_proposed"
 
@@ -459,7 +508,14 @@ def test_a_service_never_selects_a_price_above_the_walk_away(shop: Session, outb
     rfq = _round_two(shop, outbox)
 
     with pytest.raises(quotes.QuoteError, match="the Manager's approval are needed above the walk-away"):
-        quotes.award(shop, rfq, {1: "S2", 2: "S3", 3: "S3"}, quotes.SERVICE, reason="x", as_of=TODAY)
+        quotes.award(
+            shop,
+            rfq,
+            {1: "S2", 2: "S3", 3: "S3"},
+            quotes.SERVICE,
+            reason="x",
+            as_of=TODAY,
+        )
 
 
 @pytest.mark.parametrize(("price", "waits"), [("900.90", False), ("900.91", True)])
@@ -482,14 +538,19 @@ def test_the_conditions_are_kept_with_the_quote_and_shown(shop: Session, outbox:
     rfq = _round_two(shop, outbox, min_order_value=D("50000"), all_or_none=True)
 
     row = shop.execute(
-        text("select min_order_value, all_or_none from quote where rfq_no = :n and supplier_code = 'S3'"), {"n": rfq}
+        text("select min_order_value, all_or_none from quote where rfq_no = :n and supplier_code = 'S3'"),
+        {"n": rfq},
     ).one()
     assert tuple(row) == (D("50000.00"), True)
     shown = {
         s["supplier_code"]: (s["min_order_value"], s["all_or_none"])
         for s in quotes.planned_comparison(shop, rfq, TODAY).suppliers
     }
-    assert shown == {"S1": (None, False), "S2": (None, False), "S3": (D("50000.00"), True)}
+    assert shown == {
+        "S1": (None, False),
+        "S2": (None, False),
+        "S3": (D("50000.00"), True),
+    }
 
 
 def test_a_minimum_order_value_the_plan_cannot_meet_leaves_no_plan_and_the_award_is_refused(
@@ -501,15 +562,28 @@ def test_a_minimum_order_value_the_plan_cannot_meet_leaves_no_plan_and_the_award
 
     assert comp.award_plan is not None and comp.award_plan["recommended"] is None
     assert comp.award_plan["reason"].startswith("No plan: no set of at most 3 suppliers")
-    with pytest.raises(quotes.QuoteError, match="Charlie Works supplies only orders of ₹ 51,000.00 or more"):
+    with pytest.raises(
+        quotes.QuoteError,
+        match="Charlie Works supplies only orders of ₹ 51,000.00 or more",
+    ):
         quotes.award(shop, rfq, {2: "S3", 3: "S3"}, BUYER, reason="the plan", as_of=TODAY)
 
 
 def test_an_all_or_none_quote_cannot_be_awarded_in_part(shop: Session, outbox: Outbox) -> None:
     rfq = _round_two(shop, outbox, all_or_none=True)
 
-    with pytest.raises(quotes.QuoteError, match="Charlie Works quoted all items or none; this leaves 1 item"):
-        quotes.award(shop, rfq, {1: "S1", 2: "S3", 3: "S1"}, BUYER, reason="gasket from Shree", as_of=TODAY)
+    with pytest.raises(
+        quotes.QuoteError,
+        match="Charlie Works quoted all items or none; this leaves 1 item",
+    ):
+        quotes.award(
+            shop,
+            rfq,
+            {1: "S1", 2: "S3", 3: "S1"},
+            BUYER,
+            reason="gasket from Shree",
+            as_of=TODAY,
+        )
     # all of it is fine
     assert quotes.award(shop, rfq, {1: "S1", 2: "S3", 3: "S3"}, BUYER, as_of=TODAY).complete
 
@@ -521,3 +595,21 @@ def test_the_award_preview_names_a_price_above_the_walk_away_and_the_manager(sho
 
     assert shown["above_walk_away"] == ["line 1: Bravo Supplies ₹ 910.00 is above the walk-away ₹ 900.90"]
     assert shown["decider"] == "manager" and shown["reason_required"] is True
+
+
+def test_an_item_never_bought_here_has_no_walk_away_for_an_award(shop: Session, outbox: Outbox) -> None:
+    rfq = _rfq(shop, outbox)
+    shop.execute(text("delete from order_history where item_code = 'CU'"))
+    shop.commit()
+    _quote(shop, rfq, "S1", {1: "875", 2: "445", 3: "20"})
+    _quote(shop, rfq, "S2", {1: "910", 2: "418", 3: "22"})
+
+    comp = quotes.planned_comparison(shop, rfq, TODAY)
+
+    assert comp.walk_aways == {
+        2: D("435.75"),
+        3: D("19.43"),
+    }  # the copper has none, so any price is inside it
+    assert comp.lines[0].walk_away is None
+    done = quotes.award(shop, rfq, {1: "S2"}, BUYER, reason="Pune has stock", as_of=TODAY)
+    assert done.proposal_id is None and done.awarded == {1: "S2"}

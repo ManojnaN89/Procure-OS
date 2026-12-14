@@ -393,7 +393,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **purchase_case** · id* int, ref text, state text, title? text, data jsonb, created_at timestamptz, updated_at timestamptz
 
-**quote** · no* text, rfq_no text, supplier_code text, revision int, received_at timestamptz, valid_until? date, payment_terms_code? text, delivery_terms? text, packing_forwarding num, freight num, warranty_months? int, deviations? text, document_ref? text, entered_by? text, channel text, email_id? int, sender_address? text, contact_id? bigint, sender_auth? jsonb, received_on date, remarks? text, insurance num, one_off_charge num, one_off_label? text, freight_included? bool, price_basis text, price_metal? text, price_base_rate? num, price_base_uom? text
+**quote** · no* text, rfq_no text, supplier_code text, revision int, received_at timestamptz, valid_until? date, payment_terms_code? text, delivery_terms? text, packing_forwarding num, freight num, warranty_months? int, deviations? text, document_ref? text, entered_by? text, channel text, email_id? int, sender_address? text, contact_id? bigint, sender_auth? jsonb, received_on date, remarks? text, insurance num, one_off_charge num, one_off_label? text, freight_included? bool, price_basis text, price_metal? text, price_base_rate? num, price_base_uom? text, min_order_value? num, all_or_none bool
 
 **quote_draft** · id* bigint, rfq_no text, supplier_code? text, email_id bigint, intent? text, status text, reading? jsonb, proposal? jsonb, problems jsonb, assumptions jsonb, confidence? num, model? text, prompt_version? text, quote_no? text, created_at timestamptz, decided_by? text, decided_at? timestamptz, decision_note? text
 

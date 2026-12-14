@@ -1,6 +1,7 @@
 """The walk-away of each item of an RFQ, as the award reads it (owner, 14 Dec): the figure on the Negotiation tab, the
 buyer's own when set, else the last price paid plus the company's percent (sourcing/negotiation_map.py works it out; this
-only reads it). An item with no figure has no walk-away. Read only."""
+only reads it). An item never bought here, with no figure set by the buyer, has no walk-away: the tab's figure for it
+(its best other quote plus the percent) is a guide for negotiating, not a limit on an award. Read only."""
 
 from datetime import date
 from decimal import Decimal
@@ -19,4 +20,8 @@ def for_rfq(db: Session, rfq_no: str, today: date) -> dict[int, Decimal]:
     if status not in OPEN:
         return {}
     items = negotiation_map.build(db, rfq_no, today, can_send=False)["items"]
-    return {int(i["line"]): Decimal(i["plan"]["walk_away"]) for i in items if i["plan"]}
+    return {
+        int(i["line"]): Decimal(i["plan"]["walk_away"])
+        for i in items
+        if i["plan"] and (i["plan"]["ask"] or i["plan"]["walk_away_set"])
+    }
