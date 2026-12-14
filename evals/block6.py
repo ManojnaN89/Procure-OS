@@ -508,13 +508,22 @@ class Co6(f.Co5):
         no = self.purchase_request(who, body, check, label)
         if not no:
             return ""
-        r = self.call(buyer, "POST", f"/api/requisitions/{no}/submit", {"override_reason": f"{label}: a separate case"})
-        if r.status_code == 409 and "repeat" in r.text.lower():
-            self.call(buyer, "POST", f"/api/requisitions/{no}/duplicate-override", {"reason": f"{label}: a separate case"})
-            r = self.call(buyer, "POST", f"/api/requisitions/{no}/submit", {})
-        check(r.status_code == 200, f"{label}: submitting {no} answered {r.status_code} {r.text[:200]}", "medium")
+        return self.submit_and_source(check, no, buyer, label)
+
+    def submit_and_source(self, check: b.Checker, no: str, buyer: str, label: str) -> str:
+        """The draft is submitted (a repeat of an earlier case is a separate need; a draft that needed no approval is
+        submitted already), approved through its chain, and bought: Apex's buyer chooses when (`auto_source_requests`
+        off), the others are sourced by the worker."""
+        if self.one("select status from request where no = :n", n=no) in ("draft", "returned"):
+            r = self.call(buyer, "POST", f"/api/requisitions/{no}/submit", {"override_reason": f"{label}: a separate case"})
+            if r.status_code == 409 and "repeat" in r.text.lower():
+                self.call(buyer, "POST", f"/api/requisitions/{no}/duplicate-override", {"reason": f"{label}: a separate case"})
+                r = self.call(buyer, "POST", f"/api/requisitions/{no}/submit", {})
+            check(r.status_code == 200, f"{label}: submitting {no} answered {r.status_code} {r.text[:200]}", "medium")
         status = self.approve(no)
         check(status == "approved", f"{label}: request {no} is {status} after its approvers acted, not approved", "medium")
+        if self.one("select value from org_setting where key = 'auto_source_requests'") == "false":
+            self.call(buyer, "POST", f"/api/requisitions/{no}/source")
         self.work()
         return no
 

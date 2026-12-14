@@ -521,18 +521,7 @@ class Co8(t.Co7):
             if notes is not None:
                 notes.append(f"{label}: the request API took one need-by for every line; the eval gave the draft's lines "
                              "their own dates as the owner before submitting (spec 9 P has 7 Dec and 14 Dec)")  # fmt: skip
-        if self.one("select status from request where no = :n", n=no) in ("draft", "returned"):  # a system draft that needs no approval is submitted already
-            r = self.call(buyer, "POST", f"/api/requisitions/{no}/submit", {"override_reason": f"{label}: a separate case"})
-            if r.status_code == 409 and "repeat" in r.text.lower():
-                self.call(buyer, "POST", f"/api/requisitions/{no}/duplicate-override", {"reason": f"{label}: a separate case"})
-                r = self.call(buyer, "POST", f"/api/requisitions/{no}/submit", {})
-            check(r.status_code == 200, f"{label}: submitting {no} answered {r.status_code} {r.text[:200]}", "medium")
-        status = self.approve(no)
-        check(status == "approved", f"{label}: request {no} is {status} after its approvers acted, not approved", "medium")
-        if self.one("select value from org_setting where key = 'auto_source_requests'") == "false":
-            self.call(buyer, "POST", f"/api/requisitions/{no}/source")  # Apex's buyer chooses when an approved request is bought
-        self.work()
-        return no
+        return self.submit_and_source(check, no, buyer, label)
 
     def p_order(self, check: b.Checker, label: str, approver: str, notes: list[str] | None = None) -> str:
         """P (spec 9): the request, sourced on CNT-0001 by the worker, one order to SUP-001, approved by `approver` on
@@ -621,7 +610,7 @@ class Co8(t.Co7):
             for step in self.open_steps(po):
                 self.approve_po(self.code_of(step.get("approver")) or self.buyer(), po, 1)
                 self.work()
-        if str(self.po_row(po).get("status")) not in ("sent", "acknowledged"):
+        if str(self.po_row(po).get("status")) not in ("sent", "acknowledged") and not self.release_held(po):
             r = self.send(po)
             check(r.status_code == 200, f"{label}: sending {po} answered {r.status_code} {r.text[:200]}", "medium")
         mail = self.last_order_mail(po, since)
