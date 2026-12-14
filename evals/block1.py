@@ -1170,10 +1170,10 @@ class Company:
         if data.get("id"):
             return str(data["id"])
         mr_nos = [str(n) for n in data.get("material_request_nos") or []]
-        if self.confirm_held_demand(by):
+        if drafts := self.confirm_held_demand(by):
             # once the manager has confirmed the need, the platform sets the stock aside and writes the shortfall draft
-            drafts = {str(x[0]) for x in self.q("select distinct b.request_no from material_request_buy b join "
-                      "material_request_line l on l.id = b.mr_line_id where l.mr_no = any(:n)", n=mr_nos)}  # fmt: skip
+            drafts |= {str(x[0]) for x in self.q("select distinct b.request_no from material_request_buy b join "
+                       "material_request_line l on l.id = b.mr_line_id where l.mr_no = any(:n)", n=mr_nos)}  # fmt: skip
             if len(drafts) == 1:
                 return drafts.pop()
         # the form only saves the material request; the check is proposed when the store runs it (or the morning job)
@@ -1188,15 +1188,13 @@ class Company:
             return ""
         return requests[0]
 
-    def confirm_held_demand(self, requester: str) -> bool:
+    def confirm_held_demand(self, requester: str) -> set[str]:
         """A typed demand the need check holds (a quantity out of the ordinary) waits for the requester's manager, who
-        confirms it with a reason; only then does the store check see it."""
-        manager, decided = self.holders("approver")[0], False
-        for _ in range(12):
-            held = self.q("select id, source_revision from autopilot_demand_line where source_kind = 'manual' "
-                          "and status = 'held' order by id limit 1")  # fmt: skip
-            if not held:
-                return decided
+        confirms it with a reason (each line once: a confirmed line stays `held` while its request waits to be sent).
+        Returns the purchase requests the confirmations wrote."""
+        manager, done, requests = self.holders("approver")[0], set(), set()
+        while held := self.q("select id, source_revision from autopilot_demand_line where source_kind = 'manual' "
+                             "and status = 'held' and id <> all(:d) order by id limit 1", d=list(done) or [0]):  # fmt: skip
             for _ in range(2):  # the first answer may say the figures changed: the manager reads the new check and confirms
                 r = self.call(manager, "POST", f"/api/demand-lines/{held[0][0]}/need-decision",
                               {"revision": held[0][1], "decision": "confirm", "reason": "Needed, as the scenario says"})  # fmt: skip
@@ -1205,10 +1203,9 @@ class Company:
                 held = self.q("select id, source_revision from autopilot_demand_line where id = :i", i=held[0][0])
             if r.status_code != 200:
                 raise AssertionError(f"the manager confirming held demand {held[0][0]} answered {r.status_code} {r.text[:200]}")
-            decided = True
-        raise AssertionError("the manager's confirmations left held demand: " + str(self.q(
-            "select id, status, disposition, recommendation_id from autopilot_demand_line where status = 'held' "
-            "and source_kind = 'manual'")) + f"; the last answer {r.status_code} {r.text[:400]}")  # fmt: skip
+            done.add(held[0][0])
+            requests |= set(js(r).get("request_nos") or [])
+        return requests
 
     def base_state(self) -> Any:
         """The base state of every scenario: propose and confirm the store check (A0 / B0)."""
