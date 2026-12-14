@@ -52,6 +52,7 @@ KINDS: dict[str, str] = {
     "demand": "Demand changes to act on",
     "late_supply": "Supply promised too late",
     "ai_handover": "AI work handed to a person",
+    "autopilot_stop": "Stopped by the Autopilot",
     "rfq_no_response": "Quotation requests closed short",
     "quote_sender_check": "Supplier replies not read",
     "quote_expired": "Quotes expired before the order",
@@ -87,8 +88,8 @@ AREAS: dict[str, str] = {
 AREA_KINDS: dict[str, tuple[str, ...]] = {
     "planning": ("approval", "demand", "plan_changed", "below_level", "need_at_risk", "stock_check_unconfirmed",
                  "draft_request", "job_failed"),
-    "buying": ("proposal", "order", "consolidated_source", "ai_handover", "rfq_no_response", "quote_sender_check",
-               "quote_expired", "path_case", "email_failed"),
+    "buying": ("proposal", "order", "consolidated_source", "ai_handover", "autopilot_stop", "rfq_no_response",
+               "quote_sender_check", "quote_expired", "path_case", "email_failed"),
     "suppliers": ("supplier", "late_supply", "po_late", "po_ack_overdue", "supplier_ack_confirm", "supplier_sender_check"),
     "receiving": ("unordered", "receipt_excess", "return_outcome", "inspection", "return_draft", "held_stock",
                   "stock_discrepancy"),
@@ -115,6 +116,7 @@ CASE_ACTIONS = {
     "demand": "Review change", "plan_changed": "Review plan", "below_level": "Review stock",
     "need_at_risk": "Review shortage", "stock_check_unconfirmed": "Confirm stock check", "draft_request": "Submit request",
     "email_failed": "Review email", "job_failed": "Review job", "ai_handover": "Review handover",
+    "autopilot_stop": "Review stop",
 }  # fmt: skip
 SOURCING_NEXT: dict[str, tuple[str, str]] = {  # task kind (block 6): the permission that acts, next step
     "rfq_no_response": (
@@ -754,6 +756,72 @@ def _ai_handover(db: Session) -> Iterator[Stuck]:
         )  # fmt: skip
 
 
+STOP_RECORDS = {"po": "purchase-orders", "request": "requisitions", "rfq": "rfqs"}  # subject type: its page
+ADD_BUDGET = (
+    "Add the missing budget (Adjust a budget on Close; a second Finance person approves it), then retry the stop",
+    "Add budget",
+    "#/close?adjust=true",
+)
+# An order from stock levels has no budget check (`approvals/budget.py` `unbudgeted`), so the stop has no budget row for
+# Finance to add to: say so, rather than send them to a budget that cannot free it.
+NO_BUDGET_ROW = (
+    "No budget check applies to this order (stock from the plan), so a budget adjustment does not free it: "
+    "tell the administrator",
+    None,
+    None,
+)
+
+
+def _stop_fix(code: str | None, checks: list[dict[str, Any]]) -> tuple[str | None, str | None, str | None]:
+    """The owner's next step, its button and where it goes, for the reasons that have one."""
+    if code != "no_budget":
+        return None, None, None
+    evidence = next((c.get("evidence") or {} for c in checks if c.get("code") == code), {})
+    return ADD_BUDGET if evidence.get("budget") else NO_BUDGET_ROW
+
+
+def _is(owner: int, user_id: int) -> bool:
+    return user_id == owner
+
+
+def _autopilot_stops(db: Session) -> Iterator[Stuck]:
+    """Each open stop the Autopilot handed to a named person (`autopilot_stop`): the task is the case and keeps its own
+    owner, step and due time (`agents/autopilot.py`), so the sweep leaves it alone. Only its assignee acts (retries it);
+    the people who run the stopped step see it read only, with who owns it."""
+    from p2p.agents import autopilot  # noqa: PLC0415 - the agents' rules read the platform
+    from p2p.orders import autopilot_release  # noqa: F401, PLC0415 - registers the retry of an order
+    from p2p.sourcing import autopilot_buying  # noqa: F401, PLC0415 - registers the retry of a route and an RFQ
+
+    rows = _rows(
+        db,
+        "select t.id, t.title, t.assignee, t.payload, t.created_at, t.case_key, l.id as log_id, l.reason_code, l.checks "
+        "from task t left join lateral (select id, reason_code, checks from autopilot_log where task_id = t.id "
+        "and decision = 'stop' order by id desc limit 1) l on true "
+        "where t.kind = 'autopilot_stop' and t.status in ('open', 'overdue') order by t.id",
+    )
+    for r in rows:
+        p, who = r["payload"] or {}, int(r["assignee"])
+        code, subject = org_code_of(db, who), p.get("subject") or {}
+        action, ref = str(p.get("action") or ""), str(subject.get("ref") or r["id"])
+        page = STOP_RECORDS.get(str(subject.get("type")))
+        record = f"#/{page}/{quote(ref, safe='')}" if page else None
+        fix, label, fix_link = _stop_fix(r["reason_code"], r["checks"] or [])
+        review = "request.approve" if action == "request.create" else autopilot.ACTION_OWNERS.get(action, "po.create")
+        act = str(p.get("permission") or review)
+        role = str(p.get("owner_role") or "owner").replace("_", " ").capitalize()
+        retry = r["log_id"] is not None and action in autopilot.RETRY_HANDLERS and not p.get("setup_exception")
+        yield Stuck(
+            "autopilot_stop", ref, "#/exceptions", str(p.get("reason") or r["title"]),
+            f"{role}: {name_of(db, code)}" if code else role,
+            fix or str((p.get("next_action") or {}).get("label") or "Review the Autopilot stop"),
+            _day(r["created_at"]), act=act, people=frozenset({code}) if code else frozenset(),
+            see=(act, review), task_id=r["id"], case_key=str(r["case_key"] or ""),
+            check=partial(_is, who),
+            case={"retry_log_id": r["log_id"]} if retry else None,
+            record_link=record, action_label=label, action_link=fix_link,
+        )  # fmt: skip
+
+
 def _sourcing_cases(
     db: Session, nexts: dict[str, tuple[str, str]] = SOURCING_NEXT, *, owner_prefix: str = ""
 ) -> Iterator[Stuck]:
@@ -1020,6 +1088,7 @@ def collect(db: Session, today: date, calendar: BusinessCalendar) -> list[Stuck]
         *_demand(db),
         *_late_supply(db),
         *_ai_handover(db),
+        *_autopilot_stops(db),
         *_email_failed(db),
         *_held_stock(db),
         *_job_failed(db),

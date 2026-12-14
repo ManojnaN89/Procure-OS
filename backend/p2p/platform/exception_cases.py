@@ -205,7 +205,9 @@ def sweep(db: Session, tenant: str, now: datetime | None = None) -> dict[str, in
     current: dict[str, exceptions.Stuck] = {}
     created = moved = resolved = skipped = 0
     for s in rows:
-        if s.calm:  # something is only awaited (goods not yet in): shown, but nobody is given a case for it
+        if s.calm or s.kind == "autopilot_stop":
+            # something is only awaited (goods not yet in), or the Autopilot's own task keeps its owner and step: shown,
+            # but the sweep gives nobody a case for it
             continue
         key = _key(s)
         current[key] = s
@@ -369,6 +371,8 @@ def reassign(
     now = now or _now()
     task = _case(db, task_id)
     me = org_code_of(db, by)
+    if task[1] == "autopilot_stop":
+        raise CaseError("an Autopilot stop is handed over by the Autopilot's own rules, not reassigned here")
     if not _in_chain(db, task, by, me):
         raise CasePermission("only the assignee or a person above them in the case's chain may reassign it")
     if not task[2]:
