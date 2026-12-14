@@ -76,6 +76,10 @@ coded handling. The AI Models page shows calls and cost by provider and task for
 - `model_cache` keeps answers to identical prompts at temperature 0, so the same reading is not paid twice. It is to be
   emptied after 30 days (a trimming job is not built yet).
 
+## Web search (cost recipe, step `driver_move`)
+
+`Gateway.search` is the one call that uses a tool: Anthropic's `web_search` server tool, on the Claude entries of the step's route only (Groq, Gemini and NVIDIA go through the OpenAI-compatible adapter and cannot search; there is no fallback to them). A route with no Claude model gives "no data", not an error. The answer's format is asked for in the prompt and checked in code. Search is billed per search on top of tokens, and `model_call` counts the tokens only; each driver is searched once per ISO week and month asked about, shared by all items, and a call is limited to three searches.
+
 ## Open points
 
 - Choose the paid plan or provider for the pilot, and check its data terms with the client.
