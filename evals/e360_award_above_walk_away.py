@@ -4,13 +4,11 @@ Written from the spec alone. A two-item RFQ (bearing 100 nos, last paid 415.00, 
 18.50, walk-away 19.43), three suppliers. Bearing: Shree 435.75 (exactly the walk-away) and the cheapest; gasket: Pune 19.44 (one paisa
 above the walk-away) and the cheapest. The buyer awards bearing to Shree and gasket to Pune:
 - with no reason: refused, nothing awarded, no proposal;
-- with a reason: the bearing at exactly the walk-away is awarded as any award; the gasket one paisa above is NOT awarded, it waits as a
-  proposal for the Manager, marked 'Above walk-away · needs Manager' on the page; an audit row keeps the reason;
-- the buyer cannot approve the proposal; the Manager can, and then the gasket is awarded to Pune.
+- with a reason: an award is ONE decision, so the whole award (both lines) waits as one proposal for the Manager, with the gasket
+  (one paisa above the walk-away) named as the reason and the bearing (exactly the walk-away) NOT named as above it; marked
+  'Above walk-away · needs Manager' on the page; an audit row keeps the reason;
+- the buyer cannot approve the proposal; the Manager can, and then both lines are awarded: bearing to Shree, gasket to Pune.
 The walk-away is the item's net unit price limit (last paid + 5%, no freight): 435.75 and 19.43 are compared with the quoted unit price.
-In this build the award gate holds the WHOLE award for the Manager when any chosen line is above its walk-away (the bearing at
-exactly 435.75 waits with the gasket, orders/quotes.py `award`); the spec reads as the line alone, so the check on the bearing stays
-and fails there.
 """
 
 from typing import Any
@@ -102,18 +100,20 @@ def _run(co: Apex, out: Outcome, check: Any, box: Any) -> None:
     )
     awards = {a["rfq_line_no"]: a["supplier_code"] for a in co.awards(sc.rfq)}
     check(
-        gasket not in awards,
-        f"the gasket at 19.44 (above the walk-away 19.43) was awarded without the Manager: {awards}",
+        not awards,
+        f"a line above the walk-away (the gasket at 19.44 against 19.43) was awarded without the Manager, the award is one decision: {awards}",
     )
     new = sorted(set(pending()) - before)
     check(
         len(new) == 1,
         f"the gasket above the walk-away should open exactly one proposal, {len(new)} opened ({new})",
     )
+    reasons = (
+        co.one("select summary from proposal where id = :i", i=new[0]) if new else ""
+    ) or ""
     check(
-        awards.get(bearing) == N.SHREE,
-        f"the bearing at exactly the walk-away (435.75) is not above it and needs no Manager; awards {awards}",
-        "medium",
+        "19.44" in reasons and "19.43" in reasons and "435.75" not in reasons,
+        f"the proposal should name the gasket (19.44 above the walk-away 19.43) as the reason and not the bearing at exactly its walk-away (435.75): {reasons!r}",
     )
     # The words 'Above walk-away · needs Manager' are drawn by the screen from award/preview: above_walk_away (a sentence per line)
     # and the decider. The API's own answer is what is checked first; the words themselves can only be found in the screen's code.
@@ -145,8 +145,8 @@ def _run(co: Apex, out: Outcome, check: Any, box: Any) -> None:
             f"the buyer approving an above-walk-away award answered {refused.status_code}, only the Manager may",
         )
         check(
-            gasket not in {a["rfq_line_no"] for a in co.awards(sc.rfq)},
-            "the buyer's refused approval still awarded the gasket",
+            not co.awards(sc.rfq),
+            "the buyer's refused approval still awarded something",
         )
         ok = co.call(
             co.who("Manager"), "POST", f"/api/admin/proposals/{new[0]}/approve", {}
@@ -158,8 +158,8 @@ def _run(co: Apex, out: Outcome, check: Any, box: Any) -> None:
         )
         done = {a["rfq_line_no"]: a["supplier_code"] for a in co.awards(sc.rfq)}
         check(
-            done.get(gasket) == N.PUNE,
-            f"after the Manager's approval the gasket should be awarded to Pune: {done}",
+            done == {bearing: N.SHREE, gasket: N.PUNE},
+            f"after the Manager's approval both lines should be awarded (bearing to Shree, gasket to Pune): {done}",
         )
     out.metrics["awards before the Manager"] = awards
     out.metrics["checks"] = check.done

@@ -8,9 +8,9 @@ are faked; the sums are the platform's and the oracle's (`negot.suggestion_of`: 
 - Bearing (last paid 415.00): steel +8.0% x 40, energy +5.0% x 10, labour +6.0% x 20, fixed 30: move +4.9%, suggested target 444.04 and
   walk-away 457.10 (rounding early would give 444.05 and 457.11). The working line reads 'Steel +8.0% x 40% = +3.2% ... Move +4.9%'.
 - Copper (last paid 858.00): copper +12.0% x 85, fixed 15: move +10.2%, target 964.43, walk-away 992.79 (rounding early: 992.80).
-- Gasket (last paid 18.50): one driver whose search sentence has no number: 'no data' counts as 0, the suggestion is last paid x 1.02 / 1.05.
-  (This build answers 'no_market_check' / 'no_data' when EVERY driver has no data, so this check fails there: the spec's own words are
-  'no data counts as 0'.)
+- Gasket (last paid 18.50): one driver whose search sentence has no number: every driver has no data, so (owner, 14 Dec) there is no
+  market check: status 'no_market_check', no suggestion offered (a suggestion of last paid x 1.02 adds nothing), and the page's target
+  stays the normal one.
 - The search is asked for the move since the last-paid date (2 November 2026).
 - Nothing changes until the buyer's click: the page's target and walk-away stay the same, then equal the suggestion after 'Use
   suggestion', which leaves an audit row with the sources. (This build records the click and answers it; the Negotiation page's own
@@ -254,12 +254,34 @@ def _cases(
             "gasket (no number in the sentence)",
             gasket,
             N.D("18.50"),
-            [(N.D(50), N.D(0))],
+            [],
             None,
         ),
     ]
     results: dict[str, str] = {}
     for label, line, paid, drivers, spec in cases:
+        if not drivers:  # every driver has no data: no market check, no suggestion, the page's target unchanged
+            s = _suggestion(co, sc, line)
+            check(s["_status"] == 200, f"{label}: the check answered {s['_status']}")
+            check(
+                s.get("status") == N.NO_MARKET_CHECK,
+                f"{label}: with no data for any driver the status should be {N.NO_MARKET_CHECK!r}: {N.deep_text(s)[:200]}",
+            )
+            check(
+                s.get("suggested_target") is None
+                and s.get("suggested_walk_away") is None,
+                f"{label}: no suggestion should be offered, the check gave {s.get('suggested_target')} / {s.get('suggested_walk_away')}",
+            )
+            check(
+                (
+                    sc.item(N.GASKET)["plan"]["target"],
+                    sc.item(N.GASKET)["plan"]["walk_away"],
+                )
+                == before[N.GASKET],
+                f"{label}: the page's target / walk-away changed",
+            )
+            results[label] = "no market check"
+            continue
         _, target, walk = N.suggestion_of(paid, drivers)
         if spec:
             check(
