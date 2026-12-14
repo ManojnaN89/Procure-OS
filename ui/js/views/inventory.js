@@ -109,7 +109,7 @@ const InventoryView = {
       </div>${tabs.panels}`;
 
     const filters = container.querySelector("[data-stock-filters]");
-    UI.bindFilters(filters, {
+    const stockBinding = UI.bindFilters(filters, {
       panel: container.querySelector("#tableWrap"),
       onChange: async ({ location, status }, progress) => {
         const changed = this.filter.location !== location;
@@ -150,6 +150,8 @@ const InventoryView = {
     });
 
     await Promise.all([this.load(), ...(this.mayRead ? [this.loadBatches(), this.loadHolds()] : [])]);
+    // the Place list fills after the binding, so the place in the address is not a change; it would redraw the table under a click
+    stockBinding.sync();
     reorderBinding.sync();
   },
 

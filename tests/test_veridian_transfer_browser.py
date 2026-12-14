@@ -92,15 +92,17 @@ def test_store_transfers_a_verified_veridian_batch_to_tumakuru(
     page = open_app(browser, LAPTOP)
     try:
         sign_in(page, STORE, demo.DEV_PASSWORD)
-        page.goto(f"{URL}/#/inventory")
+        # one place on the list shows no Place column, so the place is chosen in the address, not read from a cell
+        page.goto(f"{URL}/#/inventory?location={SOURCE}")
         expect(page.get_by_role("heading", name="Inventory", level=1)).to_be_visible()
         stock = record_rows(page, "Stock by place").filter(has_text=ITEM)
-        source_row = stock.filter(has_text=SOURCE)
-        source_row.locator('[data-column="item"] button').click()
+        expect(stock).to_have_count(1)
+        stock.locator('[data-column="item"] button').click()
+        expect(page.locator("#stock-preview")).to_contain_text("Biscuit plant, Bengaluru")  # the place of PLT-BLR
         page.locator("#stock-preview").get_by_role("button", name="Transfer", exact=True).click()
         form = page.locator("#transferForm")
         form.get_by_label("Destination").select_option(DESTINATION)
-        form.get_by_label("Quantity (KGS)").fill(str(QUANTITY))
+        form.get_by_label("Quantity (kg)").fill(str(QUANTITY))
         with page.expect_response(
             lambda response: response.url.endswith("/api/inventory/transfers") and response.request.method == "POST"
         ) as posted:
@@ -121,14 +123,14 @@ def test_store_transfers_a_verified_veridian_batch_to_tumakuru(
 
         page.get_by_text("Filters", exact=True).click()
         page.get_by_role("form", name="Stock filters").locator("#invLocation").select_option(DESTINATION)
-        destination_row = stock.filter(has_text=DESTINATION)
-        expect(destination_row).to_contain_text(f"{QUANTITY} KGS")
+        expect(stock).to_have_count(1)
+        expect(stock).to_contain_text(f"{QUANTITY} kg")
         page.get_by_role("tab", name=re.compile(r"^Batches\b")).click()
         destination_batch = record_rows(page, "Batches").filter(has=page.get_by_role("button", name=batch, exact=True))
         expect(destination_batch).to_be_visible()
         destination_batch.get_by_role("button", name=batch, exact=True).click()
         batch_panel = page.locator("#stock-batch-preview")
-        for detail in (ref, f"{QUANTITY} KGS", f"COA-{batch}", "Verified"):
+        for detail in (ref, f"{QUANTITY} kg", f"COA-{batch}", "Verified"):
             expect(batch_panel).to_contain_text(detail)
         with page.expect_download() as coa:
             batch_panel.get_by_role("button", name="Download certificate", exact=True).click()
