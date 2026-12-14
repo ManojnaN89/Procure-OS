@@ -178,13 +178,20 @@ function walkWords(plan) {
   return `changed from ${money(plan.walk_default)} · ${set.by ? `${set.by}, ` : ""}${UI.listDate(set.on)} · ${set.reason}`;
 }
 
+/** "Last paid is 120 days old": a warning only, the price is not changed. */
+function agedNote(item) {
+  const paid = item.last_paid;
+  if (!paid?.aged) return "";
+  return ` <span class="pill amber" data-neg-aged title="The last price paid is older than ${esc(paid.max_days)} days">Last paid is ${esc(paid.age_days)} days old</span>`;
+}
+
 /** The target with its basis and the walk-away under the item's name; the buyer may change the walk-away. */
 function planRow(item, canLower) {
   const plan = item.plan;
   if (!plan) return "";
   const lower = canLower && !item.awarded
     ? `<button type="button" class="btn btn-sm" data-neg-lower="${esc(item.line)}" title="Change the walk-away: the target or more">Lower</button>` : "";
-  return `<div class="pm-b" data-neg-plan="${esc(item.line)}"><span class="tg" title="${esc(basisWords(plan))}">Target <b>${money(plan.target)}</b> · ${esc(basisWords(plan))}</span>
+  return `<div class="pm-b" data-neg-plan="${esc(item.line)}"><span class="tg" title="${esc(basisWords(plan))}">Target <b>${money(plan.target)}</b> · ${esc(basisWords(plan))}${agedNote(item)}</span>
     <span class="wk"><span>Walk-away <b>${money(plan.walk_away)}</b> · <span title="${esc(walkWords(plan))}">${esc(walkWords(plan))}</span></span>${lower}</span></div>`;
 }
 
@@ -239,12 +246,27 @@ function legend() {
     <span class="k">Landed, before GST</span></div>`;
 }
 
+/** The delivery and payment terms a supplier changed in its revise, and the buyer's Accept or Reject while they wait. */
+function termsNote(row) {
+  if (!row.terms) return "";
+  const decide = row.can_decide ? ` <button type="button" class="btn btn-sm" data-neg-terms="accept" data-offer="${esc(row.id)}">Accept terms</button>
+    <button type="button" class="btn btn-sm" data-neg-terms="reject" data-offer="${esc(row.id)}">Reject</button>` : "";
+  const state = row.terms.decision ? ` · ${esc(row.terms.decision)}` : "";
+  return `<div class="sm" data-neg-terms-note="${esc(row.id)}">Asks for ${esc(row.terms.words)}${state}${decide}</div>`;
+}
+
+/** A round whose deadline passed with no answer: the buyer may record a reply that came by email or phone. */
+function lateButton(row) {
+  return row.can_record_late
+    ? ` <button type="button" class="btn btn-sm" data-neg-late="${esc(row.id)}" title="The supplier answered after ${esc(row.reply_by)}">Record reply</button>` : "";
+}
+
 function rounds(data) {
   const r = data.rounds;
   const steps = r.steps.map((step) => `<li class="${esc(step.state)}"><span class="mk"></span><div class="bd"><b>${esc(step.label)}</b>
     <span title="${esc(step.detail)}">${esc(step.detail)}</span></div></li>`).join("");
   const rows = r.rows.length ? r.rows.map((row) => `<tr><td class="name">Round ${esc(row.round)}</td><td>${esc(row.name)}</td>
-    <td class="c">${esc(row.sent)}</td><td class="c">${esc(row.answered || "—")}</td><td>${esc(row.answer)}</td>
+    <td class="c">${esc(row.sent)}</td><td class="c">${esc(row.answered || "—")}</td><td>${esc(row.answer)}${termsNote(row)}${lateButton(row)}</td>
     <td class="c">${row.status === "pending" || row.status === "expired" ? "—" : `${row.moved} of ${row.asked}`}</td>
     <td class="r">${row.moved_value ? absMoney(row.moved_value) : "—"}</td></tr>`).join("")
     : '<tr><td class="empty" colspan="7">No round sent yet.</td></tr>';
@@ -275,17 +297,39 @@ function planCells(plan) {
     <div><span>Their quote now</span><b>${money(plan.their_quote)}</b></div></div>`;
 }
 
+/** One item with a figure keeps its single price box; several items (or none with a figure) price each in the table. */
+const manyItems = (d) => (d.items?.length || 0) > 1 || Boolean(d.items?.length && d.ask.price == null);
+
+const KINDS = { last_paid: "Last paid", target: "Target", best_final: "Best and final" };
+
 function askFields(d) {
   const label = `Price ${perUnit(d.item.uom)}`;
+  const own = manyItems(d) ? "" : `<label class="field">${esc(label)}<input type="number" name="price" min="0.01" step="0.01" inputmode="decimal" required value="${esc(d.ask.price)}"></label>`;
   return `<p class="neg-sends">${esc(d.ask.sends)}</p>
     <div class="neg-saves"><span></span><span>If met, saves <b>${money(d.ask.saves)}</b></span></div>
     <div class="neg-ask">
-      <label class="field">${esc(label)}<input type="number" name="price" min="0.01" step="0.01" inputmode="decimal" required value="${esc(d.ask.price)}"></label>
+      ${own}
       <label class="field">Freight and packing<select name="freight"><option value="included"${d.ask.freight === "included" ? " selected" : ""}>Included</option>
         <option value="extra"${d.ask.freight === "extra" ? " selected" : ""}>Extra</option></select></label>
       <label class="field">Reply by<input type="date" name="reply_by" required value="${esc(d.ask.reply_by)}"></label>
       <label class="field">Best and final<span class="toggle"><input type="checkbox" name="final"${d.ask.final ? " checked" : ""}> <span>${d.ask.final ? "Yes" : "No"}</span></span></label>
     </div>`;
+}
+
+/** Every item this supplier can be asked about: tick the ones this message covers, set a lower price if wanted. */
+function itemsTable(d) {
+  const rows = d.items.map((it) => {
+    const aged = it.last_paid?.aged ? ` <span class="neg-note" data-neg-aged>Last paid is ${esc(it.last_paid.age_days)} days old</span>` : "";
+    const price = !it.ticked ? "—" : it.price == null ? '<span class="sm">Best and final, no figure</span>'
+      : `<input type="number" name="price-${esc(it.line)}" min="0.01" max="${esc(it.most)}" step="0.01" inputmode="decimal" required value="${esc(it.price)}" aria-label="Price ${esc(it.name)}">`;
+    return `<tr data-neg-row="${esc(it.line)}"><td><input type="checkbox" name="tick" value="${esc(it.line)}"${it.ticked ? " checked" : ""} aria-label="Ask about ${esc(it.name)}"></td>
+      <td><b>${esc(it.name)}</b> <span class="sm">${esc(it.qty)} ${esc(unit(it.uom))}</span>${aged}</td>
+      <td class="r">${money(it.plan.their_quote)}</td><td class="r">${it.plan.last_paid ? money(it.plan.last_paid) : "—"}</td>
+      <td class="r t">${it.plan.target ? money(it.plan.target) : "—"}</td><td class="r w">${it.plan.walk_away ? money(it.plan.walk_away) : "—"}</td>
+      <td class="r">${price}</td><td>${esc(KINDS[it.kind])}</td></tr>`;
+  }).join("");
+  return `<table class="neg-items"><thead><tr><th></th><th>Item</th><th class="r">Their quote</th><th class="r">Last paid</th><th class="r">Target</th>
+    <th class="r">Walk-away</th><th class="r">Ask ${esc("(a unit)")}</th><th>Asks for</th></tr></thead><tbody>${rows}</tbody></table>`;
 }
 
 function messageGroup(d) {
@@ -319,7 +363,7 @@ function panelHtml(d) {
     status: '<span class="pill pill-draft">Draft</span>',
     ai: d.drafted_by === "ai" ? "Drafted · check before sending" : "Drafted from a template · check before sending",
     groups: [
-      { label: "Your plan · not sent", html: planCells(d.plan) },
+      { label: "Your plan · not sent", html: manyItems(d) ? itemsTable(d) : planCells(d.plan) },
       { label: "The ask", html: askFields(d) },
       approvalGroup(d),
       { label: "Message", html: messageGroup(d) },
@@ -333,8 +377,15 @@ function panelHtml(d) {
 
 function readAsk(form, line) {
   const v = (name) => form.elements[name];
+  const ticks = [...form.querySelectorAll('input[name="tick"]')];
+  const prices = {};
+  for (const box of ticks.filter((b) => b.checked)) {
+    const price = v(`price-${box.value}`)?.value;
+    if (price) prices[box.value] = price;
+  }
   return { line, supplier: v("supplier")?.value, freight: v("freight").value, reply_by: v("reply_by").value || null,
-    final: v("final").checked, price: v("price").value || null };
+    final: v("final").checked, price: v("price")?.value || null,
+    ...(ticks.length ? { lines: ticks.filter((b) => b.checked).map((b) => Number(b.value)), prices } : {}) };
 }
 
 async function openPanel(view, host, r, line, supplier, opener, keep = null) {
@@ -372,14 +423,17 @@ function mountPanel(view, host, r, d, opener) {
     close();
     holder.remove();
     // best and final changes which price the round sends, so the draft takes the new one
-    const price = event?.target?.name === "final" ? null : ask.price;
+    const reprice = event?.target?.name === "final";
+    // a new supplier is ticked for its own items; a tick, the dates or the terms keep the buyer's choice
+    const items = supplier ? {} : { lines: ask.lines, prices: reprice ? {} : ask.prices };
     void openPanel(view, host, r, d.line, supplier || ask.supplier || d.supplier.code, opener,
-      { freight: ask.freight, reply_by: ask.reply_by, final: ask.final, price });
+      { freight: ask.freight, reply_by: ask.reply_by, final: ask.final, price: reprice ? null : ask.price, ...items });
     event?.preventDefault();
   };
   panel.querySelector("[data-neg-again]").onclick = (event) => again(event);
   // the message says the terms, so a change to them drafts it again
   for (const name of ["freight", "reply_by", "final"]) form.elements[name].addEventListener("change", (event) => again(event));
+  form.querySelectorAll('input[name="tick"]').forEach((box) => box.addEventListener("change", (event) => again(event)));
   form.elements.supplier?.addEventListener("change", (event) => again(event, event.target.value));
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -387,9 +441,10 @@ function mountPanel(view, host, r, d, opener) {
     const note = panel.querySelector("[data-panel-notice]");
     const ask = readAsk(form, d.line);
     const path = `/api/rfqs/${encodeURIComponent(r.id)}/negotiation`;
+    if (ask.lines && !ask.lines.length) { note.textContent = "Tick at least one item."; return; }
     if (d.approval?.needed && d.approval.state === "none") {
       busy = true;
-      const res = await API.postJSON(`${path}/approval`, { line: d.line, supplier: d.supplier.code });
+      const res = await API.postJSON(`${path}/approval`, { line: d.line, supplier: d.supplier.code, lines: ask.lines });
       busy = false;
       if (!res.ok) { note.textContent = view.failWords(res, "The approval could not be asked for."); return; }
       close();
@@ -401,7 +456,7 @@ function mountPanel(view, host, r, d, opener) {
       message: "The supplier gets this message and a link to answer." }))) return;
     busy = true;
     note.textContent = "";
-    const res = await API.postJSON(`${path}/send`, { line: d.line, supplier: ask.supplier || d.supplier.code, price: ask.price,
+    const res = await API.postJSON(`${path}/send`, { line: d.line, supplier: ask.supplier || d.supplier.code, price: ask.price, lines: ask.lines, prices: ask.prices,
       freight: ask.freight, reply_by: ask.reply_by, final: ask.final, round: d.round,
       message: form.elements.message.value });
     busy = false;
@@ -439,7 +494,63 @@ async function reload(view, host, r) {
     const lower = event.target.closest("[data-neg-lower]");
     if (lower) openLower(view, host, r, data.items.find((entry) => String(entry.line) === lower.dataset.negLower));
     if (event.target.closest("[data-neg-lower-cancel]")) void reload(view, host, r);
+    const terms = event.target.closest("[data-neg-terms]");
+    if (terms) void decideTerms(view, host, r, terms);
+    const late = event.target.closest("[data-neg-late]");
+    if (late) openLate(view, host, r, data, data.rounds.rows.find((row) => String(row.id) === late.dataset.negLate), late);
+    if (event.target.closest("[data-neg-late-cancel]")) void reload(view, host, r);
   };
+}
+
+async function decideTerms(view, host, r, button) {
+  const decision = button.dataset.negTerms;
+  if (decision === "reject" && !(await UI.confirmAction({ title: "Reject the delivery and payment terms?", confirmLabel: "Reject",
+    message: "The supplier's revised prices go with them: its last quote stays as it was.", danger: true }))) return;
+  button.disabled = true;
+  const res = await API.postJSON(`/api/rfqs/${encodeURIComponent(r.id)}/negotiation/offers/${button.dataset.offer}/terms`, { decision });
+  if (!res.ok) { button.disabled = false; UI.toast(`${r.id} · ${view.failWords(res, "The decision was not saved.")}`, "error"); return; }
+  UI.toast(`${r.id} · Terms ${decision === "accept" ? "accepted: the revised quote is in" : "rejected: the last quote stays"}`, "success");
+  await reload(view, host, r);
+}
+
+/** The form under a round's row: how the late reply came and what it said. */
+function lateForm(row, data) {
+  const names = new Map(data.items.map((item) => [item.line, item.name]));
+  const prices = row.lines.map((line) => `<label class="field">${esc(names.get(line) || `Item ${line}`)}
+    <input type="number" name="p${esc(line)}" min="0.01" step="0.01" inputmode="decimal"></label>`).join("");
+  return `<tr class="rt-late"><td colspan="7"><form class="pm-lw" data-neg-late-form="${esc(row.id)}" novalidate>
+    <label class="field">It came by<select name="how"><option value="email">Email</option><option value="phone">Phone</option><option value="other">Other</option></select></label>
+    <label class="field">Answer<select name="action"><option value="revise">Revised prices</option><option value="accept">Accepted our ask</option><option value="decline">Kept its price</option></select></label>
+    <span data-neg-late-prices>${prices}
+      <label class="field">Delivery days<input type="number" name="delivery_days" min="0" max="999" step="1"></label>
+      <label class="field">Payment days<input type="number" name="payment_days" min="0" max="365" step="1"></label></span>
+    <label class="field why">Note<input type="text" name="note" maxlength="500"></label>
+    <button type="submit" class="btn btn-primary btn-sm">Record</button><button type="button" class="btn btn-sm" data-neg-late-cancel>Cancel</button>
+    <span class="note" data-neg-late-note role="status">Entered by you after the deadline of ${esc(row.reply_by)}; the audit trail says so.</span></form></td></tr>`;
+}
+
+function openLate(view, host, r, data, row, button) {
+  if (!row) return;
+  host.querySelector(".rt-late")?.remove();
+  const tr = button.closest("tr");
+  tr.insertAdjacentHTML("afterend", lateForm(row, data));
+  const form = host.querySelector(`[data-neg-late-form="${row.id}"]`);
+  const prices = form.querySelector("[data-neg-late-prices]");
+  form.elements.action.onchange = () => { prices.hidden = form.elements.action.value !== "revise"; };
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const note = form.querySelector("[data-neg-late-note]");
+    const action = form.elements.action.value;
+    const entered = Object.fromEntries(row.lines.map((line) => [line, form.elements[`p${line}`].value]).filter(([, v]) => v));
+    if (action === "revise" && Object.keys(entered).length !== row.lines.length) { note.textContent = "Enter the revised price of every item."; return; }
+    const res = await API.postJSON(`/api/rfqs/${encodeURIComponent(r.id)}/negotiation/offers/${row.id}/late-reply`,
+      { action, prices: action === "revise" ? entered : {}, how: form.elements.how.value, note: form.elements.note.value,
+        ...(action === "revise" && form.elements.delivery_days.value ? { delivery_days: Number(form.elements.delivery_days.value) } : {}),
+        ...(action === "revise" && form.elements.payment_days.value ? { payment_days: Number(form.elements.payment_days.value) } : {}) });
+    if (!res.ok) { note.textContent = view.failWords(res, "The reply was not recorded."); return; }
+    UI.toast(`${r.id} · Reply of ${row.name} recorded`, "success");
+    await reload(view, host, r);
+  });
 }
 
 function openLower(view, host, r, item) {

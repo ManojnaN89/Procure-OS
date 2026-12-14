@@ -18,7 +18,7 @@ const UI = load("ui-kit.js", "UI", {
 });
 UI.panelHasActions = () => true;
 const source = ui("js/views/rfq-negotiation.js").replace("export function install", "function install");
-const view = vm.runInNewContext(`${source}\n({ render, panelHtml, negotiationHost, lowerForm })`, { escapeHtml, UI, document: { createElement: () => ({ content: {} }) } });
+const view = vm.runInNewContext(`${source}\n({ render, panelHtml, negotiationHost, lowerForm, lateForm })`, { escapeHtml, UI, document: { createElement: () => ({ content: {} }) } });
 
 const lane = (over) => ({ supplier: "S1", name: "Shree Wires", short: "Shree", eligible: true, reason: null, now: "927.00", first: null, moved: null,
   gap: { gap: "51.84", pct: "5.9", value: "10368.00" }, valid_until: "2027-01-08", days_left: 29, status: "First quote", inside: false, is_ask: false, outcome: null, ...over });
@@ -181,4 +181,44 @@ test("the panel says which price this round sends", () => {
   const html = view.panelHtml(base);
   assert.match(html, /Round 2 asks for the target, ₹875\.16\./);
   assert.match(html, /name="final"[^>]*checked/);
+});
+
+test("the panel of several items: a tick and a price box for each, a no-figure item says so, no single price box", () => {
+  const it = (line, name, over = {}) => ({ line, name, qty: "100", uom: "nos", ticked: true, kind: "last_paid", price: "415.00", most: "415.00", saves: "1.00",
+    plan: { last_paid: "415.00", target: "423.30", walk_away: "435.75", their_quote: "445.00" }, last_paid: null, approval: { needed: false }, ...over });
+  const html = view.panelHtml({ line: 1, round: 1, last_round: false, blocked: null, supplier: { code: "S1", name: "Shree", email: "", others: [] },
+    item: { name: "Copper", qty: "200", uom: "kg" }, plan: { last_paid: "858.00", target: "875.16", walk_away: "900.90", their_quote: "900.00" },
+    items: [it(1, "Copper"), it(2, "Bearing", { ticked: false }), it(3, "Gasket", { kind: "best_final", price: null, most: null, plan: { last_paid: null, target: null, walk_away: null, their_quote: "20.00" } })],
+    ask: { price: "858.00", freight: "included", reply_by: "2026-12-14", final: false, saves: "1.00", sends: "Round 1 asks for the last price paid." },
+    subject: "s", message: "m", drafted_by: "template", approval: { needed: false, state: "none" } });
+  assert.equal((html.match(/name="tick"/g) || []).length, 3);
+  assert.match(html, /name="price-1"/);
+  assert.doesNotMatch(html, /name="price-2"/, "an unticked item has no price box");
+  assert.match(html, /Best and final, no figure/);
+  assert.doesNotMatch(html, /name="price"/, "with several items each is priced in the table");
+});
+
+test("a last price paid older than the limit shows how old it is, and nothing else changes", () => {
+  const h = host();
+  view.render(h, data([item({ last_paid: { price: "858.00", po_no: "PO-1", on: "2026-08-01", age_days: 135, aged: true, max_days: 90 } })]));
+  assert.match(h.innerHTML, /data-neg-aged[^>]*>Last paid is 135 days old</);
+  const fresh = host();
+  view.render(fresh, data([item({ last_paid: { price: "858.00", po_no: "PO-1", on: "2026-11-01", age_days: 90, aged: false, max_days: 90 } })]));
+  assert.doesNotMatch(fresh.innerHTML, /data-neg-aged/);
+});
+
+test("a round with no answer by its deadline offers Record reply; terms a supplier asked for show Accept and Reject", () => {
+  const h = host();
+  const base = { ...data([item()]), items: [item()] };
+  base.rounds.rows = [
+    { id: 7, round: 2, supplier: "S1", name: "Shree", sent: "1 Dec", answered: "", answer: "No answer", status: "expired", asked: 1, moved: 0, moved_value: null, reply_by: "2026-12-05", lines: [1], can_record_late: true, terms: null, can_decide: false },
+    { id: 8, round: 2, supplier: "S2", name: "Pune", sent: "1 Dec", answered: "2 Dec", answer: "Revised · terms for you to decide", status: "review", asked: 1, moved: 0, moved_value: null, reply_by: "2026-12-05", lines: [1], can_record_late: false, terms: { words: "delivery 21 days (was 14)", decision: null, prices: { 1: "170" } }, can_decide: true },
+  ];
+  view.render(h, base);
+  assert.match(h.innerHTML, /data-neg-late="7"/);
+  assert.doesNotMatch(h.innerHTML, /data-neg-late="8"/);
+  assert.match(h.innerHTML, /Asks for delivery 21 days \(was 14\)/);
+  assert.match(h.innerHTML, /data-neg-terms="accept" data-offer="8"/);
+  assert.match(h.innerHTML, /data-neg-terms="reject" data-offer="8"/);
+  assert.match(view.lateForm(base.rounds.rows[0], base), /name="p1"/);
 });

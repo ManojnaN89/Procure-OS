@@ -37,7 +37,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 ## Tenant database (one per company)
 
-266 tables.
+263 tables.
 
 **accounting_export** · id* bigint, period text, format text, vouchers int, debit num, credit num, content text, file_hash text, made_by text, made_at timestamptz
 
@@ -165,8 +165,6 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **cost_centre** · code* text, name? text, department_code? text, location_code? text, owner_user? text, active? bool, source_owner text
 
-**cost_recipe** · id* bigint, item_code? text, category_code? text, version int, status text, source text, drivers jsonb, fixed_share num, effective_from? date, effective_to? date, reason? text, model? text, prompt_version? text, created_by? text, created_at timestamptz, decided_by? text, decided_at? timestamptz
-
 **cutover_import** · id* int, at timestamptz, imported_by int, files jsonb, dry_run bool, loaded jsonb, already jsonb, rejected int, control jsonb, control_ok bool
 
 **cutover_supplier_ytd** · supplier_code* text, fy* text, taxable num, section* text
@@ -190,8 +188,6 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 **display_label** · term* text, singular text, plural text, note? text, updated_by? text, updated_at? timestamptz
 
 **document** · id* int, doc_type text, filename text, content_type text, size bigint, sha256 text, storage_key text, linked_type? text, linked_id? text, uploaded_by? int, created_at timestamptz
-
-**driver_move** · id* bigint, driver text, iso_week text, since date, status text, change_pct? num, from_date? date, to_date? date, sources jsonb, reason? text, model? text, prompt_version? text, checked_at timestamptz
 
 **email_inbox_read** · email_id* int, principal_kind* text, principal_id* bigint, read_at timestamptz
 
@@ -297,7 +293,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **model_cache** · request_hash* text, response jsonb, created_at timestamptz
 
-**model_call** · id* bigint, at timestamptz, step text, provider? text, model? text, prompt_version? text, tokens_in int, tokens_out int, cost_usd num, ms int, attempts int, outcome text, error? text, request_hash? text, masked? jsonb, run_id? int, capability? text, user_id? int, workflow_id? int, entity? text, entity_id? text, provider_attempts? jsonb, web_searches int
+**model_call** · id* bigint, at timestamptz, step text, provider? text, model? text, prompt_version? text, tokens_in int, tokens_out int, cost_usd num, ms int, attempts int, outcome text, error? text, request_hash? text, masked? jsonb, run_id? int, capability? text, user_id? int, workflow_id? int, entity? text, entity_id? text, provider_attempts? jsonb
 
 **mrp_exception** · id* bigint, run_id bigint, line_no int, item_code text, location text, source_ref text, kind text, qty num, uom text, current_due_on date, target_due_on? date, firm bool, inside_fence bool, policy_revision bigint
 
@@ -397,7 +393,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **purchase_case** · id* int, ref text, state text, title? text, data jsonb, created_at timestamptz, updated_at timestamptz
 
-**quote** · no* text, rfq_no text, supplier_code text, revision int, received_at timestamptz, valid_until? date, payment_terms_code? text, delivery_terms? text, packing_forwarding num, freight num, warranty_months? int, deviations? text, document_ref? text, entered_by? text, channel text, email_id? int, sender_address? text, contact_id? bigint, sender_auth? jsonb, received_on date, remarks? text, insurance num, one_off_charge num, one_off_label? text, freight_included? bool, price_basis text, price_metal? text, price_base_rate? num, price_base_uom? text, min_order_value? num, all_or_none bool
+**quote** · no* text, rfq_no text, supplier_code text, revision int, received_at timestamptz, valid_until? date, payment_terms_code? text, delivery_terms? text, packing_forwarding num, freight num, warranty_months? int, deviations? text, document_ref? text, entered_by? text, channel text, email_id? int, sender_address? text, contact_id? bigint, sender_auth? jsonb, received_on date, remarks? text, insurance num, one_off_charge num, one_off_label? text, freight_included? bool, price_basis text, price_metal? text, price_base_rate? num, price_base_uom? text
 
 **quote_draft** · id* bigint, rfq_no text, supplier_code? text, email_id bigint, intent? text, status text, reading? jsonb, proposal? jsonb, problems jsonb, assumptions jsonb, confidence? num, model? text, prompt_version? text, quote_no? text, created_at timestamptz, decided_by? text, decided_at? timestamptz, decision_note? text
 
@@ -439,9 +435,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **rfq** · no* text, buyer? text, request_no? text, category_code? text, created_at timestamptz, due_date date, type text, delivery_terms? text, payment_terms_proposed? text, status text, sent_at? timestamptz, proposal_id? bigint, note? text, min_quotes? int, min_quotes_rule? text, delivery_location? text, kind text, period_from? date, period_to? date, review_task_id? int, confirmed_by? int, confirmed_at? timestamptz, confirmed_via? text, legal_entity_code? text, autopilot_policy_revision? int, autopilot_cutoff? timestamptz, autopilot_closed_at? timestamptz, autopilot_recommendation_id? int, portal_id bigint
 
-**rfq_cost_target** · id* bigint, rfq_no text, rfq_line_no int, recipe_id bigint, last_paid num, last_paid_date date, move_pct num, adjusted num, target num, walk_away num, working text, sources jsonb, applied_by text, applied_at timestamptz
-
-**rfq_counter_offer** · id* bigint, rfq_no text, supplier_code text, round int, base_quote_no text, targets jsonb, sent_by text, sent_at timestamptz, reply_by date, final_round bool, note text, response? text, responded_at? timestamptz, response_quote_no? text, response_email_id? bigint
+**rfq_counter_offer** · id* bigint, rfq_no text, supplier_code text, round int, base_quote_no text, targets jsonb, sent_by text, sent_at timestamptz, reply_by date, final_round bool, note text, response? text, responded_at? timestamptz, response_quote_no? text, response_email_id? bigint, proposed_terms? jsonb, terms_decision? text, terms_decided_by? text, terms_decided_at? timestamptz, terms_decision_note? text
 
 **rfq_line** · rfq_no* text, line_no* int, request_no? text, request_line_no? int, item_code? text, description? text, qty num, uom? text, need_by? date, period_line_id? bigint
 

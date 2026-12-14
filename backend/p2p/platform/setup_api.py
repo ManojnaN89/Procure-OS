@@ -370,6 +370,16 @@ POLICIES: dict[str, tuple[str, str, str, str, str, int | Decimal | None, int | D
         3650,
         (),
     ),
+    "negotiation_last_paid_max_days": (
+        "org",
+        "int",
+        "Warn when the last price paid is older than (days)",
+        "The Negotiation tab says how old the last price paid is when it is older than this; the price is not changed",
+        "90",
+        1,
+        3650,
+        (),
+    ),
     "negotiation_rfq_value": (
         "org",
         "decimal",

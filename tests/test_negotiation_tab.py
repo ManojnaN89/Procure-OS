@@ -283,11 +283,13 @@ def test_the_map_gives_the_target_walk_away_and_each_suppliers_gap(shop: Session
     assert data["tiles"]["moved"] is None
 
 
-def test_an_item_without_a_last_price_paid_has_no_plan_and_nothing_to_draft(shop: Session, outbox: Outbox) -> None:
+def test_an_item_without_a_last_price_paid_or_a_target_has_no_plan_and_asks_for_its_best_and_final_price(
+    shop: Session, outbox: Outbox
+) -> None:
     _, rfq = _sent_rfq(shop, outbox, lines=[("B", "2000", None, "C1")])
     _quote(shop, rfq, "S1", "180")
     (item,) = negotiation_map.build(shop, rfq, TODAY, can_send=True)["items"]
-    assert item["plan"] is None and not item["can_draft"]
+    assert item["plan"] is None and item["can_draft"] and item["ask"]["kind"] == "best_final"
 
 
 # ---- Send ----------------------------------------------------------------------------------------------------------
@@ -305,7 +307,7 @@ def test_send_makes_a_counter_offer_that_asks_only_for_the_last_price_paid(
     emails.send_queued(shop)
 
     # Then a round 1 counter-offer asks 150.00; the mail holds no target, walk-away or other supplier's price
-    assert done == {"round": 1, "supplier": "S1"}
+    assert done == {"round": 1, "supplier": "S1", "lines": [1]}
     (offer,) = negotiations.history(shop, rfq, TODAY)
     assert (offer["round"], offer["supplier"], offer["targets"]) == (
         1,

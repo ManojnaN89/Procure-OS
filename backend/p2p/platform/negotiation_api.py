@@ -2,19 +2,20 @@
 Services in sourcing/negotiation_map.py (reading), sourcing/negotiation_ask.py (drafting, sending); the round, the mail and
 the supplier's answer are sourcing/negotiations.py."""
 
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.formulas.calendar import business_now, business_today
-from p2p.orders import touchless
+from p2p.orders import quotes, touchless
 from p2p.platform import emails, permissions, proposals, routing
 from p2p.platform.permissions import PermissionDenied, reads, require
 from p2p.platform.sod import user
 from p2p.sourcing import negotiation_ask as ask
-from p2p.sourcing import negotiation_map
+from p2p.sourcing import negotiation_map, negotiation_review, negotiations
 from p2p.sourcing import negotiation_walk_away as walk_away
 
 router = APIRouter(prefix="/api", tags=["negotiation"])
@@ -75,6 +76,56 @@ def send(no: str, payload: ask.AskSend, db: Db, ctx: Sender) -> dict[str, Any]:
         raise _fail(db, exc) from None
     emails.commit_and_send(db)
     return done
+
+
+@router.post("/rfqs/{no}/negotiation/offers/{offer_id}/late-reply")
+def late_reply(no: str, offer_id: int, payload: negotiations.LateReply, db: Db, ctx: Sender) -> dict[str, Any]:
+    """The buyer records a supplier's reply that came after the deadline (by email or phone), until the RFQ is awarded."""
+    _rfq(db, no)
+    try:
+        entry = negotiations.BuyerEntry(payload.how, payload.note.strip())
+        quote_no = negotiations.record_late(db, no, offer_id, payload, entry, user(ctx.user_id), business_now())
+    except negotiations.NegotiationError as exc:
+        db.rollback()
+        raise HTTPException(exc.status, str(exc)) from None
+    except quotes.QuoteInputError as exc:
+        db.rollback()
+        raise HTTPException(422, str(exc)) from None
+    except quotes.QuoteError as exc:
+        db.rollback()
+        raise HTTPException(409, str(exc)) from None
+    db.commit()
+    if quote_no:
+        quotes.after_portal_quote(db, no)
+    return {"quote_no": quote_no, "response": payload.action}
+
+
+class TermsDecision(BaseModel):
+    decision: Literal["accept", "reject"]
+    note: str = Field(default="", max_length=500)
+
+
+@router.post("/rfqs/{no}/negotiation/offers/{offer_id}/terms")
+def decide_terms(no: str, offer_id: int, payload: TermsDecision, db: Db, ctx: Sender) -> dict[str, Any]:
+    """The buyer accepts or rejects the delivery or payment terms a supplier changed in its revise."""
+    _rfq(db, no)
+    try:
+        quote_no = negotiation_review.decide(
+            db, no, offer_id, payload.decision, payload.note.strip(), user(ctx.user_id), business_now()
+        )
+    except negotiations.NegotiationError as exc:
+        db.rollback()
+        raise HTTPException(exc.status, str(exc)) from None
+    except quotes.QuoteInputError as exc:
+        db.rollback()
+        raise HTTPException(422, str(exc)) from None
+    except quotes.QuoteError as exc:
+        db.rollback()
+        raise HTTPException(409, str(exc)) from None
+    db.commit()
+    if quote_no:
+        quotes.after_portal_quote(db, no)
+    return {"quote_no": quote_no, "decision": payload.decision}
 
 
 @router.post("/rfqs/{no}/negotiation/walk-away")
