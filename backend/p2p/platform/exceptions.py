@@ -715,7 +715,7 @@ def _job_failed(db: Session) -> Iterator[Stuck]:
             name_of(db, code) if code else "Administrator",
             next_step,
             _day(r["created_at"]), act="admin.settings", see=("admin.settings",), task_id=r["id"],
-            case_key=f"job:{job_id or r['id']}",
+            case_key=f"job:{job_id or r['id']}", title=title,
             case={"job": {"title": title, "attempts": attempts, "status": status or "failed"}},
         )  # fmt: skip
 

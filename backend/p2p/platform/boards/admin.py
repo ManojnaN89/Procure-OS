@@ -37,7 +37,11 @@ def failed_jobs(env: Env) -> list[dict[str, Any]]:
 
 
 def jobs_figure(rows: list[dict[str, Any]]) -> dict[str, str]:
-    sub = rows[0]["title"] if rows else "email, timers, mailbox and ERP sync ran"
+    sub = (
+        str(rows[0].get("title") or rows[0].get("kind_title") or "Background job")
+        if rows
+        else "email, timers, mailbox and ERP sync ran"
+    )
     return kpi(
         "jobs", "Failed background jobs", str(len(rows)), sub, rules.RED if rows else "", "#/audit-jobs/failed-jobs"
     )
@@ -115,7 +119,7 @@ def own_rows(env: Env, failing: list[dict[str, Any]], jobs: list[dict[str, Any]]
         for c in failing
     ]  # fmt: skip
     out += [
-        Row(title=j["title"], record=str(j.get("ref") or ""), href=str(j.get("link") or "#/audit-jobs/failed-jobs"),
+        Row(title=str(j.get("title") or j.get("kind_title") or "Background job"), record=str(j.get("ref") or ""), href=str(j.get("link") or "#/audit-jobs/failed-jobs"),
             detail=str(j.get("reason") or ""), reason="Background job", tone=rules.RED, action="Review", icon="clock",
             since=as_date(j.get("since")))
         for j in jobs
