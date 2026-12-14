@@ -242,6 +242,31 @@ def test_a_price_hold_is_waiting_for_the_buyer_and_has_three_ways_each_with_who_
     assert amend[1]["action"] == "amend_po" and amend[2]["words"].endswith("the difference plus GST")
 
 
+def test_given_a_price_hold_when_the_buyer_reads_its_price_variance_then_only_who_may_decide_the_price_is_let_in(
+    ledger: Session,  # noqa: F811
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    ap = _bands(ledger)
+    po_no, logins = _order(ledger)
+    held = _invoice(ledger, po_no, "10", "1030", number="R2-PV", user=ap)
+    slug = ledger.info["slug"]
+    path = f"/api/invoices/{held.no}/price-variance"
+    buyer = _headers(slug, logins["buyer"], "Buyer")
+
+    # the buyer holds no invoice permission but is sent here to decide the price: the page may read the variance
+    assert client.get(path, headers=buyer).status_code == 200
+    assert client.get(path, headers=_headers(slug, ap, "AP")).status_code == 200  # an invoice permission still does
+    # someone with neither an invoice permission nor a price decision, and a made-up number, are refused
+    assert client.get(path, headers=_headers(slug, logins["keeper"], "Requester")).status_code == 403
+    assert client.get("/api/invoices/PI-NONE/price-variance", headers=buyer).status_code == 403
+
+    # once the price is accepted it is no longer the buyer's to decide: back to a refusal
+    accepted = client.post(f"/api/invoices/{held.no}/price-decision",
+                           json={"decision": "accept", "reason": "Copper surcharge agreed"}, headers=buyer)  # fmt: skip
+    assert accepted.status_code == 200, accepted.text
+    assert client.get(path, headers=buyer).status_code == 403
+
+
 def test_given_a_price_hold_when_finance_reads_it_then_it_is_with_the_buyer_and_the_buyers_accept_brings_it_back(
     ledger: Session,  # noqa: F811
     outbox: Outbox,  # noqa: F811

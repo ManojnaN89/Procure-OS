@@ -185,6 +185,17 @@ test("invoice record: the ways to clear a price hold are rows from the server wi
   assert.doesNotMatch(primary + more.join(""), /id="invCredit"|id="invDebit"|id="invContact"|id="invRelease"/, "a price hold sits with the buyer: nothing to contact or release");
 });
 
+test("invoice entry: the totals preview waits until every line has an order, line, quantity and price that are numbers", () => {
+  const { Invoices } = finance();
+  const line = { po_no: "PO-1", po_line_no: 1, qty: "7", unit_price: "100.50" };
+  assert.equal(Invoices.previewReady(line), true);
+  assert.equal(Invoices.previewReady({ ...line, unit_price: "0" }), true);
+  for (const missing of [{ unit_price: "" }, { unit_price: undefined }, { unit_price: null }, { qty: "" }, { po_line_no: undefined }, { po_no: "" }]) {
+    assert.equal(Invoices.previewReady({ ...line, ...missing }), false, JSON.stringify(missing));
+  }
+  for (const bad of ["abc", "1.2.3", "-5", " "]) assert.equal(Invoices.previewReady({ ...line, unit_price: bad }), false, bad);
+});
+
 test("invoice record: Ask for new bank details shows on a returned payment for the person who may verify bank details", () => {
   const returned = invoice({ returned: { payment: "PAY-7", run: "RUN-2", date: "2026-12-05", reason: "Bank returned the transfer. Account closed" } });
   const asks = (can) => finance({ can }).Invoices.recordTrailCard(returned, "");
