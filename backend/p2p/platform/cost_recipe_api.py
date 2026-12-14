@@ -29,13 +29,13 @@ Ctx = Annotated[routing.TenantContext, Depends(routing.tenant_context)]
 
 class DriverBody(BaseModel):
     name: str = Field(min_length=1, max_length=formula.NAME_MAX)
-    share: Decimal
+    share: Decimal = Field(allow_inf_nan=False)
     reason: str = Field(default="", max_length=200)
 
 
 class ConfirmBody(BaseModel):
     drivers: list[DriverBody] | None = None  # none: confirm the open proposal as it is
-    fixed_share: Decimal | None = None
+    fixed_share: Decimal | None = Field(default=None, allow_inf_nan=False)
     effective_from: date | None = None
     reason: str = Field(default="", max_length=500)
 
