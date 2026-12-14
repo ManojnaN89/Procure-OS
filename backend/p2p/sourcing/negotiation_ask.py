@@ -180,8 +180,7 @@ def _round_facts(db: Session, no: str, picks: list[Pick], req: AskRequest, reply
     ).scalar()
     return round_words.RoundFacts(
         supplier_name=picks[0].lane["name"], location=location or "our plant", reply_by=reply_by,
-        asks=[round_words.Ask(p.item["name"], Decimal(p.item["qty"]), p.item["uom"], p.price, p.ask.kind == "best_final",
-                        p.ask.kind != "last_paid")
+        asks=[round_words.Ask(p.item["name"], Decimal(p.item["qty"]), p.item["uom"], p.price, p.ask.kind == "best_final")
               for p in picks],
         freight=req.freight, final=final, buyer=buyer, company=notifications.company_name(db),
         secrets=message_secrets(db, no, req.supplier, picks, items),
