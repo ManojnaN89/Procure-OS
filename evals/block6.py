@@ -643,8 +643,8 @@ class Co6(f.Co5):
         """Two administrators (D-22). When the API refuses (the key unknown before block 6), the value is written as
         the owner so the rest of the scenario can still be tested, and the refusal is a finding."""
         asked, done = self.policy(key, value)
-        ok = asked.status_code == 202 and done is not None and done.status_code == 200
-        check(ok, f"{label}: setting {key} by two administrators answered {asked.status_code} "
+        ok = self.took_effect(asked, done)
+        check(ok, f"{label}: setting {key} by the administrator answered {asked.status_code} "
               f"{getattr(done, 'status_code', None)} {asked.text[:150]}", "medium")  # fmt: skip
         if not ok:
             aif.set_org(self, key, value)

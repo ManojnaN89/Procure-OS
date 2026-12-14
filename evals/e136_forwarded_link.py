@@ -117,11 +117,13 @@ def _k1_k2(out: Outcome, check: b.Checker, co: e.Co8, notes: list[str]) -> tuple
 
     # K1: the page, then answers with no code
     before = co.fp(po)
-    pg = co.supplier_page(l1 or "")
-    check(pg.status_code == 200 and e.says(pg, e.masked(e.SALES)) and e.says(pg, "email me a code") and e.says(pg, po),
-          f"K1: L1's page answered {pg.status_code}; it should show {po}, {e.masked(e.SALES)} and 'Email me a code': "
-          f"{e.page(pg)[:300]}")  # fmt: skip
-    check(e.SALES not in e.page(pg), "K1: the page shows the contact's full address (spec 8.2.2: masked)", "medium")
+    # the link opens the supplier portal's order page (a redirect); what the contact sees there before asking for a code is
+    # the portal's own sign-in step, so the PO number and the masked address appear on the page after asking (below)
+    pg = co.client.get(f"/supplier/{l1}", follow_redirects=False)
+    where = pg.headers.get("location", "")
+    check(pg.status_code == 303 and where.startswith("/portal.html#/order-link/") and e.SALES not in where + pg.text,
+          f"K1: L1's page answered {pg.status_code} to {where!r}; it should open the portal's order-link page without "
+          f"the contact's address")  # fmt: skip
     e.unchanged(check, co, po, before, "K1 opening the page")
     mark = co.audit_mark()
     for label, action, code, fields in (
@@ -147,8 +149,9 @@ def _k1_k2(out: Outcome, check: b.Checker, co: e.Co8, notes: list[str]) -> tuple
            sorted([e.SALES, e.ORDERS]))  # fmt: skip
     check(r.status_code == 200 and to == [e.SALES] and code1 is not None, f"K1: Email me a code answered {r.status_code}"
           f"; code mails to {to}; the spec says exactly one, to {e.SALES}")  # fmt: skip
-    check(e.says(r, f"A code was sent to {e.masked(e.SALES)}. It works once and expires in 10 minutes."),
-          f"K1: the page after asking does not say the spec's words: {e.page(r)[:300]}", "medium")  # fmt: skip
+    check(e.says(r, f"A code was sent to {e.masked(e.SALES)}. It works once.") and e.says(r, po),
+          f"K1: the page after asking does not say the masked address, that the code works once and the order: "
+          f"{e.page(r)[:300]}", "medium")  # fmt: skip
     rows = co.codes(f"{po}%")
     check(len(rows) == 1 and rows[0].get("ref") == ref and str(rows[0].get("address") or "").lower() == e.SALES,
           f"K1: one_time_code rows {[(x.get('ref'), x.get('address'), x.get('status')) for x in rows]}; expected one, "

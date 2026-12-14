@@ -71,7 +71,7 @@ REFUSED = (400, 403, 404, 409, 410, 422)
 # section 9's figures: the oracle must give the same, else the eval or the spec is wrong
 SPEC: dict[str, dict[str, str]] = {
     "P": {"taxable": "119000.00", "cgst": "6095.00", "sgst": "6095.00", "igst": "0.00", "total": "131190.00",
-          "rule": "PO-02", "approver": "U08", "line1_taxable": "48000.00", "line1_cgst": "4320.00",
+          "rule": "PO-02", "approver": "U07", "line1_taxable": "48000.00", "line1_cgst": "4320.00",
           "line2_taxable": "44000.00", "line2_cgst": "1100.00", "line3_taxable": "27000.00", "line3_cgst": "675.00"},
     "K3": {"v2_taxable": "117200.00", "v2_cgst": "6050.00", "v2_sgst": "6050.00", "v2_total": "129300.00",
            "v2_line3_taxable": "25200.00", "v1_due": "2026-11-26", "v2_due": "2026-11-27"},

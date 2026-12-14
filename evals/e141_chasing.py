@@ -77,7 +77,7 @@ def _run(ctx: Any) -> Outcome:
             check(apex.org(key) == "3", f"set-up: org_setting {key} is {apex.org(key)!r}; migration 0150 adds 3 "
                   "(section 7)", "medium")  # fmt: skip
         asked, done = apex.automation("supplier.remind", "auto")
-        check(asked.status_code == 202 and done is not None and done.status_code == 200, f"set-up: supplier.remind could "
+        check(apex.took_effect(asked, done), f"set-up: supplier.remind could "
               f"not be set to automatic ({asked.status_code} {getattr(done, 'status_code', None)})", "medium")  # fmt: skip
         orders, tokens = _k7(out, check, apex, notes)
         e.pin(e.TODAY)

@@ -127,7 +127,7 @@ def _run(ctx: Any) -> Outcome:
         apex.ensure_second_contact(notes)
         apex.set_policy(check, "mail_authserv_id", e.AUTHSERV, "set-up")
         asked, done = apex.automation("supplier.change", "auto")
-        check(asked.status_code == 202 and done is not None and done.status_code == 200, f"set-up: the gate "
+        check(apex.took_effect(asked, done), f"set-up: the gate "
               f"supplier.change could not be set to automatic ({asked.status_code} {getattr(done, 'status_code', None)} "
               f"{asked.text[:150]})", "medium")  # fmt: skip
         judge = Judge(out, check, ctx.live)
