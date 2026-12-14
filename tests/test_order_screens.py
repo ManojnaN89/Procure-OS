@@ -95,7 +95,7 @@ def test_a_buyer_opens_the_document_changes_cancels_and_closes_and_a_store_perso
         buyer.goto(f"{URL}/#/purchase-orders/PO-OC-1")
         trail = buyer.get_by_role("list", name="Purchase order trail")
         expect(trail.get_by_text(re.compile(r"^(RFQ|Award|Not needed)$"))).to_have_count(0)
-        expect(trail.get_by_text("Paid", exact=True)).to_be_in_viewport()
+        expect(trail.get_by_text("Payment", exact=True)).to_be_in_viewport()
         assert trail.evaluate("(node) => node.scrollWidth <= node.clientWidth")
         buyer.get_by_role("tab", name="History", exact=True).click()
         expect(buyer.locator("[data-po-history]")).to_be_visible()

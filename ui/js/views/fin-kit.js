@@ -162,30 +162,6 @@ const FinKit = {
     }));
   },
 
-  /**
-   * The trail of a record, style A: a card under the header with one circle per step and, under a line, the one status
-   * sentence with the record's one primary button at its end. A step is { name, state, lines, href, title } where `state`
-   * is done, now, part, late (red "!"), stop (red "✕") or todo, and a line is html or { text, tone: "red"|"amount", title }.
-   * `status` is html the page has escaped; `action` is the primary button (and the code field beside it) or "".
-   */
-  trailCard({ label, steps, status = "", action = "" }) {
-    const esc = escapeHtml;
-    const items = steps.filter(Boolean).map((step) => {
-      const state = step.state || "todo";
-      const mark = { late: "!", stop: "✕" }[state] || "";
-      const lines = (step.lines || []).filter(Boolean).map((line) => {
-        const { text, tone = "", title = "" } = typeof line === "string" ? { text: line } : line;
-        return `<span${tone ? ` class="is-${tone}"` : ""}${title ? ` title="${esc(title)}"` : ""}>${text}</span>`;
-      }).join("");
-      const name = step.href ? `<a class="rec-step-name" href="${esc(step.href)}">${esc(step.name)}</a>` : `<span class="rec-step-name">${esc(step.name)}</span>`;
-      const spoken = { done: "done", now: "now", part: "partly done", late: "late", stop: "stopped", todo: "to come" }[state];
-      return `<li class="is-${state}"${["now", "late", "part"].includes(state) ? ' aria-current="step"' : ""}${step.title ? ` title="${esc(step.title)}"` : ""}>
-        <span class="rec-step-mark" aria-hidden="true">${mark}</span>${name}<span class="sr-only"> (${spoken})</span>${lines ? `<span class="rec-step-lines">${lines}</span>` : ""}</li>`;
-    }).join("");
-    return `<section class="card fin-trail-card"><ol class="rec-train rec-train-plain" style="--rec-steps: ${items.split("<li").length - 1}" aria-label="${esc(label)}">${items}</ol>
-      <div class="fin-status-line"><p>${status}</p>${action}</div></section>`;
-  },
-
   /** A record's tab row and its panels in one card (History last), the kit's tabs with the one-line count pills. */
   tabsCard(id, tabs, active) {
     return `<section class="card rec-doc-tabs fin-tabs-card">${UI.tabs(id, tabs, active)}</section>`;

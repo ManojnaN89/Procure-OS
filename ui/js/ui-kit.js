@@ -74,6 +74,8 @@
  *   UI.statusChip(text, tone, {act, reason})  a chip only when someone must act, else plain text
  *   UI.listMoney(value), UI.listDate(value)  rupees with paise; "23 Dec" (the year only when not this year)
  *   UI.recordHeader({number, title, value, status, facts, trail, primary, more})  the record page header
+ *   UI.trailCard({label, steps, status, action})  the trail of a record page, style A: circles, the one sentence, the one primary button
+ *     UI.trailSteps(facts, {stopped, stop}) turns a page's steps into its states; UI.refreshTrailCard(card, html) redraws it in place
  *   UI.trackerTree({label, summary, steps})  the collapsible document chain; UI.toggleTree(button)
  *   UI.insight({title, summary, points, rows, details, recommendation})  short evidence with a figures table
  *   UI.stockInsight(record)    stock and demand figures recorded by the engine
@@ -152,6 +154,11 @@ const UI = {
     return ref && Router.mayReadAutopilotLog()
       ? `<a class="po-auto" href="#/automated-report?record=${encodeURIComponent(ref)}" title="Open the Autopilot log for ${escapeHtml(ref)}">${text}</a>`
       : `<span class="po-auto">${text}</span>`;
+  },
+
+  /** Who did a step, as html: the Autopilot star for the system, else the person's name. */
+  actorHtml(name) {
+    return this.isAutomatedActor(name) ? this.automatedAction("") : escapeHtml(name || "");
   },
 
   actor(row) {
@@ -333,6 +340,77 @@ const UI = {
     });
     const now = stopped ? -1 : steps.findIndex((step) => !step.done);
     return this.recordTrail({ label, steps, now, plain: true, compact });
+  },
+
+  /**
+   * The trail of a record, style A (design system section 5): a card with one circle per step and, under a hairline,
+   * the one status sentence with the record's one primary button at its end. A step is { name, state, lines, href, title }
+   * where `state` is done, now, part, late (red "!"), stop (red "✕") or todo, and a line is html or { text, tone: "red"|"amount", title }.
+   * `status` is html the page has escaped; `action` is the primary button (and the code field beside it) or "". With
+   * neither, the card has no status line.
+   */
+  trailCard({ label, steps, status = "", action = "" }) {
+    const esc = escapeHtml;
+    const drawn = steps.filter(Boolean);
+    const items = drawn.map((step) => {
+      const state = step.state || "todo";
+      const mark = { late: "!", stop: "✕" }[state] || "";
+      const lines = (step.lines || []).filter(Boolean).map((line) => {
+        const { text, tone = "", title = "" } = typeof line === "string" ? { text: line } : line;
+        return `<span${tone ? ` class="is-${tone}"` : ""}${title ? ` title="${esc(title)}"` : ""}>${text}</span>`;
+      }).join("");
+      const name = step.href ? `<a class="rec-step-name" href="${esc(step.href)}">${esc(step.name)}</a>` : `<span class="rec-step-name">${esc(step.name)}</span>`;
+      const spoken = { done: "done", now: "now", part: "partly done", late: "late", stop: "stopped", todo: "to come" }[state];
+      return `<li class="is-${state}"${["now", "late", "part"].includes(state) ? ' aria-current="step"' : ""}${step.title ? ` title="${esc(step.title)}"` : ""}>
+        <span class="rec-step-mark" aria-hidden="true">${mark}</span>${name}<span class="sr-only"> (${spoken})</span>${lines ? `<span class="rec-step-lines">${lines}</span>` : ""}</li>`;
+    }).join("");
+    return `<section class="card fin-trail-card"><ol class="rec-train rec-train-plain" style="--rec-steps: ${drawn.length}" aria-label="${esc(label)}">${items}</ol>${
+      status || action ? `<div class="fin-status-line"><p>${status}</p>${action}</div>` : ""}</section>`;
+  },
+
+  /**
+   * The sentence of a status line: parts are plain text, or { b } (the state, 600), { red } (lateness, a problem) or
+   * { with } (who has it, muted). Joined with " · "; all escaped here.
+   */
+  statusLine(parts) {
+    const esc = escapeHtml;
+    return parts.filter(Boolean).map((part) => typeof part === "string" ? esc(part)
+      : part.b ? `<b>${esc(part.b)}</b>` : part.red ? `<span class="is-red">${esc(part.red)}</span>`
+      : `<span class="is-with">${esc(part.with)}</span>`).join(" · ");
+  },
+
+  /**
+   * The card steps of a record's trail from its facts. A fact is { name, done, part, bad, now, href, title, lines }: a step
+   * that is `bad` is red ("!"), else done, else `part` (half filled), else the current one (`now`, or the first not done),
+   * else to come. A line is html or { text, tone }. `stopped` marks the bad step "✕" instead and none is current. `stop`
+   * ({ name, lines, title }) ends a case that stopped (cancelled, rejected): the steps after the last done one are left
+   * out and the outcome is the red "✕" step.
+   */
+  trailSteps(facts, { stopped = false, stop = null } = {}) {
+    const list = facts.filter(Boolean);
+    const marked = list.findIndex((step) => step.now);
+    const now = stopped || stop ? -1 : marked >= 0 ? marked : list.findIndex((step) => !step.done);
+    const drawn = list.map((step, at) => ({
+      name: step.name, href: step.href, title: step.title, lines: step.lines,
+      state: step.bad ? (stopped || stop ? "stop" : "late") : step.done ? "done" : step.part ? "part" : at === now ? "now" : "todo",
+    }));
+    if (!stop) return drawn;
+    const last = list.map((step) => Boolean(step.done)).lastIndexOf(true);
+    return [...drawn.slice(0, last + 1), { name: stop.name, lines: stop.lines, title: stop.title, state: "stop" }];
+  },
+
+  /**
+   * Draws a changed trail card into one already on the page: its steps and its sentence, not its button, so a button the
+   * page has wired keeps its handlers. `html` is a fresh `trailCard`; a card without the other's parts is left alone.
+   */
+  refreshTrailCard(card, html) {
+    const fresh = document.createElement("div");
+    fresh.innerHTML = html;
+    for (const part of ["ol.rec-train", ".fin-status-line > p"]) {
+      const from = fresh.querySelector(part);
+      const into = card.querySelector(part);
+      if (from && into) into.replaceWith(from);
+    }
   },
 
   /** One small figure card of a record page: label, value (HTML) and a quiet line (HTML). */
@@ -762,13 +840,14 @@ const UI = {
    * `id` names the button where a page wires it by id; `cls` adds a class a page binds to; `aria` is the spoken name
    * when it must say more than the verb ("Review PO-1").
    */
-  nextStep(verb, { href = "", data = {}, title = "", id = "", cls = "", aria = "" } = {}) {
+  nextStep(verb, { href = "", data = {}, title = "", id = "", cls = "", aria = "", primary = false } = {}) {
     const esc = escapeHtml;
     const attrs = (id ? ` id="${esc(id)}"` : "") + Object.entries(data).map(([key, value]) =>
       ` data-${esc(key.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase()))}="${esc(value)}"`).join("") + (title ? ` title="${esc(title)}"` : "") +
       (aria ? ` aria-label="${esc(aria)}"` : "");
     const label = esc(verb || "View");
-    const classes = "btn btn-sm btn-next" + (cls ? " " + esc(cls) : "");
+    // `primary` is the record page's one button at the end of its status line; in a list it is the soft step
+    const classes = (primary ? "btn btn-primary" : "btn btn-sm btn-next") + (cls ? " " + esc(cls) : "");
     return href ? `<a class="${classes}" href="${esc(href)}"${attrs}>${label}</a>`
       : `<button type="button" class="${classes}"${attrs}>${label}</button>`;
   },

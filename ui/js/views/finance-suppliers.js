@@ -129,7 +129,7 @@ const FinanceSuppliers = {
     ];
     container.innerHTML = `${back}${UI.recordHeader({ number: code || "Invited", title: data.supplier_name || data.name, status: this.pill(data),
       facts: this.facts(data), more })}
-      ${FinKit.trailCard({ label: "Onboarding progress", steps: this.steps(data), status: this.sentence(data), action })}
+      ${UI.trailCard({ label: "Onboarding progress", steps: this.steps(data), status: this.sentence(data), action })}
       ${this.checksCard(data)}
       ${FinKit.tabsCard("supTabs", tabs, "details")}
       <div id="supPanels"></div>`;

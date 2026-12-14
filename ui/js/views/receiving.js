@@ -520,7 +520,7 @@ const ReceivingView = {
           : [toCheck && `${toCheck} to check`, mine && OpsKit.withWho(Auth.me?.display_name)].filter(Boolean) },
       reversed ? { name: "Reversed", done: true, bad: true } : { name: "Into stock", done: !inspected || checked },
     ], { label: "Receipt progress", stopped: reversed,
-      status: mine ? OpsKit.statusLine([{ b: "Quality check to record" }, { with: "blocked from issue until checked" }]) : "", action: mine ? action : "" });
+      status: mine ? UI.statusLine([{ b: "Quality check to record" }, { with: "blocked from issue until checked" }]) : "", action: mine ? action : "" });
   },
 
   /**

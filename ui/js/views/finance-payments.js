@@ -651,7 +651,7 @@ const FinancePayments = {
           run.rule ? ["Approval rule", this.esc(P.ruleText(run.rule))] : ["", ""]],
         primary: "", more: head.more,
       })}
-      ${FinKit.trailCard({ label: "Payment run progress", steps: this.runSteps(run, returned), status: this.runSentence(run, returned), action })}
+      ${UI.trailCard({ label: "Payment run progress", steps: this.runSteps(run, returned), status: this.runSentence(run, returned), action })}
       ${P.runTaxHold(run)}
       ${Object.entries(head.confirm).map(([key, button]) => `<div data-reason-box="${key}" hidden>${UI.decisionBar({ label: "Reason",
         fields: controls.reasons.split("</label>").filter((html) => html.includes(`data-reason-field="${key}"`)).map((html) => html + "</label>").join(""),

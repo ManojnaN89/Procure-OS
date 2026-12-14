@@ -4,8 +4,7 @@
  * header pieces of the decision page. Read only: every figure comes from the server and is drawn as given.
  *
  * To move to the shared kit (js/ui-kit.js) and delete here once it has them: `moreItem` (UI.moreItem on the req-ui
- * branch), `purchaseTrail` (UI.purchaseTrail names the approval step "Approval" until it is done on that branch) and
- * `recordHeader` (UI.recordHeader should give a number it does not recognise the same document-number span).
+ * branch) and `recordHeader` (UI.recordHeader should give a number it does not recognise the same document-number span).
  */
 const ManagerKit = (() => {
   const esc = (value) => escapeHtml(value);
@@ -220,21 +219,6 @@ const ManagerKit = (() => {
     return `<button type="button" class="btn btn-sm${danger ? " is-danger" : ""}"${attrs}>${icon ? `<i class="ti ti-${esc(icon)}" aria-hidden="true"></i>` : ""}${esc(label)}</button>`;
   }
 
-  /**
-   * The trail of a buying case, as UI.purchaseTrail draws it (Request, Approval, RFQ, PO, Goods received, Invoice, Paid), with
-   * the approval step named "Approval" until it is done and "Approved" after, so a step that waits never reads "Approved".
-   */
-  function purchaseTrail({ label = "Progress", stopped = false, compact = false, ...facts }) {
-    const NAMES = { request: "Request", approved: "Approved", rfq: "RFQ", po: "PO", goods: "Goods received", invoice: "Invoice", paid: "Paid" };
-    const steps = Object.entries(NAMES).filter(([key]) => facts[key]).map(([key, name]) => {
-      const { done = false, href, by, autopilot, lines = [], part = false, bad = false, title } = facts[key];
-      const who = key === "approved" ? [[autopilot ? UI.actorName("Autopilot") : by, autopilot ? "auto" : ""]] : [];
-      return { name: key === "approved" && !done ? "Approval" : name, href, done, part, bad, who, lines, title };
-    });
-    const now = stopped ? -1 : steps.findIndex((step) => !step.done);
-    return UI.recordTrail({ label, steps, now, plain: true, compact });
-  }
-
   /** UI.recordHeader, with a number the kit does not recognise (SUP-008, Proposal 12) in the same document-number span. */
   function recordHeader(options) {
     const html = UI.recordHeader(options);
@@ -244,5 +228,5 @@ const ManagerKit = (() => {
       `<h1 class="rec-std-title"><span class="document-number"><span class="doc-no">${plain}</span></span>`);
   }
 
-  return { hbar, columns, stacked, line, cellBar, seg, ask, docLink, post, scale, moreItem, purchaseTrail, recordHeader };
+  return { hbar, columns, stacked, line, cellBar, seg, ask, docLink, post, scale, moreItem, recordHeader };
 })();

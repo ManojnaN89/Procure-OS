@@ -67,7 +67,7 @@ const rfqRecord = (extra = {}) => ({ id: "RFQ-1", status: "sent", kind: "request
   delivery_location_name: "Plant", due_date: "2026-12-15", lines: [{ name: "Copper wire", line_no: 1, need_by: "2026-12-20", qty: "200" }],
   suppliers: [], comparison: comparison(), negotiation: null, ...extra });
 
-test("the RFQ header: number, status once, five facts at most, the one-line trail, Award as selected the only primary", () => {
+test("the RFQ header: number, status once, five facts at most, then the trail card with Award as selected, the only primary, ending its status line", () => {
   const { view } = rfqView();
   view.awardAvailable = () => true;
   const html = view.recordHead(rfqRecord({ can_cancel: true, best_quote: { supplier: "Shree Wires", total: "185400.00" } }));
@@ -77,8 +77,17 @@ test("the RFQ header: number, status once, five facts at most, the one-line trai
   assert.match(html, /<span class="rec-std-value"><span title="Best quote, delivered · Shree Wires">₹1,85,400\.00<\/span>/, "the amount is in the title line");
   assert.match(view.recordHead(rfqRecord({ estimate: "38400.00" })), /title="Estimate">₹38,400\.00/, "the estimate until there is a quote");
   assert.match(view.recordHead(rfqRecord({ status: "awarded" })), /rec-std-status"><span class="pill pill-approved/, "the status is always a badge");
-  assert.match(html, /<div data-rfq-trail>/, "the trail has the hook the order refresh redraws");
-  assert.match(html, /rec-train-compact/);
+  assert.match(html, /<\/header><div data-rfq-trail><section class="card fin-trail-card">/, "the trail card is under the header, in the hook the order refresh redraws");
+  assert.doesNotMatch(html, /rec-train-compact|rec-std-trail/, "the old one-line trail is gone");
+  assert.doesNotMatch(html.slice(0, html.indexOf("</header>")), /rec-train|btn-primary/, "no trail and no button in the header");
+  assert.deepEqual([...html.matchAll(/rec-step-name"[^>]*>([^<]+)</g)].map((m) => m[1]), ["Request", "RFQ sent", "Quotes", "Award", "PO"]);
+  assert.match(html, /<div class="fin-status-line"><p><b>Quotes are in<\/b> · 2 of 2 quoted<\/p><button[^>]*id="awardSelected"[^>]*disabled>Award as selected<\/button><\/div>/,
+    "the sentence, then the button at its end");
+  const waiting = view.recordHead(rfqRecord({ comparison: comparison({ quotes_received: 2, invited: 3, waiting_for: ["S3"] }), suppliers: [{ code: "S3", name: "Pune Copper" }] }));
+  assert.match(waiting, /<b>Waiting for quotes<\/b> · 2 of 3 quoted · <span class="is-with">With Pune Copper<\/span>/);
+  assert.match(waiting, /<li class="is-part" aria-current="step">[^]*Quotes[^]*2 of 3 in/, "the half-filled step says the count");
+  const cancelled = view.recordHead(rfqRecord({ status: "cancelled" }));
+  assert.match(cancelled, /<li class="is-stop">[^]*Cancelled/, "a cancelled RFQ ends at the red cross");
   assert.ok((html.match(/<dt>/g) || []).length <= 5);
   assert.equal((html.match(/Open for quotes|Ready to award/g) || []).length, 1, "the status is said once");
 });

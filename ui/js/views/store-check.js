@@ -287,7 +287,7 @@ const StoreCheckView = {
     if (panel) panel.querySelector("[data-check-items]").innerHTML = `<div data-stock-check-lines>${lines}</div>`;
     const canCorrect = check.lines.some((line) => line.counted_qty == null);
     const [primary, more] = this.headerActions(canCorrect);
-    const status = primary ? OpsKit.statusLine([{ b: "To confirm" }, `${plural(coverage.fromStock, "part")} from stock, ${coverage.toBuy} to buy`]) : "";
+    const status = primary ? UI.statusLine([{ b: "To confirm" }, `${plural(coverage.fromStock, "part")} from stock, ${coverage.toBuy} to buy`]) : "";
     const notes = '<div id="scLineReview"></div><div id="scCorrection"></div><div id="scConfirmErr" class="field-error" role="alert"></div>';
     if (!preview) OpsKit.loadStyles();
     body.innerHTML = `

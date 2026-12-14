@@ -298,7 +298,7 @@ test("payment run page: the controls split into one primary and More; History is
 test("payment run trail: the current step is named for what it waits for; Bank file can be current; a returned payment stops it; the last step reads Paid", () => {
   const { Payments, Pay, globals } = finance({ can: ["payment.view"] });
   const steps = (html) => [...html.matchAll(/<li class="is-(\w+)[^"]*"[\s\S]*?class="rec-step-name">([^<]+)</g)].map((m) => `${m[2]}:${m[1]}`);
-  const trail = (run, returned = 0) => globals.FinKit.trailCard({ label: "Payment run progress", steps: Pay.runSteps(run, returned), status: Pay.runSentence(run, returned) });
+  const trail = (run, returned = 0) => globals.UI.trailCard({ label: "Payment run progress", steps: Pay.runSteps(run, returned), status: Pay.runSentence(run, returned) });
   assert.deepEqual(steps(trail({ status: "proposed", can_approve: true })), ["Proposed:done", "Approval:now", "Bank file:todo", "Sent to bank:todo", "Paid:todo"]);
   assert.deepEqual(steps(trail({ status: "approved" })), ["Proposed:done", "Approval:done", "Bank file:now", "Sent to bank:todo", "Paid:todo"]);
   assert.deepEqual(steps(trail({ status: "file_generated" })), ["Proposed:done", "Approval:done", "Bank file:done", "Sent to bank:now", "Paid:todo"]);

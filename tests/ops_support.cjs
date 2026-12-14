@@ -69,7 +69,7 @@ function world({ can = [], extra = {}, fin = false } = {}) {
     money: (value) => value, recordBack: (href, label) => `<a class="back" href="${href}">${label}</a>`, placeNames: async () => new Map() };
   base.DocTimeline = load("doc-timeline.js", "DocTimeline", base);
   base.OpsKit = load("views/ops-kit.js", "OpsKit", base);
-  // the trail card of OpsKit is FinKit's; a test that draws one asks for it (the Finance tests load FinKit themselves)
+  // a test that draws a Finance table asks for FinKit
   if (fin) base.FinKit = load("views/fin-kit.js", "FinKit", { UI, escapeHtml });
   return base;
 }

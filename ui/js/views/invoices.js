@@ -1496,7 +1496,7 @@ const InvoicesView = {
   recordTrailCard(i, primary) {
     const asks = i.returned && Auth.can("supplier.verify_bank")
       ? '<button type="button" class="btn btn-primary" id="invAskBank">Ask for new bank details</button>' : "";
-    return FinKit.trailCard({ label: "Invoice progress", steps: this.recordSteps(i), status: this.recordSentence(i), action: asks || primary });
+    return UI.trailCard({ label: "Invoice progress", steps: this.recordSteps(i), status: this.recordSentence(i), action: asks || primary });
   },
 
   /** The item lines with a total row; the tax at source to confirm sits underneath when there is any. */

@@ -2011,7 +2011,7 @@ const RequisitionsView = {
 
   recordPrimary(r, p, docs) {
     const step = this.recordStep(r, p, docs);
-    return step ? UI.nextStep(step.verb, { href: step.href || "", data: step.data || {}, id: step.id || "", title: step.title || "" }) : "";
+    return step ? UI.nextStep(step.verb, { href: step.href || "", data: step.data || {}, id: step.id || "", title: step.title || "", primary: true }) : "";
   },
 
   /** The record's own steps (remind the suppliers, follow up an order, open the Tracker) and Download PDF. */
@@ -2391,15 +2391,15 @@ const RequisitionsView = {
 
   /**
    * The header (`UI.recordHeader`): number, title, value and status once; Requester, Department, Deliver to, Due and
-   * Source; the one-line trail; the person's one next step; Copy request, Download PDF and the rest under More.
+   * Source; Copy request, Download PDF and the rest under More; then the trail card, whose status line ends with the
+   * person's one next step.
    */
   pageHeader(r, p, docs, approval) {
     const [label, tone] = this.pageStatus(r, p, docs);
     return `<div class="req-head">${UI.recordHeader({
       number: r.id, title: r.title || "Purchase requisition", value: UI.listMoney(r.amount),
-      status: UI.statusChip(label, tone, { act: true }), facts: this.pageFacts(r, p),
-      trail: this.pageTrail(r, p, docs, approval), primary: this.recordPrimary(r, p, docs), more: this.requestActions(r),
-    })}</div>`;
+      status: UI.statusChip(label, tone, { act: true }), facts: this.pageFacts(r, p), more: this.requestActions(r),
+    })}${this.pageTrail(r, p, docs, approval)}</div>`;
   },
 
   /** Where the request came from, in a word or two: Manual, MRP run MRP-…, Store check SC-…, Production order PR-…. */
@@ -2490,41 +2490,61 @@ const RequisitionsView = {
     </section>`;
   },
 
-  /** The shared trail (UI.purchaseTrail): Request, Approved, RFQ, PO, Goods received, Invoice, Paid; only the steps that apply. */
+  /** The trail card (UI.trailCard): Request, Approval, RFQ, PO, Delivery, Invoice, Payment; only the steps that apply. */
   pageTrail(r, p, docs, approval) {
     const total = this.liveCount(r);
     const progress = p.trail?.item_progress || {};
     const inv = r.invoicing || { pos: 0, entered: 0, paid: 0 };
     const only = (list, base) => list.length === 1 ? this.recordLink(base, list[0].no) : "";
-    const stopped = ["rejected", "cancelled"].includes(approval.status) || r.status === "cancelled";
+    const stopWord = approval.status === "rejected" ? "Rejected" : r.status === "cancelled" || approval.status === "cancelled" ? "Cancelled" : "";
     const ordered = Boolean(total && docs.ordered >= total);
     const received = progress.ordered > 0 && progress.received >= progress.ordered && !progress.part_received;
     const everyPo = (count) => inv.pos > 0 && count >= inv.pos;
-    const approvedLine = approval.approved ? approval.at && UI.date(approval.at, { short: true })
-      : ({ rejected: "Rejected", returned: "Sent back" }[approval.status] || (p.waiting ? `Waiting for ${this.esc(p.waiting.you ? "you" : p.waiting.name)}` : ""));
+    const date = (value) => value && UI.date(value, { short: true });
+    // a part count is the step's first line, in words and in the text colour
+    const count = (done, of, verb = "") => done > 0 && { text: `${done} of ${of}${verb && ` ${verb}`}`, tone: "amount" };
+    const approvedLine = approval.approved ? date(approval.at)
+      : ({ returned: "Sent back" }[approval.status] || (p.waiting ? `Waiting for ${this.esc(p.waiting.you ? "you" : p.waiting.name)}` : ""));
+    const decidedBy = approval.policy ? "Automatically" : UI.actorHtml(approval.name);
     // the RFQ step says who the award went to: the suppliers of the orders made for the quoted items
     const quoted = new Set(docs.liveRfqs.flatMap((doc) => doc.item_lines || []));
     const awarded = docs.liveRfqs.length && docs.liveRfqs.every((doc) => doc.status === "awarded")
       ? [...new Set(docs.pos.filter((doc) => doc.item_lines?.some((line) => quoted.has(line))).map((doc) => doc.supplier))].join(", ") : "";
-    const trail = UI.purchaseTrail({
-      label: "Request trail", stopped, compact: true,
-      // the requester is a fact of the header already; a step that has not started says nothing, so the trail stays one line
-      request: { done: true, lines: [r.approval?.can_submit ? "Ready to submit" : r.created_at && UI.date(r.created_at, { short: true })] },
-      // a request the system made needs no approval, so it has no Approved step; a person's approval or the value rule's shows
-      approved: !(approval.policy && (p.system_made || UI.isAutomatedActor(p.requester))) && { done: approval.approved,
-        bad: ["rejected", "returned"].includes(approval.status), lines: [approvedLine],
-        by: approval.policy ? "automatically" : approval.name },
-      rfq: (docs.liveRfqs.length || (p.buying?.rfq?.lines || 0) > 0) && { href: only(docs.liveRfqs, "rfqs"),
+    const asker = !this.systemMade(p) && p.requester ? this.esc(p.requester) : "";
+    const steps = UI.trailSteps([
+      { name: "Request", done: true, lines: [r.approval?.can_submit ? "Ready to submit" : date(r.created_at), asker] },
+      // a request the system made needs no approval, so it has no Approval step; a person's approval or the value rule's shows
+      !(approval.policy && (p.system_made || UI.isAutomatedActor(p.requester))) && { name: "Approval", done: approval.approved,
+        bad: approval.status === "returned", lines: [approvedLine, approval.approved && decidedBy] },
+      (docs.liveRfqs.length || (p.buying?.rfq?.lines || 0) > 0) && { name: "RFQ", href: only(docs.liveRfqs, "rfqs"),
         done: docs.liveRfqs.length > 0 && !docs.openRfqs.length, part: docs.quotes > 0,
-        lines: [awarded ? `awarded to ${awarded}` : docs.liveRfqs.length ? `${docs.quotes} of ${docs.invited} quotes` : ""] },
-      po: { href: only(docs.pos, "purchase-orders"), done: ordered, part: docs.pos.length > 0,
-        lines: [docs.pos.length ? plural(docs.pos.length, "PO") : ""] },
-      goods: { done: received, part: progress.received > 0,
-        lines: [progress.received > 0 ? `${progress.received} of ${plural(progress.ordered, "item")}` : ""] },
-      invoice: { done: everyPo(inv.entered), part: inv.entered > 0, lines: [inv.entered > 0 ? `${inv.entered} of ${plural(inv.pos, "PO")}` : ""] },
-      paid: { done: everyPo(inv.paid), part: inv.paid > 0, lines: [inv.paid > 0 ? `${inv.paid} of ${plural(inv.pos, "PO")}` : ""] },
-    });
-    return `<div class="req-trail" id="reqTrail" aria-label="Trail">${trail}</div>`;
+        lines: awarded ? [`Awarded to ${this.esc(awarded)}`] : docs.liveRfqs.length ? [count(docs.quotes, `${docs.invited} quotes`) || (docs.invited ? `${docs.invited} asked` : "")] : [] },
+      { name: docs.pos.length > 1 ? `POs (${docs.pos.length})` : "PO", href: only(docs.pos, "purchase-orders"), done: ordered, part: docs.pos.length > 0,
+        lines: [!ordered && count(docs.ordered, plural(total, "item"), "ordered")] },
+      { name: "Delivery", done: received, part: progress.received > 0, lines: [count(progress.received, plural(progress.ordered, "item"), "received")] },
+      { name: "Invoice", done: everyPo(inv.entered), part: inv.entered > 0, lines: [count(inv.entered, plural(inv.pos, "PO"), "invoiced")] },
+      { name: "Payment", done: everyPo(inv.paid), part: inv.paid > 0, lines: [count(inv.paid, plural(inv.pos, "PO"), "paid")] },
+    ], { stop: stopWord ? { name: stopWord, lines: [date(approval.at), stopWord === "Rejected" && decidedBy] } : null });
+    return `<div class="req-trail" id="reqTrail">${UI.trailCard({ label: "Request trail", steps,
+      status: this.pageSentence(r, p, docs), action: this.recordPrimary(r, p, docs) })}</div>`;
+  },
+
+  /** The one sentence of the trail card: where the request stands in words, how the buying goes, what is late, who has it. */
+  pageSentence(r, p, docs) {
+    const progress = p.trail?.item_progress || {};
+    const status = r.workflow_status || r.status;
+    const open = !["rejected", "cancelled", "closed"].includes(r.status);
+    const state = {
+      draft: "Not submitted yet", returned: "Sent back for changes", rejected: "Rejected", cancelled: "Cancelled", closed: "Closed",
+      pending: "Waiting for approval", submitted: "Waiting for approval",
+    }[status]
+      || (docs.openRfqs.length ? "Waiting for quotes" : docs.pos.length ? `Ordered on ${plural(docs.pos.length, "PO")}`
+        : progress.received > 0 ? "Goods are arriving" : "Approved, not bought yet");
+    return UI.statusLine([
+      { b: state }, open && docs.openRfqs.length && `${docs.quotes} of ${docs.invited} quotes in`,
+      open && r.need_by && p.need_by_past && { red: `Needed by ${UI.date(r.need_by, { short: true })}` },
+      !this.recordStep(r, p, docs) && p.waiting && { with: p.waiting.you ? "With you" : `With ${p.waiting.name}` },
+    ]);
   },
 
   getMaterial(no) {

@@ -120,7 +120,7 @@ const order = {
   delivery_progress: { lines: 1, covered: 0 }, approved_version: 1, record: {},
 };
 
-test("the record's header is the standard one: five facts at most, the one-line trail, one primary, the rest under More", () => {
+test("the record's header is the standard one: five facts at most, the trail card with the one primary at its end, the rest under More", () => {
   const { view } = world();
   const controls = { can_revise: true, can_cancel: true };
   const html = view.document({ ...order, supplierStage: { change_status: "proposed" } }, controls);
@@ -129,17 +129,24 @@ test("the record's header is the standard one: five facts at most, the one-line 
   assert.match(html, /rec-std-title[^>]*>.*PO-CKN-2627-00065.*Western Packaging Pvt Ltd.*₹46,200\.00/s);
   const head = html.slice(html.indexOf("<header"), html.indexOf("</header>"));
   assert.ok((head.match(/<dt>/g) || []).length <= 5, "at most five facts");
-  assert.match(head, /rec-train-compact/, "the one-line trail");
-  assert.match(head, /aria-label="Purchase order trail"/);
-  // one primary button, in the header's actions after More; the supplier's change waits for the buyer: Review
-  const primary = head.match(/<button[^>]*btn-next[^>]*>[^<]*<\/button>/g) || [];
-  assert.equal(primary.length, 1);
+  assert.doesNotMatch(html, /rec-train-compact|rec-std-trail/, "the old one-line trail is gone");
+  assert.doesNotMatch(head, /rec-train|btn-primary|btn-next/, "the header holds neither the trail nor the button");
+  // the trail card follows the header, 16 below; the supplier's change waits for the buyer: Review ends its status line
+  const card = html.slice(html.indexOf('<section class="card fin-trail-card">'), html.indexOf("</section>", html.indexOf("fin-trail-card")));
+  assert.ok(html.indexOf("</header>") < html.indexOf("fin-trail-card"), "the card is under the header");
+  assert.match(card, /aria-label="Purchase order trail"/);
+  assert.deepEqual([...card.matchAll(/rec-step-name"[^>]*>([^<]+)</g)].map((m) => m[1]),
+    ["Request", "RFQ", "PO approval", "Sent", "Confirmation", "Delivery", "Invoice", "Payment"]);
+  const status = card.slice(card.indexOf("fin-status-line"));
+  const primary = status.match(/<button[^>]*btn-primary[^>]*>[^<]*<\/button>/g) || [];
+  assert.equal(primary.length, 1, "one primary, in the status line");
   assert.match(primary[0], /id="poReviewChange"[^>]*>Review</);
+  assert.match(status, /<b>Waiting for the supplier to confirm<\/b>/);
+  assert.match(status, /The supplier's change needs a decision/);
   assert.match(head, /<details class="suite-overflow" id="poMoreActions"><summary class="btn btn-sm">More/);
   for (const id of ["poReviseOpen", "poCancelOpen", "poDownloadPdf"]) {
     assert.ok(head.indexOf(`id="${id}"`) > head.indexOf("suite-overflow-body"), `${id} is under More`);
   }
-  assert.doesNotMatch(head, /btn-primary/, "Review is a next step, not a decision");
 });
 
 test("Approve is the one primary of an approver; Return and Reject are under More", () => {

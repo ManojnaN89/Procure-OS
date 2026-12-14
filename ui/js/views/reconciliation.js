@@ -772,7 +772,7 @@ const ReconciliationView = {
         ["Difference", Number(comparison.difference) ? `<span class="fin-late-text">${UI.listMoney(comparison.difference)}</span>` : UI.listMoney(comparison.difference ?? "0")],
         ["Lines matched", this.esc(`${matched} of ${imported}`)]],
       more: [UI.moreItem("Import a newer statement", { id: "stmtImportNewer", icon: "upload" })],
-    }) + FinKit.trailCard({ label: "Statement progress", steps, status: sentence, action: primary })
+    }) + UI.trailCard({ label: "Statement progress", steps, status: sentence, action: primary })
       + FinKit.tabsCard("statementTabs", tabs, "lines");
     host.querySelector("h1")?.setAttribute("data-fixed-title", "");  // the router would otherwise write the tab's name over the title
     const lines = host.querySelector("[data-statement-lines]");
