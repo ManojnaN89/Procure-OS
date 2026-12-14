@@ -501,7 +501,7 @@ class Co6(f.Co5):
     def ask(self, check: b.Checker, item: str, qty: Any, need_by: date, label: str, *, by: str | None = None,
             loc: str = LOC) -> str:  # fmt: skip
         """A request made, submitted (a repeat of an earlier case is a separate need) and approved through its chain."""
-        who = by or self.login("production")
+        who = by or self.login("operations")  # Apex has one Operations person where it had a production requester
         buyer = self.login("buyer")
         body = {"lines": [{"item_code": item, "qty": str(qty)}], "need_by": need_by.isoformat(), "location": loc,
                 "reason": f"{label}: eval"}  # fmt: skip

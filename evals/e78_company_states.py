@@ -1,15 +1,15 @@
 """E78: company states and who may sign in (task 7.1, D-04, DF-36), written from the block 0d spec only.
 
 A fresh company is made from the main demo profile in state setup (`demo reset --state setup`, spec 4.8) and walked
-through every state the spec allows: setup -> cutover (the platform team's CLI) -> live (an administrator proposes, the
-second administrator approves) -> suspended (security) -> resumed. In each state the eval signs in as the store, a
-requester, a director, Finance and both administrators through `/api/auth/login` and compares with the spec's table
+through every state the spec allows: setup -> cutover (the platform team's CLI) -> live (the one administrator, at once,
+D60; the Manager is refused) -> suspended (security) -> resumed. In each state the eval signs in as Operations, the Buyer,
+the Manager, Finance and the Administrator through `/api/auth/login` and compares with the spec's table
 (4.1): everyone in setup and live; only `company.cutover` and `admin.*` logins in cutover, the others refused with the
 spec's text; nobody when suspended, and a token issued before is refused at its next request. `/api/auth/me` carries the
 state; the main app holds both banner texts. A worker job of the company stays queued in cutover and while suspended and
 runs after go-live and after resume. Every move the spec refuses is tried (exit 2 or 409, with its text) and changes
 nothing; every allowed move leaves exactly one `tenant_state_change` row and one `company.state` audit row with its reason
-(and approver for go-live). The proposer cannot approve the go-live alone.
+(and approver for go-live). The Manager cannot take the company live.
 
 DF-36: `POST /api/admin/users` with role Admin is refused and makes no login; a user creation that fails in the company
 database leaves no login and no profile; a login whose last step never ran (`provisioned_at` null) is refused like a
@@ -49,8 +49,8 @@ REQUIREMENT = (
     "Task 7.1, D-04 (states Setup / Cutover / Live / Suspended and what each allows), D-22 (go-live by two "
     "administrators), DF-36 (user creation writes both databases safely; no Admin login made by one administrator)"
 )
-PEOPLE = ("admin", "admin2", "finance", "store", "production", "director")
-MAY_IN_CUTOVER = {"admin", "admin2", "finance"}  # Admin and Finance hold company.cutover or admin.* (tenant 0080)
+PEOPLE = ("admin", "finance", "operations", "buyer", "manager")  # the four-role Apex: one Admin, no store or production login
+MAY_IN_CUTOVER = {"admin", "finance"}  # Admin and Finance hold company.cutover or admin.* (tenant 0080)
 
 
 def run(ctx: lib.Ctx) -> Outcome:
@@ -155,7 +155,7 @@ def _run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
         early.status_code == 409 and "only a company in cutover goes live" in detail(early),
         f"go-live in setup: {early.status_code} {detail(early)[:200]}",
     )
-    store_setup = js(co.sign_in("store"))
+    store_setup = js(co.sign_in("operations"))
 
     # ---- setup -> cutover (the platform team) ------------------------------------------------------------------
     code, said = co.cutover()
@@ -179,27 +179,17 @@ def _run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
 
     none = co.call("admin", "POST", "/api/company/go-live", {"reason": ""})
     check(none.status_code == 422, f"go-live without a reason: {none.status_code}")
+    # D60: one administrator takes the company live at once, with a reason; nobody else may
+    manager = co.go_live("manager")
+    check(manager.status_code == 403, f"the Manager (no admin rights) took the company live: {manager.status_code}")
+    check(co.state() == "cutover", f"a refused go-live changed the state: {co.state()}")
     asked = co.go_live("admin")
     body = js(asked)
-    pid = body.get("proposal_id")
     check(
-        asked.status_code == 202 and body.get("status") == "waiting" and (body.get("old"), body.get("new")) == ("cutover", "live"),
-        f"go-live proposed: {asked.status_code} {asked.text[:300]}",
+        asked.status_code == 200 and body.get("status") == "applied" and (body.get("old"), body.get("new")) == ("cutover", "live"),
+        f"go-live by the administrator: {asked.status_code} {asked.text[:300]}",
     )  # fmt: skip
-    again = co.go_live("admin2")
-    check(again.status_code == 409, f"a second go-live while one waits: {again.status_code}")
-    check(co.state() == "cutover", f"go-live applied before a second administrator approved: {co.state()}")
-    if pid:
-        own = co.approve(int(pid), "admin")
-        director = co.approve(int(pid), "director")
-        check(own.status_code == 403, f"the proposer approved the go-live alone: {own.status_code}")
-        check(
-            director.status_code == 403, f"a director (no admin.settings) approved the go-live: {director.status_code}"
-        )
-        check(co.state() == "cutover", "a refused approval changed the state")
-        done = co.approve(int(pid), "admin2")
-        check(done.status_code == 200, f"the second administrator's approval: {done.status_code} {done.text[:200]}")
-    check(co.state() == "live", f"after the second administrator's approval the company is {co.state()}")
+    check(co.state() == "live", f"after the administrator's go-live the company is {co.state()}")
     if co.state() != "live":
         return out
 
@@ -213,7 +203,7 @@ def _run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
     refused_move(("company", "cutover", co.slug, *op), "", "live -> cutover")
     late = co.go_live()
     check(late.status_code == 409, f"go-live of a live company: {late.status_code}")
-    tokens = {p: js(co.sign_in(p)).get("access_token") for p in ("admin", "store")}
+    tokens = {p: js(co.sign_in(p)).get("access_token") for p in ("admin", "operations")}
 
     # ---- live -> suspended (security) ---------------------------------------------------------------------------
     code, said = co.cli("company", "suspend", co.slug, "--kind", "security", "--reason", "eval: a leaked password", "--operator", "Eval Operator")  # fmt: skip
@@ -252,7 +242,7 @@ def _run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
     # ---- suspended -> live (resume) ---------------------------------------------------------------------------
     code, said = co.cli("company", "resume", co.slug, *op)
     check(code == 0 and co.state() == "live", f"resume: exit {code}, state {co.state()}: {said[-200:]}")
-    signs_in("live", ("admin", "store"))
+    signs_in("live", ("admin", "operations"))
     run_jobs()
     check(job_status(j2) == "done", f"after resume the waiting job did not run: {job_status(j2)}")
 
@@ -265,7 +255,7 @@ def _run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
     if len(hist) == 4:
         go = hist[1]
         check(
-            (go["by_kind"], str(go["by_id"]), str(go["approved_by"])) == ("user", str(co.uid("admin")), str(co.uid("admin2"))),
+            (go["by_kind"], str(go["by_id"]), go["approved_by"]) == ("user", str(co.uid("admin")), None),
             f"the go-live row names {go['by_kind']} {go['by_id']} approved by {go['approved_by']}",
         )  # fmt: skip
         check(

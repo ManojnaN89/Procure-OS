@@ -463,6 +463,7 @@ class Co8(t.Co7):
         """Email me a code: (the page, the code the supplier reads in its mail, the code mails sent)."""
         since = self.mark()
         r = self.link_post(f"/supplier/{token}/code")
+        self.__dict__.setdefault("_shown", {})[token] = r  # its page carries the terms an acceptance ticks
         self.work()
         mails = self.code_mails(since)
         return r, (self.code_of_mail(mails[-1]) if mails else None), mails
@@ -501,7 +502,7 @@ class Co8(t.Co7):
         """A request with one need-by per line (`request_line.need_by`), submitted and approved through its chain.
         The request API takes one need-by per request: each line's own date is sent too, and a draft line that did not
         take it is given its date as the owner before submitting (set-up the spec's P needs, said in the notes)."""
-        who = by or self.login("production")
+        who = by or self.login("operations")  # Apex has one Operations person where it had a production requester
         buyer = self.login("buyer")
         body = {"lines": [{"item_code": item, "qty": str(qty), "need_by": nb.isoformat()} for _n, item, qty, nb in lines],
                 "need_by": min(x[3] for x in lines).isoformat(), "location": loc, "reason": f"{label}: eval"}  # fmt: skip
@@ -520,13 +521,16 @@ class Co8(t.Co7):
             if notes is not None:
                 notes.append(f"{label}: the request API took one need-by for every line; the eval gave the draft's lines "
                              "their own dates as the owner before submitting (spec 9 P has 7 Dec and 14 Dec)")  # fmt: skip
-        r = self.call(buyer, "POST", f"/api/requisitions/{no}/submit", {"override_reason": f"{label}: a separate case"})
-        if r.status_code == 409 and "repeat" in r.text.lower():
-            self.call(buyer, "POST", f"/api/requisitions/{no}/duplicate-override", {"reason": f"{label}: a separate case"})
-            r = self.call(buyer, "POST", f"/api/requisitions/{no}/submit", {})
-        check(r.status_code == 200, f"{label}: submitting {no} answered {r.status_code} {r.text[:200]}", "medium")
+        if self.one("select status from request where no = :n", n=no) in ("draft", "returned"):  # a system draft that needs no approval is submitted already
+            r = self.call(buyer, "POST", f"/api/requisitions/{no}/submit", {"override_reason": f"{label}: a separate case"})
+            if r.status_code == 409 and "repeat" in r.text.lower():
+                self.call(buyer, "POST", f"/api/requisitions/{no}/duplicate-override", {"reason": f"{label}: a separate case"})
+                r = self.call(buyer, "POST", f"/api/requisitions/{no}/submit", {})
+            check(r.status_code == 200, f"{label}: submitting {no} answered {r.status_code} {r.text[:200]}", "medium")
         status = self.approve(no)
         check(status == "approved", f"{label}: request {no} is {status} after its approvers acted, not approved", "medium")
+        if self.one("select value from org_setting where key = 'auto_source_requests'") == "false":
+            self.call(buyer, "POST", f"/api/requisitions/{no}/source")  # Apex's buyer chooses when an approved request is bought
         self.work()
         return no
 
@@ -552,7 +556,40 @@ class Co8(t.Co7):
         k.approve_ok(check, self, approver, po, 1, f"{label} approve version 1")
         return po
 
+    def release_held(self, no: str) -> bool:
+        """An order Autopilot may issue waits out its undo window and the worker sends it after; the buyer cannot send it
+        by hand meanwhile. On a pinned clock that moment never comes, so the release runs at the end of the window, as
+        `platform/demo_cases.py` does (or finds it sent already). False when the order has no such release."""
+        from datetime import timedelta
+
+        from p2p.formulas.calendar import business_now
+        from p2p.orders import autopilot_release
+        from p2p.platform import outbox
+
+        self.db.rollback()
+        version = int(self.q("select version from po where no = :n", n=no)[0][0])
+        row = autopilot_release.find(self.db, no, version)
+        if row and row["state"] == "sent":  # the worker already issued and sent it when the buyer's approval landed
+            return True
+        if not row or row["state"] not in {"held", "releasing"}:
+            return False
+        due = max(row["available_at"], business_now()) + timedelta(minutes=1)
+        autopilot_release.release_due(self.db, self.slug, no, version, now=due)
+        self.db.commit()
+        for (message_id,) in self.q("select intent_ref from autopilot_buying_intent where channel = 'mail' and po_no = :n "
+                                    "and version = :v", n=no, v=version):  # fmt: skip
+            outbox.deliver(self.db, message_id, self.slug, now=due)
+            self.db.commit()
+        self.work()
+        return True
+
     def send8(self, check: b.Checker, no: str, label: str) -> tuple[str | None, dict[str, Any]]:
+        since = self.mark()
+        if self.release_held(no):
+            mail = self.last_order_mail(no, 0)  # sent by the system, before this call
+            token = self.token_in(mail) if mail else None
+            check(token is not None, f"{label}: the mail sending {no} carries no respond link")
+            return token, mail
         token, mail, _lm = self.send_v(check, no, label)
         return token, mail
 
