@@ -460,6 +460,15 @@ class Co8(t.Co7):
         found = re.search(r"\b(\d{6})\b", str(m.get("body") or ""))
         return found.group(1) if found else None
 
+    def time_passes(self, minutes: int = 11) -> None:
+        """The portal lets a contact ask for 4 codes in 10 minutes (`code_request_limit`, `auth_window_seconds`). A walk
+        that asks for more has the time pass between its orders: the counted hits move back, the limit itself is the
+        product's and is not touched."""
+        with lib.owner_session(self.slug) as s_:
+            s_.execute(text("update supplier_portal_rate_hit set hit_at = hit_at - make_interval(mins => :m)"),
+                       {"m": minutes})  # fmt: skip
+            s_.commit()
+
     def ask_code(self, token: str | None) -> tuple[Any, str | None, list[dict[str, Any]]]:
         """Email me a code: (the page, the code the supplier reads in its mail, the code mails sent)."""
         since = self.mark()

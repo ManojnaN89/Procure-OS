@@ -195,6 +195,7 @@ def _route_late_date_rejected(check: b.Checker, co: e.Co8, who: str, notes: list
     if not po:
         return "", None
     token, _ = co.send8(check, po, "P late answer rejected send")
+    co.time_passes()  # four codes a contact in ten minutes
     _, code, _ = co.ask_code(token)
     co.answer(token, "accept", code or "000000", **co.date_fields({**ORDERED, 2: e.DEC11}))
     changes = co.changes(po)
