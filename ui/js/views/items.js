@@ -435,6 +435,7 @@ const ItemsView = {
     this.plant = item.planning_place;
     container.innerHTML = this.page(item);
     for (const host of container.querySelectorAll("[data-items-table]")) UI.bindTable(host);
+    ItemCostRecipe.mount(container, item.code);
     const usage = container.querySelector("[data-items-parents]");
     let parents;
     try {
@@ -475,6 +476,7 @@ const ItemsView = {
       { key: "movements", label: "Movements", html: this.movements(item) },
       { key: "suppliers", label: "Suppliers", html: this.suppliers(item) },
       { key: "usage", label: "Usage", html: this.usage(item) },
+      ItemCostRecipe.tab(item),
     ];
     return `<div class="items-record-page">
       ${UI.backLink("#/items", "Items")}
