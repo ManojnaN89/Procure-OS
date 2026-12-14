@@ -15,6 +15,7 @@ from test_orders import TODAY, _headers, _quote, _sent_rfq, shop  # noqa: F401 -
 from test_rfq_negotiation import NOW, _opening_quote, _respond, _send
 from test_sourcing import Outbox, _sender, db, outbox  # noqa: F401 - fixtures
 
+from p2p.ai_steps import negotiation_message as words
 from p2p.ai_steps import negotiation_round_message as round_words
 from p2p.formulas import message_leaks as leaks
 from p2p.formulas import negotiation as fig
@@ -745,20 +746,21 @@ def test_the_picks_follow_the_target_basis_of_the_map_item() -> None:
     assert picks_of.round_ask(item, False).price is None
 
 
-def test_an_ask_taken_from_the_target_is_refused_when_it_equals_another_suppliers_price_but_a_last_paid_ask_is_not() -> (
+def test_an_ask_is_refused_whatever_its_origin_when_it_equals_a_figure_the_buyer_keeps_back_and_a_paisa_off_passes() -> (
     None
 ):
     secrets = leaks.Secrets(amounts={D("860.00"), D("172000.00")})
     base = {"supplier_name": "Alpha Traders", "location": "Plant", "reply_by": date(2026, 11, 13), "secrets": secrets}
 
-    def facts(from_target: bool) -> round_words.RoundFacts:
-        return round_words.RoundFacts(
-            asks=[round_words.Ask("Copper", D("200"), "NOS", D("860.00"), from_target=from_target)], final=True, **base
-        )
+    def facts(price: str) -> round_words.RoundFacts:
+        return round_words.RoundFacts(asks=[round_words.Ask("Copper", D("200"), "NOS", D(price))], final=True, **base)
 
-    message = round_words.template(facts(True))
-    assert any("price" in x for x in round_words.problems(message, facts(True)))
-    assert round_words.problems(message, facts(False)) == []  # our own last paid happening to equal a quote is no leak
+    # a price equal to another supplier's quote is refused, a last price paid that happens to equal it included
+    message = round_words.template(facts("860.00"))
+    assert any("price" in x for x in round_words.problems(message, facts("860.00")))
+    # and one paisa either side is not that figure
+    for price in ("859.99", "860.01"):
+        assert round_words.problems(round_words.template(facts(price)), facts(price)) == []
 
 
 def test_a_never_bought_item_whose_lead_is_inside_its_target_still_asks_once_for_the_best_and_final_price(
@@ -1157,3 +1159,98 @@ def test_a_message_defaults_to_freight_as_quoted_shown_separately_for_one_item_a
         assert "freight and packing as quoted, shown separately" in panel["message"]
         assert "freight and packing included" not in panel["message"]
     assert "freight and packing included" in _panel(shop, rfq, "S1", freight="included")["message"]
+
+
+# ---- the message about one item holds no competitor's price either ---------------------------------------------------
+
+
+def _bearing_world(shop: Session, outbox: Outbox, monkeypatch: pytest.MonkeyPatch, s2: str = "400") -> str:  # noqa: F811
+    """Three items; the bearings (item 2, last paid 415.00, 100 wanted) are quoted by S1 at 445 and S3 at 436, and by S2
+    at `s2` for 50 only: that part-quantity quote is the target of the item and stays above no offer that can be
+    awarded, so the item is open and S1 can be asked."""
+    _free_band(monkeypatch)
+    quoted = {"S1": {1: "900", 2: "445", 3: "20"}, "S2": {1: "910", 2: s2, 3: "22"}, "S3": {2: "436", 3: "19.20"}}
+    rfq = _three_items(shop, outbox, quoted)
+    shop.execute(
+        text("update quote_line set qty = 50 where rfq_line_no = 2 and quote_no in "
+             "(select no from quote where rfq_no = :n and supplier_code = 'S2')"),
+        {"n": rfq},
+    )  # fmt: skip
+    shop.commit()
+    return rfq
+
+
+def _one_item_request(price: str | None = None) -> ask.AskRequest:
+    """The single-item message to S1 about the bearings, at a price the buyer types (or the round's ask)."""
+    return ask.AskRequest(line=2, lines=[2], supplier="S1", prices={2: D(price)} if price else {})
+
+
+def _one_item_message(shop: Session, rfq: str, price: str | None = None) -> str:
+    return str(ask.panel(shop, rfq, _one_item_request(price), _sender(shop), TODAY)["message"])
+
+
+def _try_send(shop: Session, rfq: str, message: str, price: str | None = None) -> dict[str, Any]:
+    panel = ask.panel(shop, rfq, _one_item_request(price), _sender(shop), TODAY)
+    request = ask.AskSend.model_validate(
+        {**_one_item_request(price).model_dump(), "message": message, "reply_by": panel["ask"]["reply_by"]}
+    )
+    done = ask.send(shop, shop.info["slug"], rfq, request, sod.user(_sender(shop)), NOW)
+    shop.commit()
+    return done
+
+
+def test_a_single_item_message_at_a_price_the_buyer_types_equal_to_another_suppliers_quote_is_refused_at_the_check_and_at_send(
+    shop: Session,
+    outbox: Outbox,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Given S2 quoted the bearings at 400.00 and the buyer types 400.00 as the ask to S1
+    rfq = _bearing_world(shop, outbox, monkeypatch)
+    message = _one_item_message(shop, rfq, "400.00")
+    assert "₹400.00" in message
+    items, _, final, picks = ask._picks(shop, rfq, _one_item_request("400.00"), TODAY)
+    reply_by = date.fromisoformat(
+        ask.panel(shop, rfq, _one_item_request("400.00"), _sender(shop), TODAY)["ask"]["reply_by"]
+    )
+    facts = ask._single_facts(shop, rfq, picks[0], _one_item_request("400.00"), reply_by, "", final, items)
+
+    # When the message is checked, the price is a leak
+    assert words.problems(message, facts) == ["a price the buyer keeps back"]
+
+    # and Send refuses it with the usual words, and nothing is sent
+    with pytest.raises(ask.AskError, match="The message cannot go: it holds a price the buyer keeps back") as refused:
+        _try_send(shop, rfq, message, "400.00")
+    assert refused.value.status == 422
+    shop.rollback()
+    assert not negotiations.history(shop, rfq, TODAY)
+
+
+def test_the_same_price_one_paisa_off_another_suppliers_quote_goes(
+    shop: Session,
+    outbox: Outbox,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rfq = _bearing_world(shop, outbox, monkeypatch)
+    assert "₹399.99" in _one_item_message(shop, rfq, "399.99")
+    message = _one_item_message(shop, rfq, "400.01")
+    assert _try_send(shop, rfq, message, "400.01")["lines"] == [2]
+    assert _asked(shop, rfq) == {(1, "S1"): {"2": "400.01"}}
+
+
+def test_a_last_price_paid_that_equals_another_suppliers_quote_by_coincidence_is_refused_and_a_paisa_less_goes(
+    shop: Session,
+    outbox: Outbox,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Given S2 quoted the bearings at 415.00 (for 50), which is also the last price paid
+    rfq = _bearing_world(shop, outbox, monkeypatch, s2="415")
+
+    # When the buyer asks S1 for the bearings at the round's ask (the last price paid)
+    message = _one_item_message(shop, rfq)
+    assert "₹415.00" in message
+
+    # Then it is refused (it would tell S1 what S2 quoted); the buyer changes it by a paisa
+    with pytest.raises(ask.AskError, match="it holds a price the buyer keeps back"):
+        _try_send(shop, rfq, message)
+    shop.rollback()
+    assert _try_send(shop, rfq, _one_item_message(shop, rfq, "414.99"), "414.99")["lines"] == [2]

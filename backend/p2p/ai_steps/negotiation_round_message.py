@@ -13,9 +13,8 @@ from datetime import date
 from decimal import Decimal
 
 from p2p.ai_steps.evidence import contains_text
-from p2p.ai_steps.negotiation_message import FREIGHT, rupees, says_date
+from p2p.ai_steps.negotiation_message import FREIGHT, may_say, rupees, says_date
 from p2p.formulas import message_leaks as leaks
-from p2p.formulas.money import round_money
 from p2p.formulas.words import unit_words
 
 
@@ -28,7 +27,6 @@ class Ask:
     uom: str | None
     price: Decimal | None  # None: its best and final price, no figure
     best_final: bool = False  # asked for its best and final price whatever the round
-    from_target: bool = False  # the price is the item's target, not the last price paid
 
 
 @dataclass
@@ -83,19 +81,10 @@ def template(f: RoundFacts) -> str:
     return f"{opening}{body}{closing}"
 
 
-def _may_say(a: Ask, s: leaks.Secrets) -> list[Decimal]:
-    """The asked price and its line total. A price taken from the target is never allowed when it equals a figure the
-    buyer keeps back (another supplier's quote, a walk-away): the check then refuses the message."""
-    if a.price is None:
-        return []
-    out = [a.price, round_money(a.price * a.qty)]
-    return [x for x in out if not (a.from_target and x in s.amounts)]
-
-
 def problems(message: str, f: RoundFacts) -> list[str]:
     """Why a message may not go to the supplier: it gives something away, or it no longer asks."""
     s = f.secrets
-    amounts = {x for a in f.asks for x in (a.qty, *_may_say(a, s))}
+    amounts = {x for a in f.asks for x in (a.qty, *(may_say(a.price, a.qty, s) if a.price is not None else ()))}
     may = replace(
         s,
         allowed_amounts={*amounts, *s.allowed_amounts},
