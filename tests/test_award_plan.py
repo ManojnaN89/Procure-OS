@@ -33,7 +33,9 @@ def offer(code: str, price: str, available: str | None = None, moq: str | None =
     return sel.SplitOffer(code, D(price), D(0), D(available) if available else None, D(moq) if moq else None, D(0))
 
 
-def example(copper: list[tuple[str, str]], bearing: list[tuple[str, str]], gasket: list[tuple[str, str]]) -> list[sel.PlanItem]:
+def example(
+    copper: list[tuple[str, str]], bearing: list[tuple[str, str]], gasket: list[tuple[str, str]]
+) -> list[sel.PlanItem]:
     def of(rows: list[tuple[str, str]]) -> tuple[sel.SplitOffer, ...]:
         return tuple(offer(c, p) for c, p in rows)
 
@@ -395,7 +397,9 @@ def test_a_mix_that_saves_under_the_rule_percent_leaves_everything_with_one_supp
     got = comp.award_plan
     assert got is not None and got["single"]["suppliers"][0]["code"] == "S1" and got["mix"] is not None
     assert [x.recommended for x in comp.lines] == ["S1", "S1", "S1"]
-    assert D(got["mix_saving_pct"]) < D(2) and got["reason"].startswith("All to Alpha Traders: a mix of 2 suppliers saves")
+    assert D(got["mix_saving_pct"]) < D(2) and got["reason"].startswith(
+        "All to Alpha Traders: a mix of 2 suppliers saves"
+    )
 
 
 def test_a_mix_saving_more_than_the_percent_is_recommended_over_one_supplier(shop: Session, outbox: Outbox) -> None:
@@ -445,7 +449,9 @@ def test_a_price_above_the_walk_away_with_a_reason_waits_for_the_manager_and_is_
     rows = shop.execute(text("select rfq_line_no, supplier_code, reason from award order by 1")).all()
     assert [r[:2] for r in rows] == [(1, "S2"), (2, "S3"), (3, "S3")]
     assert rows[0][2] == reason
-    audited = shop.execute(text("select after->'above_walk_away' from audit_event where action = 'rfq.award'")).scalar_one()
+    audited = shop.execute(
+        text("select after->'above_walk_away' from audit_event where action = 'rfq.award'")
+    ).scalar_one()
     assert audited == ["line 1: Bravo Supplies ₹ 910.00 is above the walk-away ₹ 900.90"]
 
 
@@ -479,7 +485,10 @@ def test_the_conditions_are_kept_with_the_quote_and_shown(shop: Session, outbox:
         text("select min_order_value, all_or_none from quote where rfq_no = :n and supplier_code = 'S3'"), {"n": rfq}
     ).one()
     assert tuple(row) == (D("50000.00"), True)
-    shown = {s["supplier_code"]: (s["min_order_value"], s["all_or_none"]) for s in quotes.planned_comparison(shop, rfq, TODAY).suppliers}
+    shown = {
+        s["supplier_code"]: (s["min_order_value"], s["all_or_none"])
+        for s in quotes.planned_comparison(shop, rfq, TODAY).suppliers
+    }
     assert shown == {"S1": (None, False), "S2": (None, False), "S3": (D("50000.00"), True)}
 
 

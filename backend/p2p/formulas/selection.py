@@ -821,7 +821,10 @@ def plan_award(
     is recommended unless the mix saves at least `min_saving_pct` percent of it (exactly the percent counts), or no one
     supplier can supply everything, in which case the mix is. Cheapest first, then fewer suppliers, then by code."""
     names = names or {}
-    who = lambda code: names.get(code, code)  # noqa: E731
+
+    def who(code: str) -> str:
+        return names.get(code, code)
+
     unsupplied = tuple(i.key for i in items if not i.usable())
     if not items or unsupplied:
         labels = ", ".join(i.label for i in items if i.key in unsupplied)
