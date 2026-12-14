@@ -272,6 +272,41 @@ def test_with_only_an_ex_works_benchmark_no_market_evidence_is_left(market: Sess
     assert [d["counts"] for d in found.described] == [False]
 
 
+def _assess_with_basis(db_: Session, price_basis: str | None) -> price_review.Assessment:
+    """The contract price of item A on the given basis, against a fresh verified delivered and ex-works benchmark."""
+    on = business_today()
+    db_.execute(text("update price_record set price_basis = :b where item_code = 'A'"), {"b": price_basis})
+    db_.commit()
+    _verify(db_, _bench(db_, "58900", on - timedelta(days=5)))
+    _verify(db_, _bench(db_, "52000", on - timedelta(days=5), source="Works price list", basis="ex_works"))
+    return price_review.assess(db_, _price_id(db_), on)
+
+
+def test_an_ex_works_contract_counts_an_ex_works_benchmark(market: Session) -> None:
+    found = _assess_with_basis(market, "ex_works")
+
+    assert {d["basis"]: d["counts"] for d in found.described} == {"ex_works": True, "delivered": False}
+    assert [p for p, _ in found.markets] == [D("52000.0000")]
+
+
+def test_an_ex_works_contract_does_not_count_a_delivered_benchmark_and_says_why(market: Session) -> None:
+    found = _assess_with_basis(market, "ex_works")
+
+    why = {d["basis"]: d["why"] for d in found.described}
+    assert why["delivered"] == "delivered: not comparable with an ex works price"
+
+
+def test_a_for_destination_contract_counts_only_the_delivered_benchmark_as_before(market: Session) -> None:
+    for basis in ("for_destination", None, "something_new"):  # anything but ex works is a landed price
+        found = _assess_with_basis(market, basis)
+
+        assert [p for p, _ in found.markets] == [D("58900.0000")], basis
+        why = {d["basis"]: (d["counts"], d["why"]) for d in found.described}
+        assert why["ex_works"] == (False, "ex works: not comparable with a delivered price")
+        market.execute(text("delete from market_benchmark"))
+        market.commit()
+
+
 def test_the_price_view_keeps_each_price_type_in_its_own_section(market: Session) -> None:
     bid = _bench(market, "58900", business_today() - timedelta(days=5))
     _verify(market, bid)

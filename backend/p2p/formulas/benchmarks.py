@@ -19,7 +19,10 @@ DELIVERED = "delivered"
 EX_WORKS = "ex_works"
 
 
-BASIS_REASON = {EX_WORKS: "ex works: not comparable with a delivered price"}
+BASIS_REASON = {
+    EX_WORKS: "ex works: not comparable with a delivered price",
+    DELIVERED: "delivered: not comparable with an ex works price",
+}
 
 
 @dataclass(frozen=True)
