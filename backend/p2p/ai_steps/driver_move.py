@@ -7,6 +7,12 @@ prices, the dates they cover and the sources, each with the exact sentence that 
   - with two prices, code works out the percent. The model's own percent is only used when no prices are given.
 A driver with no usable answer is stored as 'no data' and counts as no change in the formula; nothing is guessed.
 
+What the check can and cannot prove: the search tool hands the model the page text encrypted, so code never sees the
+page. The only text code can read is the sentence the model quotes, so the check is that the model's own sentence is
+consistent with its answer: a percent written as a percentage, two prices written as amounts (not dates or years), and
+a stated direction. It does not prove the sentence is on the page; the stored sources (the page's address and title
+from the search result, never the model's) let a person check that.
+
 An answer is kept per driver, per ISO week and per month the change is measured from, and shared by every item with
 that driver. Failures to reach a model are not kept (the next try may work); an unusable answer is, so a week's
 searches for one driver stay bounded.
@@ -27,7 +33,7 @@ from sqlalchemy.orm import Session
 from p2p.agents import capabilities
 from p2p.ai_steps import grounded_note
 from p2p.ai_steps.adapters import ModelError, SearchHit
-from p2p.ai_steps.evidence import numbers_in
+from p2p.ai_steps.evidence import date_spans, number_spans
 from p2p.ai_steps.prompts import ModelDate, ModelOutput
 from p2p.formulas.cost_recipe import clean_name, driver_key
 from p2p.platform.sod import Actor
@@ -47,6 +53,12 @@ UP = re.compile(
 DOWN = re.compile(
     r"\b(fell|fallen|down|decrease[ds]?|lower|declin(?:ed|es)|drop(?:ped|s)?|eased|slipp(?:ed|ing)|cut)\b", re.I
 )
+PERCENT = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)\s*(?:%|per\s?cent\b|percent\b)", re.I)
+SIGNS = {"+": 1, "-": -1, "\u2212": -1, "\u2013": -1}
+UNITS = r"(?:tonnes?|tons?|mt|kgs?|kilograms?|quintals?|litres?|liters?|units?|pieces?|pcs?|mwh|kwh|barrels?|bbl|oz|lb|gram|metres?|meters?)"
+CURRENCY_BEFORE = re.compile(r"(?<![A-Za-z])(?:rs\.?|inr|\u20b9|\$|us\$|usd|eur|\u20ac|gbp|\u00a3|rupees?)\s*$", re.I)
+PER_UNIT_AFTER = re.compile(rf"\s*(?:/|per\s+|an?\s+)\s*{UNITS}\b", re.I)
+CURRENCY_AFTER = re.compile(r"\s*(?:rupees?|dollars?|euros?|usd|inr|eur|gbp)\b", re.I)
 
 
 class Source(ModelOutput):
@@ -111,10 +123,45 @@ def _direction(quote: str) -> int:
     return 1 if up and not down else -1 if down and not up else 0
 
 
+def _http_hits(hits: tuple[SearchHit, ...]) -> dict[str, SearchHit]:
+    return {_url_key(h.url): h for h in hits if urlsplit(h.url.strip()).scheme.lower() in ("http", "https")}
+
+
+def _matched(answer: Answer, hits: tuple[SearchHit, ...]) -> list[tuple[SearchHit, str]]:
+    """Each quoted source that is a page the search returned (an http or https one), as the search's own hit and the quote."""
+    by_key = _http_hits(hits)
+    return [(by_key[k], s.quote) for s in answer.sources if s.quote.strip() and (k := _url_key(s.url)) in by_key]
+
+
+def percents_in(quote: str) -> list[tuple[Decimal, int]]:
+    """Each number the quote writes as a percentage (8%, 8 %, 8 per cent), with its sign if the quote gives one."""
+    found = []
+    for m in PERCENT.finditer(quote):
+        before = quote[m.start() - 1] if m.start() else ""
+        sign = SIGNS.get(before, 0) if not (m.start() > 1 and quote[m.start() - 2].isalnum()) else 0
+        found.append((Decimal(m.group(1)), sign))
+    return found
+
+
+def amounts_in(quote: str) -> set[Decimal]:
+    """Each number the quote writes as a price: after a currency word or symbol, or before a currency word or a unit
+    (/tonne, per kg, a tonne). Parts of a date, and a bare year, are not prices."""
+    dates = [(a, b) for a, b, _ in date_spans(quote)]
+    found = set()
+    for start, end, value in number_spans(quote):
+        if any(a < end and start < b for a, b in dates):
+            continue
+        before, after = bool(CURRENCY_BEFORE.search(quote[:start])), bool(PER_UNIT_AFTER.match(quote, end))
+        year_like = value == value.to_integral_value() and 1900 <= value <= 2100 and "," not in quote[start:end]
+        if before or after or (CURRENCY_AFTER.match(quote, end) and not year_like):
+            found.add(value)
+    return found
+
+
 def check(answer: Answer, hits: tuple[SearchHit, ...], since: date, today: date) -> tuple[Decimal | None, list[str]]:
-    """The percent change when the answer stands, else why it does not. Code decides; the model's sentence is the proof."""
-    returned = {_url_key(h.url) for h in hits}
-    sources = [s for s in answer.sources if s.quote.strip() and _url_key(s.url) in returned]
+    """The percent change when the answer stands, else why it does not. Code decides; the model's sentence is the proof.
+    The page itself is not seen (see the module note), so this checks the quote against the answer, nothing more."""
+    sources = _matched(answer, hits)
     if not sources:
         return None, ["no source is a page the search returned, with a quoted sentence"]
     problems: list[str] = []
@@ -128,19 +175,30 @@ def check(answer: Answer, hits: tuple[SearchHit, ...], since: date, today: date)
         problems.append("the change does not start near the date asked")
     if problems:
         return None, problems
-    quoted = [numbers_in(s.quote) for s in sources]
+    quotes = [q for _, q in sources]
     pa, pb = answer.price_from, answer.price_to
     if pa is not None and pb is not None and pa > 0 and pb > 0:
-        if any(pa in n for n in quoted) and any(pb in n for n in quoted):
-            return ((pb - pa) / pa * HUNDRED).quantize(TWO_PLACES, rounding=ROUND_HALF_UP), []
-        problems.append("the two prices are not both in a quoted sentence")
+        amounts = [amounts_in(q) for q in quotes]
+        if any(pa in a for a in amounts) and any(pb in a for a in amounts):
+            if any(_direction(q) == (-1 if pb > pa else 1) for q in quotes):
+                problems.append("the quoted sentence says the price moved the other way")
+            else:
+                return ((pb - pa) / pa * HUNDRED).quantize(TWO_PLACES, rounding=ROUND_HALF_UP), []
+        else:
+            problems.append("the two prices are not both in a quoted sentence")
     if answer.change_pct is not None:
-        said, sign = abs(answer.change_pct), 1 if answer.change_pct > 0 else -1
-        holders = [s for s, n in zip(sources, quoted, strict=True) if said in n]
-        if not holders:
-            problems.append(f"{said}% is not in a quoted sentence")
-        elif all(_direction(s.quote) == -sign for s in holders):
-            problems.append("the quoted sentence says the price moved the other way")
+        said = abs(answer.change_pct)
+        sign = (answer.change_pct > 0) - (answer.change_pct < 0)
+        # what each quote that writes this percent says about the direction: its own sign, else its words
+        stated = [(s or _direction(q)) for q in quotes for n, s in percents_in(q) if n == said]
+        if not stated:
+            problems.append(f"{said}% is not in a quoted sentence as a percentage")
+        elif sign and sign not in stated:
+            problems.append(
+                "the quoted sentence says the price moved the other way"
+                if -sign in stated
+                else "the quoted sentence does not say whether the price rose or fell"
+            )
         else:
             return answer.change_pct.quantize(TWO_PLACES, rounding=ROUND_HALF_UP), []
     return None, problems or ["no price or percent was given"]
@@ -232,8 +290,8 @@ def find(db: Session, gateway: Any, driver: str, since: date, today: date) -> Dr
         problems = problems or [f"a change of {change}% is not believable"]
     if problems:
         return _keep(db, key, week, since, DriverMove(name, "no_data", reason="; ".join(problems)), model, answer)
-    returned = {_url_key(h.url) for h in got.hits}
-    sources = [s.model_dump() for s in answer.sources if s.quote.strip() and _url_key(s.url) in returned]
+    # the address and title are the search result's, never the model's
+    sources = [{"url": hit.url, "title": hit.title, "quote": quote} for hit, quote in _matched(answer, got.hits)]
     move = DriverMove(name, "found", change, answer.from_date, answer.to_date, sources)
     return _keep(db, key, week, since, move, model, answer)
 

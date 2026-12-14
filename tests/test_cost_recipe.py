@@ -161,6 +161,128 @@ def test_a_source_the_search_never_returned_is_not_evidence() -> None:
 
 
 @pytest.mark.parametrize(
+    "quote",
+    [
+        "Steel was quoted on 8 May.",
+        "Steel prices were reviewed in 2008, and 8 buyers were asked.",
+        "Steel was 8 dollars cheaper than in the 8th edition.",
+    ],
+)
+def test_a_percent_must_be_written_as_a_percentage_not_a_day_or_a_year(quote: str) -> None:
+    sources = [{"url": STEEL_URL, "title": "t", "quote": quote + " Prices rose."}]
+
+    change, why = move_step.check(_answer(change_pct="8", sources=sources), HITS, SINCE, NOW)
+
+    assert change is None and "8% is not in a quoted sentence" in why[0]
+
+
+@pytest.mark.parametrize(
+    "quote",
+    [
+        "Steel rose 8%.",
+        "Steel rose 8 %.",
+        "Steel rose 8 per cent.",
+        "Steel rose 8 percent.",
+        "Steel is up +8%.",
+        "Steel is higher by 8.0 percent.",
+        "Steel: +8% on the period.",
+    ],  # fmt: skip
+)
+def test_a_percent_written_the_usual_ways_is_accepted(quote: str) -> None:
+    sources = [{"url": STEEL_URL, "title": "t", "quote": quote}]
+
+    assert move_step.check(_answer(sources=sources), HITS, SINCE, NOW)[0] == D("8.00")
+
+
+def test_a_quote_that_gives_no_direction_does_not_pass() -> None:
+    sources = [{"url": STEEL_URL, "title": "t", "quote": "Steel stood at 8% on the index since April."}]
+
+    for pct in ("8", "-8"):
+        change, why = move_step.check(_answer(change_pct=pct, sources=sources), HITS, SINCE, NOW)
+        assert change is None and "does not say whether the price rose or fell" in why[0]
+
+
+def test_a_sign_in_the_quote_is_a_direction() -> None:
+    down = [{"url": STEEL_URL, "title": "t", "quote": "Steel index: -3% since April."}]
+
+    assert move_step.check(_answer(change_pct="-3", sources=down), HITS, SINCE, NOW)[0] == D("-3.00")
+    change, why = move_step.check(_answer(change_pct="3", sources=down), HITS, SINCE, NOW)
+    assert change is None and "other way" in why[0]
+
+
+@pytest.mark.parametrize(
+    "quote",
+    [
+        "Steel was 50,000 on 8 May 2026 and 54,000 on 1 November 2026.",  # numbers with no currency or unit
+        "On 8 May 2026 steel was 50,000 and on 1 Nov 2026 it was 54,000.",
+        "Steel in 2026 cost Rs 54,000 a tonne, in 2025 about 2025.",  # a year is not the lower price
+    ],
+)
+def test_two_prices_must_be_amounts_not_dates_or_years(quote: str) -> None:
+    sources = [{"url": STEEL_URL, "title": "t", "quote": quote}]
+    prices = {"price_from": "50000", "price_to": "54000"}
+    if "2025" in quote:
+        prices = {"price_from": "2025", "price_to": "54000"}
+
+    change, why = move_step.check(_answer(change_pct=None, sources=sources, **prices), HITS, SINCE, NOW)
+
+    assert change is None and "both in a quoted sentence" in why[0]
+
+
+@pytest.mark.parametrize(
+    "quote",
+    [
+        "Steel was $50,000 per tonne in April and $54,000/tonne now.",
+        "Steel went from 50,000 a tonne in April to 54,000 a tonne now.",
+        "Steel went from 50,000 rupees in April to 54,000 rupees now.",
+        "Steel went from INR 50000 in April to INR 54000 now.",
+    ],
+)
+def test_two_prices_with_a_currency_or_a_unit_are_amounts(quote: str) -> None:
+    sources = [{"url": STEEL_URL, "title": "t", "quote": quote}]
+
+    answer = _answer(change_pct=None, price_from="50000", price_to="54000", sources=sources)
+    assert move_step.check(answer, HITS, SINCE, NOW) == (D("8.00"), [])
+
+
+def test_two_prices_in_the_wrong_order_for_the_direction_the_quote_states_are_refused() -> None:
+    sources = [{"url": STEEL_URL, "title": "t", "quote": "Steel fell from Rs 54,000 to Rs 50,000 a tonne."}]
+    answer = _answer(change_pct=None, price_from="50000", price_to="54000", sources=sources)
+
+    change, why = move_step.check(answer, HITS, SINCE, NOW)
+
+    assert change is None and "other way" in why[0]
+
+
+@pytest.mark.parametrize(
+    ("hits", "kept"),
+    [
+        ((SearchHit(STEEL_URL, "Steel index"),), [(STEEL_URL, "Steel index")]),
+        ((SearchHit("ftp://steel.example/index", "Steel index"),), []),
+    ],
+)
+def test_the_stored_sources_are_the_searchs_own_http_pages_never_the_models_address(
+    shop: Session, hits: tuple[SearchHit, ...], kept: list[tuple[str, str]]
+) -> None:
+    _confirmed(shop, "B", [f.Driver("Steel", D(50))], "50")
+    quote = "Bearing steel rose 8% since April."
+    claimed = "javascript://steel.example/index"  # the same host and path as the hit, another scheme
+    answer = {"found": True, "change_pct": "8", "from_date": "2026-04-01", "to_date": "2026-11-01",
+              "sources": [{"url": claimed, "title": "Click me", "quote": quote}]}  # fmt: skip
+
+    class Gateway(FakeGateway):
+        def search(self, route: str, messages: list[dict[str, str]], **kw: Any) -> Searched:
+            return Searched(self._done(json.dumps(answer)), hits)
+
+    got = move_step.find(shop, Gateway(), "Steel", SINCE, NOW)
+
+    assert [(s["url"], s["title"]) for s in got.sources] == kept
+    assert (got.status == "found") == bool(kept)
+    stored = shop.execute(text("select sources::text from driver_move")).scalar_one()
+    assert "javascript" not in stored and "Click me" not in stored
+
+
+@pytest.mark.parametrize(
     ("given", "expected"),
     [
         ({"to_date": "2026-08-01"}, "too old"),
@@ -527,6 +649,22 @@ def test_a_model_answer_whose_shares_do_not_add_up_is_not_stored_as_a_proposal(
     refused = client.post("/api/cost-recipes/item/B/propose", headers=buyer)
 
     assert refused.status_code == 422 and "add up to 100" in refused.json()["detail"]
+    assert shop.execute(text("select count(*) from cost_recipe")).scalar_one() == 0
+
+
+@pytest.mark.parametrize("bad", ["Infinity", "-Infinity", "NaN"])
+def test_a_share_that_is_not_a_finite_number_is_refused_with_422(shop: Session, bad: str) -> None:
+    buyer = _headers(shop.info["slug"], _logins(shop)["buyer"], "Buyer")
+    path = "/api/cost-recipes/item/B/confirm"
+
+    in_driver = client.post(
+        path, json={"drivers": [{"name": "Steel", "share": bad}], "fixed_share": "50"}, headers=buyer
+    )
+    in_fixed = client.post(
+        path, json={"drivers": [{"name": "Steel", "share": "50"}], "fixed_share": bad}, headers=buyer
+    )
+
+    assert in_driver.status_code == 422 and in_fixed.status_code == 422
     assert shop.execute(text("select count(*) from cost_recipe")).scalar_one() == 0
 
 
