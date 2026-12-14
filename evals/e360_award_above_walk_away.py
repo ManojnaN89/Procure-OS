@@ -1,0 +1,165 @@
+"""E360: an award above the walk-away needs a reason and the Manager, never silent (negotiation spec section 4).
+
+Written from the spec alone. A two-item RFQ (bearing 100 nos, last paid 415.00, walk-away 435.75; gasket set 500 nos, last paid
+18.50, walk-away 19.43), three suppliers. Bearing: Shree 435.75 (exactly the walk-away) and the cheapest; gasket: Pune 19.44 (one paisa
+above the walk-away) and the cheapest. The buyer awards bearing to Shree and gasket to Pune:
+- with no reason: refused, nothing awarded, no proposal;
+- with a reason: the bearing at exactly the walk-away is awarded as any award; the gasket one paisa above is NOT awarded, it waits as a
+  proposal for the Manager, marked 'Above walk-away · needs Manager' on the page; an audit row keeps the reason;
+- the buyer cannot approve the proposal; the Manager can, and then the gasket is awarded to Pune.
+The walk-away is the item's net unit price limit (last paid + 5%, no freight): 435.75 and 19.43 are compared with the quoted unit price.
+In this build the award gate holds the WHOLE award for the Manager when any chosen line is above its walk-away (the bearing at
+exactly 435.75 waits with the gasket, orders/quotes.py `award`); the spec reads as the line alone, so the check on the bearing stays
+and fails there.
+"""
+
+from typing import Any
+
+import negot as N
+from g9 import Apex, js
+from lib import Outcome
+
+# --- routes and fields (all in evals/negot.py): AWARD_PREVIEW (above_walk_away, decider), the proposal rows, ABOVE_WALK_AWAY, NEEDS_MANAGER ---
+
+ID = "E360"
+TITLE = "An award above the walk-away: refused without a reason; with one it waits for the Manager, never silent"
+REQUIREMENT = (
+    "Negotiation spec s4: a price above the walk-away may be awarded only with a written reason, and that award needs the "
+    "Manager's approval (a proposal), marked 'Above walk-away · needs Manager'; exactly the walk-away needs neither"
+)
+PREFIX = "e360"
+REASON = "E360: Pune is the only supplier who can deliver the gaskets this week"
+
+
+def run(ctx: Any) -> Outcome:
+    return N.run_eval(PREFIX, _run)
+
+
+def _run(co: Apex, out: Outcome, check: Any, box: Any) -> None:
+    items = [(N.BEARING, 100, "415.00"), (N.GASKET, 500, "18.50")]
+    sc = N.make_rfq(co, items, [N.SHREE, N.PUNE, N.DECCAN], box=box)
+    quotes = {
+        N.SHREE: {N.BEARING: "435.75", N.GASKET: "19.45"},
+        N.PUNE: {N.BEARING: "440.00", N.GASKET: "19.44"},
+        N.DECCAN: {N.BEARING: "450.00", N.GASKET: "19.60"},
+    }
+    for sup, prices in quotes.items():
+        N.enter_ok(co, sc, sup, prices, "0.00")
+    N.gate_limits(sc)
+    walk = sc.walk()
+    check(
+        walk[sc.lines[N.BEARING]] == N.D("435.75")
+        and walk[sc.lines[N.GASKET]] == N.D("19.43"),
+        "the eval's own walk-aways are wrong",
+    )
+    bearing, gasket = sc.lines[N.BEARING], sc.lines[N.GASKET]
+    choices = {bearing: N.SHREE, gasket: N.PUNE}
+
+    def pending() -> list[int]:
+        return [
+            r[0]
+            for r in co.q(
+                "select id from proposal where status = 'pending' and payload::text like :r",
+                r=f"%{sc.rfq}%",
+            )
+        ]
+
+    before = set(pending())
+
+    # ---- the preview, before anything is awarded --------------------------------------------------------------------------
+    preview = js(
+        N.call(
+            co,
+            "Buyer",
+            "POST",
+            N.AWARD_PREVIEW.format(rfq=sc.rfq),
+            "AWARD_PREVIEW",
+            {"choices": choices},
+        )
+    )
+    above = preview.get("above_walk_away") or []
+    check(
+        len(above) == 1
+        and "19.44" in str(above[0])
+        and str(preview.get("decider", "")).lower() == "manager",
+        f"the preview should name the gasket (19.44 above 19.43) and the Manager as the decider: {above} / {preview.get('decider')!r}",
+    )
+
+    # ---- no reason: refused, nothing written -----------------------------------------------------------------------------
+    r = co.award(sc.rfq, choices)
+    check(
+        r.status_code in (409, 422),
+        f"an award with a price above the walk-away and no reason answered {r.status_code}, expected a refusal",
+    )
+    check(not co.awards(sc.rfq), f"a refused award left rows: {co.awards(sc.rfq)}")
+    check(set(pending()) == before, "a refused award opened a proposal")
+
+    # ---- with a reason: the gasket waits for the Manager ---------------------------------------------------------------------
+    r = co.award(sc.rfq, choices, reason=REASON)
+    check(
+        r.status_code in (200, 202),
+        f"the award with a reason answered {r.status_code} {r.text[:200]}",
+    )
+    awards = {a["rfq_line_no"]: a["supplier_code"] for a in co.awards(sc.rfq)}
+    check(
+        gasket not in awards,
+        f"the gasket at 19.44 (above the walk-away 19.43) was awarded without the Manager: {awards}",
+    )
+    new = sorted(set(pending()) - before)
+    check(
+        len(new) == 1,
+        f"the gasket above the walk-away should open exactly one proposal, {len(new)} opened ({new})",
+    )
+    check(
+        awards.get(bearing) == N.SHREE,
+        f"the bearing at exactly the walk-away (435.75) is not above it and needs no Manager; awards {awards}",
+        "medium",
+    )
+    # The words 'Above walk-away · needs Manager' are drawn by the screen from award/preview: above_walk_away (a sentence per line)
+    # and the decider. The API's own answer is what is checked first; the words themselves can only be found in the screen's code.
+    page_text = (
+        N.deep_text(sc.page())
+        + " "
+        + N.deep_text(N.plan_answer(co, sc.rfq))
+        + " "
+        + N.deep_text(preview)
+    )
+    check(
+        N.ABOVE_WALK_AWAY.lower() in page_text.lower()
+        and N.NEEDS_MANAGER.lower() in page_text.lower(),
+        f"no answer of the API carries '{N.ABOVE_WALK_AWAY} · {N.NEEDS_MANAGER}' (the screen draws it; the browser test is where it can be seen)",
+        "low",
+    )
+    kept = co.one(
+        "select count(*) from audit_event where reason like :r", r=f"%{REASON}%"
+    )
+    check(int(kept or 0) >= 1, "no audit row keeps the written reason")
+
+    # ---- who may approve it ----------------------------------------------------------------------------------------------
+    if new:
+        refused = co.call(
+            co.who("Buyer"), "POST", f"/api/admin/proposals/{new[0]}/approve", {}
+        )
+        check(
+            refused.status_code == 403,
+            f"the buyer approving an above-walk-away award answered {refused.status_code}, only the Manager may",
+        )
+        check(
+            gasket not in {a["rfq_line_no"] for a in co.awards(sc.rfq)},
+            "the buyer's refused approval still awarded the gasket",
+        )
+        ok = co.call(
+            co.who("Manager"), "POST", f"/api/admin/proposals/{new[0]}/approve", {}
+        )
+        co.work()
+        check(
+            ok.status_code == 200,
+            f"the Manager's approval answered {ok.status_code} {ok.text[:200]}",
+        )
+        done = {a["rfq_line_no"]: a["supplier_code"] for a in co.awards(sc.rfq)}
+        check(
+            done.get(gasket) == N.PUNE,
+            f"after the Manager's approval the gasket should be awarded to Pune: {done}",
+        )
+    out.metrics["awards before the Manager"] = awards
+    out.metrics["checks"] = check.done
