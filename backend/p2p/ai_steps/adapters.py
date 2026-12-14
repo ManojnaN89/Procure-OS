@@ -76,7 +76,9 @@ class SearchHit:
 
 Messages = list[dict[str, str]]
 FIXED_SEED = 42
-WEB_SEARCH_TOOL = "web_search_20250305"  # the basic tool: its results come back as plain result blocks (no code-run filtering)
+WEB_SEARCH_TOOL = (
+    "web_search_20250305"  # the basic tool: its results come back as plain result blocks (no code-run filtering)
+)
 MAX_PAUSE_RESUMES = 3
 
 

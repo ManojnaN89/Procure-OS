@@ -9,6 +9,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.formulas.calendar import business_now, business_today
+from p2p.orders import touchless
 from p2p.platform import emails, permissions, proposals, routing
 from p2p.platform.permissions import PermissionDenied, reads, require
 from p2p.platform.sod import user
@@ -41,6 +42,8 @@ def negotiation(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     can_send = permissions.can(db, ctx.user_id, "rfq.send", location=rfq["delivery_location"])
     data = negotiation_map.build(db, no, today, can_send=can_send)
     data["can_change"] = walk_away.may_change(db, no, ctx.user_id)
+    top = touchless.buyer_tier_top(db, today)  # above it an order goes up a tier: the award plan says who approves
+    data["approval_limit"] = None if top is None else str(top)
     for item in data["items"]:
         item["approval"] = None
         if item["plan"] and item["open"] and item["suggested"]:

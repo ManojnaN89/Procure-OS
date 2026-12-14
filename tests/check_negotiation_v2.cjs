@@ -21,8 +21,11 @@ const UI = load("ui-kit.js", "UI", {
 });
 UI.panelHasActions = () => true;
 const source = ui("js/views/rfq-negotiation-v2.js").replace(/^export /gm, "");
-const names = "html render defaultTicks askFor round2Messages planPreview validatePlanChange liveFigures buildFigures toViewModel draftPanelHtml awardPanelHtml changePanelHtml changeSummaryHtml";
-const v2 = vm.runInNewContext(`${source}\n({ ${names.split(" ").join(", ")} })`, { escapeHtml, UI, plural, document: { createElement: () => ({ content: {} }) } });
+const names = "html render defaultTicks askFor round2Messages planPreview validatePlanChange liveFigures buildFigures toViewModel draftPanelHtml awardPanelHtml changePanelHtml changeSummaryHtml awardBody liveActions";
+const calls = [];
+let reply = () => ({});
+const API = { postJSON: async (url, body) => { calls.push([url, plainly(body)]); const res = reply(url); if (res instanceof Error) throw res; return res; } };
+const v2 = vm.runInNewContext(`${source}\n({ ${names.split(" ").join(", ")} })`, { escapeHtml, UI, plural, API, document: { createElement: () => ({ content: {} }) } });
 
 const example = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures/negotiation_v2_worked_example.json"), "utf8"));
 const before = () => structuredClone(example["before-r2"]);
@@ -294,4 +297,122 @@ test("the aged last-paid flag, the suggestion line with its button, and No marke
   assert.ok(section(markup, "bearing").includes("No market check"));
   assert.ok(!section(markup, "gasket").includes("No market check"), "unknown is not 'none'");
   assert.doesNotMatch(section(markup, "bearing"), /Use suggestion/);
+});
+
+// ---- the award plan and the cost suggestions from the server
+
+const finalData = () => apiData([apiItem({ lanes: [
+  lane({ is_ask: true, now: "880.00", first: "927.00", status: "Revised in round 2", outcome: { kind: "award", label: "award", next: null } }),
+  lane({ supplier: "S2", name: "Pune Copper", short: "Pune", now: "950.00", first: "941.50", status: "Revised in round 2", outcome: { kind: "can_award", label: "can award", next: null } })] })], {
+  approval_limit: "100000.00",
+  rounds: { limit: 2, next_round: 3, can_send: false, steps: [{ label: "Round 2", state: "done", detail: "" }], rows: [] } });
+const comparison = (over = {}) => ({
+  suppliers: [{ code: "S1", name: "Shree Wires", freight: "2000.00", packing_forwarding: "500.00", insurance: null, one_off_charge: null },
+    { code: "S2", name: "Pune Copper", freight: "1500.00", packing_forwarding: null, insurance: null, one_off_charge: null }],
+  lines: [{ rfq_line_no: 1, name: "Copper winding wire", offers: [{ supplier_code: "S1", net_price: "870.00" }, { supplier_code: "S2", net_price: "945.00" }] }],
+  award_plan: { reason: "All to Shree Wires: the whole RFQ costs least with one freight", uncovered: [],
+    recommended: { total: "177000.00", orders: 1, lines: { 1: [{ supplier: "S1", qty: "200" }] },
+      suppliers: [{ code: "S1", name: "Shree Wires", goods: "174000.00", charges: "3000.00", total: "177000.00", items: [{ line: 1, qty: "200", value: "174000.00" }] }] },
+    single: null, mix: null, cheapest_per_item: null, ...over } });
+
+test("the comparison's award plan becomes vm.award: orders, freight once, the approver, the reason and the limit", () => {
+  const model = v2.toViewModel(finalData(), { comparison: comparison() });
+  const plan = model.award.plan;
+  assert.equal(model.stage.key, "after-r2");
+  same(plan.assignments, { 1: "S1" });
+  assert.equal(plan.total, "177000.00");
+  assert.equal(plan.orderCount, 1);
+  const order = plan.orders[0];
+  same([order.supplierName, order.goods, order.freight, order.total, order.approver], ["Shree Wires", "174000.00", "3000.00", "177000.00", "purchase-manager"]);
+  same(order.items[0], { itemId: "1", name: "Copper winding wire", qty: "200", unit: "kg", price: "870.00", lineTotal: "174000.00", aboveWalkAway: false });
+  assert.equal(model.award.reason, "All to Shree Wires: the whole RFQ costs least with one freight");
+  assert.equal(model.approvalLimit, "100000.00");
+  same(model.suppliers.map((x) => [x.id, x.freight]), [["S1", "3000.00"], ["S2", "1500.00"]], "the plan's charges for a planned supplier, the quote's own for another");
+  assert.equal(model.items[0].rows.find((r) => r.supplierId === "S2").price, "945.00");
+  const markup = v2.html(model);
+  assert.match(markup, /data-neg2-award[^>]*>Award as planned \(1 order\)</);
+  assert.ok(markup.includes("All to Shree Wires: the whole RFQ costs least with one freight") && markup.includes("Purchase manager approves"));
+});
+
+test("a plan the server could not make shows its reason instead of the card, and none leaves the tab as it was", () => {
+  const blocked = v2.toViewModel(finalData(), { comparison: comparison({ recommended: null, reason: "Shree Wires needs orders of 2,00,000.00 or more" }) });
+  assert.equal(blocked.award, null);
+  const markup = v2.html(blocked);
+  assert.ok(markup.includes("data-neg2-blocked") && markup.includes("needs orders of 2,00,000.00 or more"));
+  assert.doesNotMatch(markup, /data-neg2-award/);
+  assert.equal(v2.toViewModel(finalData()).award, null);
+});
+
+test("a changed plan is previewed with the quoted price and the plan's charges, and an above-walk-away pick is marked and needs a reason", () => {
+  const model = v2.toViewModel(finalData(), { comparison: comparison() });
+  const picks = { 1: "S2" };
+  const preview = v2.planPreview(model, picks);
+  same([preview.goods, preview.freight, preview.total], ["189000.00", "1500.00", "190500.00"]);
+  const check = v2.validatePlanChange(model, picks, "");
+  assert.equal(check.ok, false);
+  assert.equal(check.error, "Enter the reason for awarding above the walk-away.");
+  same(check.above, ["1"]);
+  assert.equal(v2.planPreview(model, picks).managerCount, 1);
+});
+
+test("a line the server shares stays shared while its main supplier is kept", () => {
+  const shared = comparison({ recommended: { total: "175500.00", orders: 2, lines: { 1: [{ supplier: "S1", qty: "120" }, { supplier: "S2", qty: "80" }] },
+    suppliers: [{ code: "S1", name: "Shree Wires", goods: "104400.00", charges: "3000.00", total: "107400.00", items: [{ line: 1, qty: "120", value: "104400.00" }] },
+      { code: "S2", name: "Pune Copper", goods: "75600.00", charges: "1500.00", total: "77100.00", items: [{ line: 1, qty: "80", value: "75600.00" }] }] } });
+  const model = v2.toViewModel(finalData(), { comparison: shared });
+  same(model.award.plan.splits, { 1: [["S1", "120"], ["S2", "80"]] });
+  same(v2.awardBody(model, model.award.plan, ""), { choices: {}, splits: { 1: [["S1", "120"], ["S2", "80"]] } });
+  assert.equal(v2.planPreview(model, { 1: "S1" }).total, "184500.00", "the shared line is two orders, each with its freight");
+  same(v2.planPreview(model, { 1: "S1" }).orders.map((o) => o.supplierName), ["Shree Wires", "Pune Copper"]);
+  same(v2.awardBody(model, v2.planPreview(model, { 1: "S2" }), "Closer to the plant"), { choices: { 1: "S2" }, splits: {}, reason: "Closer to the plant" });
+});
+
+test("Award as planned posts the plan to the award endpoint; above the walk-away the Manager's proposal is what comes back", async () => {
+  const model = v2.toViewModel(finalData(), { comparison: comparison() });
+  const actions = v2.liveActions(model);
+  calls.length = 0;
+  reply = () => ({ awarded: { 1: "S1" }, complete: true });
+  same(await actions.award(model.award.plan, ""), { ok: true });
+  same(calls, [["/api/rfqs/RFQ-1/award", { choices: { 1: "S1" }, splits: {} }]]);
+  calls.length = 0;
+  reply = () => ({ status: "waiting", proposal_id: 9, awarded: {} });
+  const waiting = await actions.award(v2.planPreview(model, { 1: "S2" }), "Only Pune can deliver in time");
+  assert.equal(waiting.ok, true);
+  assert.match(waiting.message, /waits for approval/);
+  same(calls[0][1], { choices: { 1: "S2" }, splits: {}, reason: "Only Pune can deliver in time" });
+  reply = () => Object.assign(new Error("a reason is required"), { detail: "a reason is required: a choice is not the recommended offer" });
+  same(await actions.award(v2.planPreview(model, { 1: "S2" }), ""), { ok: false, error: "a reason is required: a choice is not the recommended offer" });
+});
+
+test("Save plan asks the server to check the choice: a supplier's condition refuses it in words", async () => {
+  const model = v2.toViewModel(finalData(), { comparison: comparison() });
+  const actions = v2.liveActions(model);
+  calls.length = 0;
+  reply = () => ({ conditions: ["Pune Copper supplies only orders of 2,00,000.00 or more"], decider: "buyer" });
+  same(await actions.savePlan({ 1: "S2" }, "x"), { ok: false, error: "Pune Copper supplies only orders of 2,00,000.00 or more" });
+  assert.equal(calls[0][0], "/api/rfqs/RFQ-1/award/preview");
+  reply = () => ({ conditions: [], decider: "manager" });
+  same(await actions.savePlan({ 1: "S2" }, "x"), { ok: true });
+});
+
+test("the cost suggestion fills the item and Use suggestion posts the apply call", async () => {
+  const ready = { status: "ready", suggested_target: "964.43", suggested_walk_away: "992.79", working_line: "Copper +12.0% × 85% = +10.2% · Move +10.2%",
+    aged: true, last_paid_date: "2026-08-16", applied: null, sources: [{ driver: "Copper", url: "https://example.com/lme", title: "LME" }] };
+  const none = { status: "no_market_check", reason: "no_recipe", suggested_target: null, applied: null };
+  const model = v2.toViewModel(apiData([apiItem(), apiItem({ line: 2, name: "Bearing" })]), { today: "2026-12-14", suggestions: { 1: ready, 2: none } });
+  const [copper, bearing] = model.items;
+  assert.equal(copper.limits.agedDays, 120);
+  same([copper.suggestion.status, copper.suggestion.target, copper.suggestion.walkAway], ["ready", "964.43", "992.79"]);
+  same(bearing.suggestion, { status: "none", reason: "This item has no cost recipe." });
+  assert.equal(bearing.limits.agedDays, null);
+  assert.equal(v2.toViewModel(apiData([apiItem()]), { suggestions: { 1: null } }).items[0].suggestion, null, "a failed call is unknown, not none");
+  const taken = v2.toViewModel(apiData([apiItem()]), { suggestions: { 1: { ...ready, applied: { target: "964.43", walk_away: "992.79" } } } });
+  assert.equal(taken.items[0].suggestion.status, "applied");
+  const markup = v2.html(taken);
+  assert.ok(markup.includes("Suggestion taken") && !markup.includes("Use suggestion"));
+  assert.ok(v2.html(model).includes('data-neg2-use-suggestion="1"'));
+  calls.length = 0;
+  reply = () => ({ id: 3 });
+  same(await v2.liveActions(model).useSuggestion("1"), { ok: true });
+  same(calls, [["/api/rfqs/RFQ-1/lines/1/cost-suggestion/apply", {}]]);
 });

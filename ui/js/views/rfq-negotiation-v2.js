@@ -13,31 +13,34 @@
  *            nextRound: 2, finalRound: 2, awarded: false, canSend: true,
  *            steps: [{ label: "Round 1", state: "done" | "now" | "part" | "todo", detail }] },
  *   sender: { name } | null,                  // signs the round messages
- *   suppliers: [{ id, name, freight: "3000.00" | null }],   // freight is counted once per supplier order. TODO(award lane): freight
- *   approvalLimit: "100000.00" | null,        // above it an order goes to the Purchase manager. TODO(award lane)
+ *   suppliers: [{ id, name, freight: "3000.00" | null }],   // the charges counted once per supplier order (the plan's own figure for the planned suppliers)
+ *   approvalLimit: "100000.00" | null,        // the buyer's tier: above it an order goes to the Purchase manager (negotiation GET `approval_limit`)
+ *   awardBlocked: "" | "why no plan",         // set when the comparison has no plan (a condition cannot be met): shown instead of the card
  *   figures: [{ key, label, value, sub, tone: "good" | "" }],   // the four top figures; `ticked` and the plan ones are redone live
  *   items: [{
  *     id, lineNo, name, qty: "200", unit: "kg",
  *     limits: { lastPaid: "858.00" | null, target, walkAway,
  *               basis: "Last paid + 2% · PO-2627-00007, 12 Nov" | "",   // which candidate set the target
  *               walkAwayNote: "" | "changed from ₹900.90 · Asha, 14 Dec · Budget",
- *               agedDays: null | 120 },    // TODO(negotiation lane): the aged last-paid flag; the screen says "Last paid is N days old"
- *     suggestion: null                     // null = unknown. TODO(negotiation lane): the cost-recipe suggestion
- *               | { status: "none" }       // no confirmed recipe: "No market check"
- *               | { status: "ready", line: "Steel +8.0% × 40% = +3.2% · … · Move +4.9%", target, walkAway },
+ *               agedDays: null | 120 },    // the aged last-paid flag from the cost suggestion; the screen says "Last paid is N days old"
+ *     suggestion: null                     // null = unknown (not asked or the call failed)
+ *               | { status: "none", reason }   // no confirmed recipe, no data: "No market check"
+ *               | { status: "ready", line: "Steel +8.0% × 40% = +3.2% · … · Move +4.9%", target, walkAway, sources },
+ *               | { status: "applied", line, target, walkAway },   // the buyer took it (recorded; the tab's own target is not changed by it)
  *     savingAtTarget: "4968.00" | null,    // what the lead's price saves if it reaches the target
  *     rows: [{ supplierId, name, short, role: "lead" | "backup" | "dropped" | "no-reply", roleLabel,
  *              first, round1, round2, round2Note,      // prices (TODO(negotiation lane): round1 and round2 per supplier; today only first and now)
+ *              price,                                  // the quoted unit price before freight (comparison offer net_price); the award uses it, else `current`
  *              current, previous,                      // the price now, and the one before it (the trail on the bar)
  *              gapToTarget, gapToLead,                 // decimal strings, may be negative
  *              outcome: null | "award" | "can-award" | "drop",   // only after the final round
  *              r2Tick: true | false,                   // ticked for the next round by default
  *              canTick, awardable }] }],               // canTick: replied and item still above target; awardable: a usable price
- *   award: null                            // null = the whole-RFQ plan is not known (TODO(award lane)); the card is left out
- *        | { plan: Plan, reason: "one line", beforeTotal: "239300.00" | null, approvalLimit,
+ *   award: null                            // null = the whole-RFQ plan is not known; the card is left out
+ *        | { plan: Plan, reason: "one line", beforeTotal: "239300.00" | null (no data yet), approvalLimit,
  *            cheapestPerItem: Plan | null, singleSupplier: { allowed: false, blockedBy: [{ name, why }] } | null },
  * }
- * Plan  { assignments: { itemId: supplierId }, orders: [Order], orderCount, goods, freight, total, purchaseManagerCount, buyerCount, managerCount }
+ * Plan  { assignments: { itemId: supplierId }, splits?: { itemId: [[supplierId, qty]] } (a line the server shares), orders: [Order], orderCount, goods, freight, total, purchaseManagerCount, buyerCount, managerCount }
  * Order { supplierId, supplierName, items: [{ itemId, name, qty, unit, price, lineTotal, aboveWalkAway }], goods, freight, total,
  *         approver: "buyer" | "purchase-manager" | "manager", approverLabel }
  */
@@ -122,29 +125,46 @@ export function round2Messages(vm, ticks) {
 
 const approverLabels = { buyer: "Buyer issues", "purchase-manager": "Purchase manager approves", manager: "Manager approves" };
 
+/** The price of a row for an order: the quoted unit price when the comparison gave it (freight is counted once per order), else the price now. */
+const priceOf = (row) => row.price ?? row.current;
+
+/** Who approves an order: the Manager above a walk-away, the Purchase manager above the buyer's limit, else the buyer. */
+function approverOf(order, limit) {
+  const above = order.items.some((i) => i.aboveWalkAway);
+  return above ? "manager" : limit && cmp(order.total, limit) > 0 ? "purchase-manager" : "buyer";
+}
+
+/** The suppliers and quantities of one item under `picks`: a split the server planned stays a split while its main supplier is kept. */
+function partsOf(vm, item, picks) {
+  const supplierId = picks[item.id];
+  const split = vm.award?.plan.splits?.[item.id];
+  if (split && supplierId === vm.award.plan.assignments[item.id]) return split;
+  return supplierId ? [[supplierId, item.qty]] : [];
+}
+
 /** The plan for one supplier per item: orders, freight once per order, totals and who approves each. */
 export function planPreview(vm, picks) {
   const limit = vm.award?.approvalLimit ?? vm.approvalLimit;
   const bySupplier = new Map();
   for (const item of vm.items) {
-    const supplierId = picks[item.id];
-    const row = item.rows.find((r) => r.supplierId === supplierId);
-    if (!row || row.current == null) continue;
-    const order = bySupplier.get(supplierId) || { supplierId, supplierName: row.name, items: [] };
-    order.items.push({ itemId: item.id, name: item.name, qty: item.qty, unit: item.unit, price: row.current,
-      lineTotal: lineTotal(row.current, item.qty), aboveWalkAway: cmp(row.current, item.limits.walkAway) > 0 });
-    bySupplier.set(supplierId, order);
+    for (const [supplierId, qty] of partsOf(vm, item, picks)) {
+      const row = item.rows.find((r) => r.supplierId === supplierId);
+      if (!row || priceOf(row) == null) continue;
+      const order = bySupplier.get(supplierId) || { supplierId, supplierName: row.name, items: [] };
+      order.items.push({ itemId: item.id, name: item.name, qty, unit: item.unit, price: priceOf(row),
+        lineTotal: lineTotal(priceOf(row), qty), aboveWalkAway: cmp(priceOf(row), item.limits.walkAway) > 0 });
+      bySupplier.set(supplierId, order);
+    }
   }
   const orders = [...bySupplier.values()].map((order) => {
     const freight = vm.suppliers.find((s) => s.id === order.supplierId)?.freight || "0.00";
     const goods = sum(order.items.map((i) => i.lineTotal));
     const total = sum([goods, freight]);
-    const approver = order.items.some((i) => i.aboveWalkAway) ? "manager"
-      : limit && cmp(total, limit) > 0 ? "purchase-manager" : "buyer";
+    const approver = approverOf({ items: order.items, total }, limit);
     return { ...order, goods, freight, total, approver, approverLabel: approverLabels[approver] };
   }).sort((a, b) => cmp(b.total, a.total));
   const count = (kind) => orders.filter((o) => o.approver === kind).length;
-  return { assignments: { ...picks }, orders, orderCount: orders.length, goods: sum(orders.map((o) => o.goods)),
+  return { assignments: { ...picks }, splits: vm.award?.plan.splits, orders, orderCount: orders.length, goods: sum(orders.map((o) => o.goods)),
     freight: sum(orders.map((o) => o.freight)), total: sum(orders.map((o) => o.total)),
     purchaseManagerCount: count("purchase-manager"), buyerCount: count("buyer"), managerCount: count("manager") };
 }
@@ -156,7 +176,7 @@ export function validatePlanChange(vm, picks, reason) {
   const recommended = vm.award?.plan.assignments || {};
   const above = vm.items.filter((item) => {
     const row = item.rows.find((r) => r.supplierId === picks[item.id]);
-    return row?.current != null && cmp(row.current, item.limits.walkAway) > 0;
+    return row != null && priceOf(row) != null && cmp(priceOf(row), item.limits.walkAway) > 0;
   }).map((item) => item.id);
   const changed = !samePicks(vm, picks, recommended);
   const needsReason = changed || above.length > 0;
@@ -289,35 +309,127 @@ function itemRows(item, final, answered) {
   }).sort((a, b) => (a.current == null) - (b.current == null) || (b.awardable - a.awardable) || (a.current && b.current ? cmp(a.current, b.current) : 0));
 }
 
-export function toViewModel(data, { sender = null } = {}) {
+// ---- the award plan and the suggestions, from the comparison and the cost-suggestion endpoints
+
+const sumMoney = (...values) => paise(values.reduce((total, value) => total + (micro(value) ?? 0n), 0n));
+
+/** The charges a quote adds once per order, as the comparison lists them (before GST: the plan's own figure replaces it for the planned suppliers). */
+const chargesOf = (s) => sumMoney(s.freight, s.packing_forwarding, s.insurance, s.one_off_charge);
+
+/** One plan of the comparison (orders, suppliers, lines) as the screen's Plan. */
+function planFrom(raw, ctx) {
+  const { items, offers, limit, nameOf } = ctx;
+  const byLine = new Map(items.map((item) => [Number(item.lineNo), item]));
+  const orders = raw.suppliers.map((supplier) => {
+    const lines = supplier.items.map((part) => {
+      const item = byLine.get(Number(part.line));
+      const price = offers.get(`${part.line}:${supplier.code}`) ?? null;
+      return { itemId: String(part.line), name: item?.name ?? nameOf(part.line), qty: part.qty, unit: item?.unit ?? "",
+        price, lineTotal: part.value, aboveWalkAway: Boolean(item && price != null && cmp(price, item.limits.walkAway) > 0) };
+    });
+    const order = { supplierId: supplier.code, supplierName: supplier.name, items: lines, goods: supplier.goods, freight: supplier.charges, total: supplier.total };
+    const approver = approverOf(order, limit);
+    return { ...order, approver, approverLabel: approverLabels[approver] };
+  }).sort((a, b) => cmp(b.total, a.total));
+  const count = (kind) => orders.filter((o) => o.approver === kind).length;
+  const assignments = {};
+  const splits = {};
+  for (const [line, parts] of Object.entries(raw.lines || {})) {
+    if (!parts.length) continue;
+    assignments[line] = [...parts].sort((a, b) => cmp(b.qty, a.qty))[0].supplier;
+    if (parts.length > 1) splits[line] = parts.map((part) => [part.supplier, part.qty]);
+  }
+  return { assignments, splits, orders, orderCount: orders.length, goods: sumMoney(...orders.map((o) => o.goods)),
+    freight: sumMoney(...orders.map((o) => o.freight)), total: raw.total, purchaseManagerCount: count("purchase-manager"),
+    buyerCount: count("buyer"), managerCount: count("manager") };
+}
+
+/**
+ * The comparison's `award_plan` (orders/award_plan.py as_json) as vm.award, and the quoted unit price of each supplier
+ * on each line (`price`, before freight) and each supplier's charges for the screen's own preview of a changed plan.
+ * Nothing is worked out here that the server has: the plan, its reason and its totals are the server's.
+ */
+function addAwardPlan(vm, comparison, approvalLimit) {
+  const plans = comparison?.award_plan;
+  if (!plans) return;
+  const offers = new Map();
+  const lineNames = new Map();
+  for (const line of comparison.lines || []) {
+    lineNames.set(Number(line.rfq_line_no), line.name);
+    for (const offer of line.offers || []) offers.set(`${line.rfq_line_no}:${offer.supplier_code}`, offer.net_price);
+  }
+  for (const item of vm.items) for (const row of item.rows) row.price = offers.get(`${item.lineNo}:${row.supplierId}`) ?? null;
+  const charged = new Map((comparison.suppliers || []).map((s) => [s.code, chargesOf(s)]));
+  vm.suppliers = vm.suppliers.map((s) => ({ ...s, freight: charged.get(s.id) ?? s.freight }));
+  vm.approvalLimit = approvalLimit ?? null;
+  if (!plans.recommended) { vm.awardBlocked = plans.reason || ""; return; }
+  const ctx = { items: vm.items, offers, limit: vm.approvalLimit, nameOf: (line) => lineNames.get(Number(line)) ?? `Item ${line}` };
+  for (const supplier of plans.recommended.suppliers) {
+    const known = vm.suppliers.find((s) => s.id === supplier.code);
+    if (known) known.freight = supplier.charges;
+  }
+  const plan = planFrom(plans.recommended, ctx);
+  vm.award = {
+    plan, reason: plans.reason || "", beforeTotal: null, approvalLimit: vm.approvalLimit,
+    cheapestPerItem: plans.cheapest_per_item ? planFrom(plans.cheapest_per_item, ctx) : null,
+    singleSupplier: plans.single ? null : { allowed: false, blockedBy: [] },
+  };
+}
+
+const NO_CHECK_WORDS = {
+  no_recipe: "This item has no cost recipe.", recipe_not_confirmed: "Its cost recipe is not confirmed yet.",
+  no_last_paid: "No last price paid is known.", no_data: "No market data was found for its cost drivers.",
+};
+
+/** The cost-suggestion endpoint's answer as the item's `suggestion` and its aged flag. */
+function suggestionFrom(got, today) {
+  if (!got) return { suggestion: null, agedDays: null };
+  if (got.status !== "ready") return { suggestion: { status: "none", reason: NO_CHECK_WORDS[got.reason] || "" }, agedDays: null };
+  const taken = got.applied && got.applied.target === got.suggested_target && got.applied.walk_away === got.suggested_walk_away;
+  const days = got.aged && got.last_paid_date && today ? Math.round((Date.parse(today) - Date.parse(got.last_paid_date)) / 86400000) : null;
+  return { agedDays: days,
+    suggestion: { status: taken ? "applied" : "ready", line: got.working_line, target: got.suggested_target, walkAway: got.suggested_walk_away,
+      sources: (got.sources || []).map((src) => ({ driver: src.driver, title: src.title || src.url || "", url: src.url || "" })) } };
+}
+
+/**
+ * Today's GET /api/rfqs/{no}/negotiation to the view-model. With `comparison` (the `comparison` of GET /api/rfqs/{no}) the
+ * whole-RFQ award plan is filled in; with `suggestions` (item line to the answer of GET .../lines/{line}/cost-suggestion)
+ * each item has its market check. Without them those parts are left out.
+ */
+export function toViewModel(data, { sender = null, comparison = null, suggestions = {}, today = null } = {}) {
   const steps = data.rounds?.steps || [];
   const limit = data.rounds?.limit || 2;
   const final = data.items.some((item) => item.lanes.some((lane) => lane.outcome)) ||
     steps.find((step) => step.label === `Round ${limit}`)?.state === "done";
   const answered = data.tiles?.moved_round ?? 0;
-  const shown = data.items.filter((item) => item.plan && (item.suggested || item.lanes.some((lane) => lane.moved)));
+  const planned = new Set(Object.keys(comparison?.award_plan?.recommended?.lines || {}));
+  const shown = data.items.filter((item) => item.plan && (item.suggested || item.lanes.some((lane) => lane.moved) || planned.has(String(item.line))));
   const vm = {
     rfqNo: data.rfq,
     stage: { key: final ? "after-r2" : "before-r2", nextRound: data.rounds?.next_round ?? 1, finalRound: limit,
       awarded: data.items.length > 0 && data.items.every((item) => item.awarded), canSend: Boolean(data.can_send && data.rounds?.can_send),
       steps: steps.map((step) => ({ label: step.label, state: step.state, detail: step.detail })) },
     sender: sender?.name ? { name: sender.name } : null,
-    suppliers: [], approvalLimit: null, // TODO(award lane): the order tier limit and the freight of each supplier
+    suppliers: [], approvalLimit: null, // filled with the award plan (addAwardPlan)
     figures: [],
-    items: shown.map((item) => ({
-      id: String(item.line), lineNo: item.line, name: item.name, qty: item.qty, unit: UI.unit(item.uom).toLowerCase(),
-      limits: { lastPaid: item.plan.ask, target: item.plan.target, walkAway: item.plan.walk_away,
-        basis: basisText(item.plan, data.tolerance_pct), walkAwayNote: walkNote(item.plan),
-        agedDays: null }, // TODO(negotiation lane): the aged last-paid flag
-      suggestion: null, // TODO(negotiation lane): the cost-recipe suggestion
-      savingAtTarget: item.open ? item.plan.saving_at_target : null,
-      rows: itemRows(item, final, answered),
-    })),
-    award: null, // TODO(award lane): the whole-RFQ plan: orders, freight, approver, the reason line, the alternatives
+    items: shown.map((item) => {
+      const market = suggestionFrom(suggestions[item.line], today);
+      return {
+        id: String(item.line), lineNo: item.line, name: item.name, qty: item.qty, unit: UI.unit(item.uom).toLowerCase(),
+        limits: { lastPaid: item.plan.ask, target: item.plan.target, walkAway: item.plan.walk_away,
+          basis: basisText(item.plan, data.tolerance_pct), walkAwayNote: walkNote(item.plan), agedDays: market.agedDays },
+        suggestion: market.suggestion,
+        savingAtTarget: item.open ? item.plan.saving_at_target : null,
+        rows: itemRows(item, final, answered),
+      };
+    }),
+    award: null, // the whole-RFQ plan (addAwardPlan); null = not known, the card is left out
   };
   const seen = new Map();
   for (const item of vm.items) for (const row of item.rows) if (!seen.has(row.supplierId)) seen.set(row.supplierId, { id: row.supplierId, name: row.name, freight: null });
   vm.suppliers = [...seen.values()];
+  addAwardPlan(vm, comparison, data.approval_limit);
   vm.figures = buildFigures(vm);
   return vm;
 }
@@ -402,7 +514,7 @@ function gapCell(row, final) {
 function supplierRow(item, row, ctx) {
   const { final, ticks, plan } = ctx;
   const inPlan = plan?.assignments[item.id] === row.supplierId;
-  const above = row.current != null && cmp(row.current, item.limits.walkAway) > 0;
+  const above = priceOf(row) != null && cmp(priceOf(row), item.limits.walkAway) > 0;
   const ask = askFor(item, ctx.vm);
   const key = rowKey(item, row);
   let next = "—";
@@ -434,7 +546,8 @@ function notesLine(item) {
     basis ? `<span>Basis: ${esc(basis)}</span>` : "",
     walkAwayNote ? `<span>${esc(walkAwayNote)}</span>` : "",
     agedDays != null ? `<span class="amb">Last paid is ${esc(plural(agedDays, "day"))} old</span>` : "",
-    s?.status === "none" ? '<span class="mut">No market check</span>' : "",
+    s?.status === "none" ? `<span class="mut"${s.reason ? ` title="${esc(s.reason)}"` : ""}>No market check</span>` : "",
+    s?.status === "applied" ? `<span class="sg">${esc(s.line)} · Suggestion taken: target <b>${esc(money(s.target))}</b>, walk-away <b>${esc(money(s.walkAway))}</b></span>` : "",
     s?.status === "ready" ? `<span class="sg">${esc(s.line)} · Suggested target <b>${esc(money(s.target))}</b>, walk-away <b>${esc(money(s.walkAway))}</b>
       <button type="button" class="btn btn-sm" data-neg2-use-suggestion="${esc(item.id)}">Use suggestion</button></span>` : "",
   ].filter(Boolean);
@@ -512,8 +625,9 @@ export function html(vm, ui = defaultUi(vm)) {
   const plan = vm.award ? (ui.custom && final ? planPreview(vm, ui.custom.picks) : vm.award.plan) : null;
   const ctx = { vm, ui, final, plan, ticks: ui.ticks };
   const figures = liveFigures(vm, ui);
+  const blocked = !vm.award && vm.awardBlocked && final ? `<div class="nb-reason custom" data-neg2-blocked>${esc(vm.awardBlocked)}</div>` : "";
   const lone = !vm.award && !final && !vm.stage.awarded ? `<div class="nb-bar">${actionButtons(ctx)}</div>` : "";
-  return `${stepsStrip(vm)}${figures.length ? `<section class="nb-figures">${figures.map(figureCard).join("")}</section>` : ""}${lone}
+  return `${stepsStrip(vm)}${figures.length ? `<section class="nb-figures">${figures.map(figureCard).join("")}</section>` : ""}${lone}${blocked}
     <div class="nb-items">${vm.items.map((item) => itemCard(item, ctx)).join("")}</div>${plan ? awardCard(ctx) : ""}`;
 }
 
@@ -559,11 +673,11 @@ export function awardPanelHtml(vm, plan, reason = "") {
 }
 
 const optionHtml = (item, row, picked, recommended, freight) => {
-  const above = cmp(row.current, item.limits.walkAway) > 0;
+  const above = cmp(priceOf(row), item.limits.walkAway) > 0;
   return `<label><input type="radio" name="pick-${esc(item.id)}" value="${esc(row.supplierId)}"${picked ? " checked" : ""}>
     <span><b>${esc(row.name)}</b>${recommended ? ' <span class="pill pill-no-dot pill-received">Recommended</span>' : ""}
       ${above ? ' <span class="pill pill-no-dot pill-waiting">Above walk-away · needs Manager</span>' : ""}
-      <span class="sp-muted">${esc(money(row.current))}${freight ? ` · freight ${esc(money(freight))}` : ""}</span></span></label>`;
+      <span class="sp-muted">${esc(money(priceOf(row)))}${freight ? ` · freight ${esc(money(freight))}` : ""}</span></span></label>`;
 };
 
 /** The summary the Change the plan panel redraws on each choice. */
@@ -600,20 +714,68 @@ export function changePanelHtml(vm, picks, reason = "") {
 // ---- the screen: state, events, panels
 
 /**
- * What the buttons do. Today's /negotiation/draft and /negotiation/send take one item for one supplier: sent per item,
- * a supplier would get a mail for each item, against "one message per supplier". So these are stubs, with their reply
- * shape, that the merge connects to the multi-item lane (negotiation_ask) and the award lane (orders/quotes.py plan).
+ * What the buttons do. Sending a round is still a stub: today's /negotiation/draft and /negotiation/send take one item for
+ * one supplier, so a supplier would get a mail for each item, against "one message per supplier"; the merge with the
+ * negotiation lane (multi-item negotiation_ask) connects it. Award, Save plan and Use suggestion are connected below
+ * (`liveActions`); the stubs here are what a test or a screen without a server uses.
  */
 export const stubActions = {
   /** MERGE: negotiation_ask multi-item send. messages = round2Messages(vm, ticks). */
   sendRound: async (_messages) => ({ ok: true, stub: true }),
-  /** MERGE: the award lane. plan = the Plan shown; reason = the written reason of a changed plan or "". */
+  /** plan = the Plan shown; reason = the written reason of a changed plan or "". */
   award: async (_plan, _reason) => ({ ok: true, stub: true }),
-  /** MERGE: the award lane keeps the buyer's changed plan with its reason (and the Manager's proposal above a walk-away). */
+  /** Checks a changed plan before it is shown (picks: item to supplier). */
   savePlan: async (_picks, _reason) => ({ ok: true, stub: true }),
-  /** MERGE: negotiation lane: applies the suggested target and walk-away with an audit row and the sources. */
+  /** Takes the suggested target and walk-away of an item (itemId = its line). */
   useSuggestion: async (_itemId) => ({ ok: true, stub: true }),
 };
+
+// ---- the buttons, connected to the server
+
+/** The award endpoint's body for a plan: one supplier per line (`choices`), a line the server shares stays shared (`splits`). */
+export function awardBody(vm, plan, reason) {
+  const planned = vm.award.plan;
+  const choices = {};
+  const splits = {};
+  // lines the tab does not show keep the server's plan
+  for (const [line, supplier] of Object.entries({ ...planned.assignments, ...plan.assignments })) {
+    const split = planned.splits?.[line];
+    if (split && supplier === planned.assignments[line]) splits[line] = split;
+    else choices[line] = supplier;
+  }
+  return { choices, splits, ...(reason ? { reason } : {}) };
+}
+
+const failure = (err) => ({ ok: false, error: err?.detail || err?.message || "That did not work." });
+
+/** What the buttons do against the API of one RFQ. `sendRound` stays the stub until the negotiation lane's send is merged. */
+export function liveActions(vm) {
+  const base = `/api/rfqs/${encodeURIComponent(vm.rfqNo)}`;
+  return {
+    ...stubActions,
+    async award(plan, reason) {
+      try {
+        const res = await API.postJSON(`${base}/award`, awardBody(vm, plan, reason));
+        const waiting = res?.status === "waiting" || res?.status === "award_proposed";
+        return { ok: true, ...(waiting ? { message: `${vm.rfqNo} · The award waits for approval (a price above the walk-away goes to the Manager)` } : {}) };
+      } catch (err) { return failure(err); }
+    },
+    async savePlan(picks, _reason) {
+      // the server's own check of a plan: a supplier's minimum order or all-or-none condition refuses it here, before the buyer sees it
+      try {
+        const body = awardBody(vm, planPreview(vm, picks), "");
+        const res = await API.postJSON(`${base}/award/preview`, { choices: body.choices, splits: body.splits });
+        return res?.conditions?.length ? { ok: false, error: res.conditions.join("; ") } : { ok: true };
+      } catch (err) { return failure(err); }
+    },
+    async useSuggestion(itemId) {
+      try {
+        await API.postJSON(`${base}/lines/${encodeURIComponent(itemId)}/cost-suggestion/apply`, {});
+        return { ok: true };
+      } catch (err) { return failure(err); }
+    },
+  };
+}
 
 function openPanel(host, markup, opener) {
   document.getElementById("negotiationV2Panel")?.remove();
@@ -632,7 +794,7 @@ export function mount(host, vm, actions = stubActions, reload = null) {
   const done = async (result, words, close) => {
     if (!result.ok) { UI.toast(result.error || "That did not work.", "error"); return false; }
     close?.();
-    UI.toast(words, "success");
+    UI.toast(result.message || words, "success");
     if (reload) await reload();
     return true;
   };
@@ -706,6 +868,23 @@ function negotiationHost(r) {
   return `<div class="rfq-tab"><div class="neg neg-v2" data-negotiation>${UI.loadingState(3, "Loading the negotiation…")}</div></div>`;
 }
 
+/** The comparison of the RFQ (the award plan is in it): fresh, or the one the page already has. */
+async function loadComparison(r) {
+  try {
+    return (await API.getJSON(`/api/rfqs/${encodeURIComponent(r.id)}`)).comparison ?? null;
+  } catch {
+    return r.comparison ?? null;
+  }
+}
+
+/** The cost suggestion of each item still open (line to answer); an item whose call fails has none. */
+async function loadSuggestions(r, data) {
+  const open = data.items.filter((item) => item.plan && !item.awarded);
+  const found = await Promise.all(open.map((item) =>
+    API.getJSON(`/api/rfqs/${encodeURIComponent(r.id)}/lines/${encodeURIComponent(item.line)}/cost-suggestion`).catch(() => null)));
+  return Object.fromEntries(open.map((item, i) => [item.line, found[i]]));
+}
+
 async function reload(view, host, r) {
   let data;
   try {
@@ -714,9 +893,10 @@ async function reload(view, host, r) {
     host.innerHTML = UI.errorState({ title: "The negotiation could not load", text: "Try again in a moment." });
     return;
   }
+  const [comparison, suggestions] = await Promise.all([loadComparison(r), loadSuggestions(r, data)]);
   const sender = typeof Auth !== "undefined" && Auth.me ? { name: Auth.me.display_name } : null;
-  const vm = toViewModel(data, { sender });
-  mount(host, vm, stubActions, () => reload(view, host, r));
+  const vm = toViewModel(data, { sender, comparison, suggestions, today: typeof businessToday === "function" ? businessToday() : null });
+  mount(host, vm, liveActions(vm), () => reload(view, host, r));
 }
 
 /** Same shape as rfq-negotiation.js `install`: the merge points rfqs.js here. */

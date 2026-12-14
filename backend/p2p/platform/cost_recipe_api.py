@@ -84,9 +84,16 @@ def confirm_recipe(scope: str, code: str, body: ConfirmBody, db: Db, ctx: Editor
 def get_suggestion(no: str, line: int, db: Db) -> dict[str, Any]:
     """The suggestion from what is already kept this week. No model is asked."""
     try:
-        return cost_suggestion.for_line(db, no, line, business_today())
+        got = cost_suggestion.for_line(db, no, line, business_today())
     except cost_suggestion.SuggestionError as exc:
         raise _fail(db, exc) from None
+    taken = cost_suggestion.latest(db, no, line)  # what the buyer took last, so the tab can say so
+    return {
+        **got,
+        "applied": None if taken is None else {
+            "target": str(taken["target"]), "walk_away": str(taken["walk_away"]), "applied_at": taken["applied_at"].isoformat()
+        },
+    }  # fmt: skip
 
 
 @router.post("/rfqs/{no}/lines/{line}/cost-suggestion/check")
