@@ -13,7 +13,7 @@ Thu 26 Nov (due Sat 28 Nov), never acknowledged; the daily job each day from 27 
   "We sent you purchase order <P1> (version 1) on 26 Nov 2026 and have not received your acceptance. Please accept it,
   or tell us what you can do, here (the link works once and asks for a code we email to you):" and version 1's stored
   PDF; none on Sun 29 Nov; a second run on 30 Nov adds nothing; on Thu 10 Dec one task `po_ack_overdue` for U03,
-  chain [the purchase manager, if the company has one], SLA 18, "Deccan Castings Pvt Ltd has not acknowledged <P1> version 1 after 3 reminders", audit
+  chain [the titled purchase manager, else everyone who may reassign the team's work except the buyer], SLA 18, "Deccan Castings Pvt Ltd has not acknowledged <P1> version 1 after 3 reminders", audit
   `po.ack_overdue`; once; completed by the system when P1 is revised on 11 Dec; the exceptions row "<P1> version 1 has
   not been acknowledged by Deccan Castings Pvt Ltd" from 29 Nov (not on 28 Nov).
 - P2 (K7b): the same three chasers; on Tue 8 Dec buyer@ cuts line 3 to 140 (version 2 sent 8 Dec, due Thu 10 Dec): no
@@ -253,11 +253,16 @@ def _task(check: b.Checker, co: e.Co8, p1: str, p2: str, sup: str, new: list[dic
     x = mine[0]
     title = f"{sup} has not acknowledged {p1} version 1 after 3 reminders"
     chain = s.chain_codes(co, x.get("escalation_chain"))
-    # the task escalates to the company's purchase manager (8.8.4); the four-role Apex has none, so nobody is above the buyer
+    # the task escalates (8.8.4) to the company's titled Purchase Manager; a company with none escalates to whoever may
+    # reassign the team's work (the `team.reassign` permission: the Manager on Apex), never the task's owner
     pm = next((c for c, u in sorted(co.people.items()) if u.get("designation") == "Purchase Manager"), None)
-    above = [pm] if pm else []
+    owner = co.code_of(co.buyer())
+    reassign = {co.code_of(r[0]) for r in co.q(
+        "select distinct ur.user_id from user_role ur join role_permission rp on rp.role = ur.role "
+        "where rp.action = 'team.reassign'")}  # fmt: skip
+    above = [pm] if pm else sorted(c for c in reassign - {owner} if c)
     check(e.norm(title) in e.norm(x.get("title")) and s.person_is(co, x.get("assignee"), co.buyer())
-          and chain == above, f"K7: the task {x.get('title')!r} for {co.code_of(x.get('assignee'))}, chain {chain}; "
+          and sorted(chain) == above, f"K7: the task {x.get('title')!r} for {co.code_of(x.get('assignee'))}, chain {chain}; "
           f"expected '{title}' for {co.buyer()}, chain {above}")  # fmt: skip
     check(float(x.get("sla_hours") or 0) == 18, f"K7: the task's SLA {x.get('sla_hours')}; the spec says 18 working "
           "hours", "medium")  # fmt: skip
