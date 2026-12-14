@@ -28,29 +28,26 @@ client = TestClient(app)
 
 
 @pytest.mark.parametrize(
-    ("paid", "target", "pct", "cap", "expected"),
+    ("paid", "target", "pct", "expected"),
     [
-        ("858.00", "875.16", "5", None, "900.90"),  # last paid + 5%
-        (None, "844.56", "5", None, "886.79"),  # nothing paid: the target + 5% (886.788)
-        ("858.00", "875.16", "5", "890.00", "890.00"),  # never above the estimate
-        ("858.00", "875.16", "5", "900.90", "900.90"),  # the estimate itself
-        ("858.00", "875.16", "1", None, "875.16"),  # 866.58 is under the target: the target is the floor
-        ("858.00", "875.16", "5", "800.00", "875.16"),  # an estimate under the target: the floor wins
-        ("100.10", "100.00", "5", None, "105.11"),  # 105.105 rounds half up
-        ("0.01", "0.01", "5", None, "0.01"),  # 0.0105 to the paisa
-        ("858.00", "875.16", "0", None, "875.16"),  # a share of nothing is still never below the target
+        ("858.00", "875.16", "5", "900.90"),  # last paid + 5%
+        (None, "844.56", "5", "886.79"),  # nothing paid: the target + 5% (886.788)
+        ("858.00", "875.16", "1", "875.16"),  # 866.58 is under the target: the target is the floor
+        ("100.10", "100.00", "5", "105.11"),  # 105.105 rounds half up
+        ("0.01", "0.01", "5", "0.01"),  # 0.0105 to the paisa
+        ("858.00", "875.16", "0", "875.16"),  # a share of nothing is still never below the target
     ],
 )
-def test_the_default_walk_away_is_last_paid_plus_the_share_within_the_estimate_and_not_below_the_target(
-    paid: str | None, target: str, pct: str, cap: str | None, expected: str
+def test_the_default_walk_away_is_last_paid_plus_the_share_and_not_below_the_target(
+    paid: str | None, target: str, pct: str, expected: str
 ) -> None:
-    got = fig.default_walk_away(D(paid) if paid else None, D(target), D(pct), D(cap) if cap else None)
+    got = fig.default_walk_away(D(paid) if paid else None, D(target), D(pct))
     assert got == D(expected)
 
 
 def test_with_neither_last_paid_nor_a_target_there_is_no_walk_away() -> None:
     assert fig.default_walk_away(None, None, D(5)) is None
-    assert fig.default_walk_away(None, None, D(5), D("900")) is None
+    assert fig.default_walk_away(None, None, D(0)) is None
 
 
 @pytest.mark.parametrize(
@@ -68,7 +65,7 @@ def test_copper_has_a_walk_away_of_900_90_and_the_buyers_figure_replaces_it_with
     got = fig.plan(D("927.00"), D(2), [paid], walk_pct=D(5))
     assert got is not None and (got.target, got.walk_away, got.best) == (D("875.16"), D("900.90"), D("927.00"))
     assert fig.saving_at_target(got, D(200)) == D("10368.00")  # (927.00 - 875.16) x 200
-    got = fig.plan(D("927.00"), D(2), [paid], walk_pct=D(5), cap=D("920.00"), chosen=D("910.00"))
+    got = fig.plan(D("927.00"), D(2), [paid], walk_pct=D(5), chosen=D("910.00"))
     assert got is not None and (got.walk_away, got.buyer_set) == (D("910.00"), True)
 
 

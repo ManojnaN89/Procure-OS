@@ -183,19 +183,19 @@ function planRow(item, canLower) {
   const plan = item.plan;
   if (!plan) return "";
   const lower = canLower && !item.awarded
-    ? `<button type="button" class="btn btn-sm" data-neg-lower="${esc(item.line)}" title="Change the walk-away: from the target up to the request's estimate">Lower</button>` : "";
+    ? `<button type="button" class="btn btn-sm" data-neg-lower="${esc(item.line)}" title="Change the walk-away: the target or more">Lower</button>` : "";
   return `<div class="pm-b" data-neg-plan="${esc(item.line)}"><span class="tg" title="${esc(basisWords(plan))}">Target <b>${money(plan.target)}</b> · ${esc(basisWords(plan))}</span>
     <span class="wk"><span>Walk-away <b>${money(plan.walk_away)}</b> · <span title="${esc(walkWords(plan))}">${esc(walkWords(plan))}</span></span>${lower}</span></div>`;
 }
 
-/** The inline edit of the walk-away: a price from the target to the estimate, and the reason, both required. */
+/** The inline edit of the walk-away: a price of the target or more, and the reason, both required. */
 function lowerForm(item) {
   const plan = item.plan;
   return `<form class="pm-lw" data-neg-lower-form="${esc(item.line)}" novalidate>
-    <label>Walk-away ${esc(perUnit(item.uom))}<input type="number" name="price" min="${esc(plan.target)}" step="0.01"${plan.walk_cap ? ` max="${esc(plan.walk_cap)}"` : ""} inputmode="decimal" required value="${esc(plan.walk_away)}"></label>
+    <label>Walk-away ${esc(perUnit(item.uom))}<input type="number" name="price" min="${esc(plan.target)}" step="0.01" inputmode="decimal" required value="${esc(plan.walk_away)}"></label>
     <label class="why">Reason<input type="text" name="reason" maxlength="500" required></label>
     <button type="submit" class="btn btn-primary btn-sm">Save</button><button type="button" class="btn btn-sm" data-neg-lower-cancel>Cancel</button>
-    <span class="note" data-neg-lower-note role="status">From ${money(plan.target)}, the target${plan.walk_cap ? ` · up to ${money(plan.walk_cap)}, the estimate` : ""}</span></form>`;
+    <span class="note" data-neg-lower-note role="status">From ${money(plan.target)}, the target</span></form>`;
 }
 
 function itemCard(item, many, canLower = false) {

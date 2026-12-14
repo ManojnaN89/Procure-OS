@@ -76,8 +76,8 @@ def brief(
 # counting market benchmark plus the tolerance, and the best other quote that passed the must-haves (as it stands).
 # A tie goes to the earlier kind in KINDS.
 # The walk-away is take-it-or-leave-it, the most we will pay (manager, 14 Dec): the last price paid plus the walk-away
-# percent (no last price: the target plus it), never above the line's estimate, never below the target. The buyer may
-# set it anywhere from the target to the estimate. The best offer is a separate figure: the savings and "above target"
+# percent (no last price: the target plus it), never below the target. The buyer may set it anywhere from the target up
+# (there is no upper limit: the request's estimate is usually the last price paid itself). The best offer is a separate figure: the savings and "above target"
 # are measured on it, and a supplier is told Award, Can award or Drop by where its price stands against the two.
 
 ONE_PLACE = Decimal("0.1")
@@ -91,7 +91,6 @@ class Plan:
     walk_away: Decimal  # the most we will pay: the buyer's figure, else the default
     best: Decimal  # the best landed offer now
     basis: Reference | None = None  # the candidate that set the target
-    cap: Decimal | None = None  # the request line's estimate, the most a walk-away may be
     default_walk_away: Decimal | None = None  # what the walk-away is without the buyer's figure
     buyer_set: bool = False  # the walk-away is the buyer's figure
 
@@ -178,30 +177,22 @@ def walk_away_pct(value: str | None, default: Decimal = Decimal(5)) -> Decimal:
     return _percent(value, default)
 
 
-def default_walk_away(
-    last_paid: Decimal | None, target: Decimal | None, pct: Decimal, cap: Decimal | None = None
-) -> Decimal | None:
+def default_walk_away(last_paid: Decimal | None, target: Decimal | None, pct: Decimal) -> Decimal | None:
     """The most we will pay with no figure from the buyer: the last price paid plus `pct` (the target plus it when
-    nothing was paid; None with neither), to the paisa half up. Never above the line's estimate (`cap`) and never below
-    the target; where the estimate is under the target the target wins."""
+    nothing was paid; None with neither), to the paisa half up. Never below the target."""
     base = last_paid if last_paid is not None and last_paid > 0 else target
     if base is None:
         return None
     got = _paise(base * (1 + pct / 100))
-    if cap is not None:
-        got = min(got, _paise(cap))
     return max(got, target) if target is not None else got
 
 
-def walk_away_problem(price: Decimal, target: Decimal, cap: Decimal | None) -> str | None:
-    """Why the buyer's walk-away cannot stand, or None: from the target (it is never less) to the line's estimate (never
-    more); with no estimate there is no upper limit."""
+def walk_away_problem(price: Decimal, target: Decimal) -> str | None:
+    """Why the buyer's walk-away cannot stand, or None: it is never below the target; there is no upper limit."""
     if price != price.quantize(PAISE):
         return "paise"
     if price < target:
         return "below_target"
-    if cap is not None and price > _paise(cap):
-        return "above_cap"
     return None
 
 
@@ -211,11 +202,10 @@ def plan(  # noqa: PLR0913 - the company's two percents and the line's own figur
     candidates: list[Reference],
     *,
     walk_pct: Decimal = Decimal(5),
-    cap: Decimal | None = None,
     chosen: Decimal | None = None,
 ) -> Plan | None:
     """The ask is the last price paid (when there is one), the target the lowest candidate, the walk-away the buyer's
-    figure (`chosen`) while it stands between the target and the estimate, else the default. None when no candidate
+    figure (`chosen`) while it is not below the target, else the default. None when no candidate
     exists."""
     if best_landed <= 0:
         raise ValueError("prices must be above zero")
@@ -225,12 +215,11 @@ def plan(  # noqa: PLR0913 - the company's two percents and the line's own figur
     target, basis = got
     paid = next((c.price for c in candidates if c.kind == "last_paid" and c.price > 0), None)
     ask = _paise(paid) if paid is not None else None
-    cap = _paise(cap) if cap is not None and cap > 0 else None
-    default = default_walk_away(ask, target, walk_pct, cap)
+    default = default_walk_away(ask, target, walk_pct)
     assert default is not None  # a target exists
-    buyer = chosen is not None and walk_away_problem(_paise(chosen), target, cap) is None
+    buyer = chosen is not None and walk_away_problem(_paise(chosen), target) is None
     walk = _paise(chosen) if buyer and chosen is not None else default
-    return Plan(ask, target, walk, _paise(best_landed), basis, cap, default, buyer)
+    return Plan(ask, target, walk, _paise(best_landed), basis, default, buyer)
 
 
 def ask_for_round(p: Plan, final: bool) -> Decimal | None:

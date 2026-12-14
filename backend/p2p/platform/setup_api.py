@@ -354,7 +354,7 @@ POLICIES: dict[str, tuple[str, str, str, str, str, int | Decimal | None, int | D
         "org",
         "decimal",
         "Negotiation walk-away above the last price paid (%)",
-        "The most we will pay: the last price paid plus this share, never above the request's estimate or below the target",
+        "The most we will pay: the last price paid plus this share, never below the target",
         "5",
         0,
         100,

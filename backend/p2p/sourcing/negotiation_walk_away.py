@@ -1,5 +1,5 @@
-"""The buyer changes an item's walk-away on the Negotiation tab (N-a): up or down, from the target to the request
-line's estimate, with a reason. Each change is a new `rfq_walk_away` row (the history: who, when, why) and an audit
+"""The buyer changes an item's walk-away on the Negotiation tab (N-a): up or down, never below the target, with a
+reason. Each change is a new `rfq_walk_away` row (the history: who, when, why) and an audit
 row; the map reads the latest (sourcing/negotiation_map.py). Only the RFQ's buyer, or a person who may prepare
 quotation requests at its delivery location, may set it. The walk-away is the most the company will pay: it never goes
 to a supplier, and a message holding it is refused (sourcing/negotiation_ask.py `_secrets`)."""
@@ -50,14 +50,12 @@ def change(db: Session, no: str, req: ChangeRequest, actor: Actor, today: date) 
         raise AskError("This item is awarded already.", 409)
     plan = item["plan"]
     target, best = Decimal(plan["target"]), Decimal(plan["best"])
-    cap = Decimal(plan["walk_cap"]) if plan["walk_cap"] else None
-    problem = figures.walk_away_problem(req.price, target, cap)
+    problem = figures.walk_away_problem(req.price, target)
     if problem:
         raise AskError(
             {
                 "paise": "Give the walk-away in rupees and paise.",
                 "below_target": f"The walk-away cannot be below the target, {format_inr(target)} a unit.",
-                "above_cap": f"The walk-away cannot be above the request's estimate, {format_inr(cap or 0)} a unit.",
             }[problem],
             422,
         )

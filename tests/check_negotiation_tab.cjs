@@ -24,7 +24,7 @@ const lane = (over) => ({ supplier: "S1", name: "Shree Wires", short: "Shree", e
   gap: { gap: "51.84", pct: "5.9", value: "10368.00" }, valid_until: "2027-01-08", days_left: 29, status: "First quote", inside: false, is_ask: false, outcome: null, ...over });
 const item = (over) => ({ line: 1, name: "Copper winding wire", qty: "200", uom: "kg", suggested: true, open: true, can_draft: true, approval: null,
   plan: { ask: "858.00", target: "875.16", target_basis: "last_paid", basis_ref: { price: "858.00", on: "2026-11-12", po_no: "PO-2627-00007" },
-    walk_away: "900.90", walk_default: "900.90", walk_cap: "950.00", best: "927.00", walk_away_set: null, above_pct: "5.9", saving_at_target: "10368.00", saving_at_ask: "13800.00", against_last_paid_pct: "8.0" },
+    walk_away: "900.90", walk_default: "900.90", best: "927.00", walk_away_set: null, above_pct: "5.9", saving_at_target: "10368.00", saving_at_ask: "13800.00", against_last_paid_pct: "8.0" },
   lanes: [lane({ is_ask: true }), lane({ supplier: "S2", name: "Pune Copper", short: "Pune", now: "941.50", gap: { gap: "66.34", pct: "7.6", value: "13268.00" } }),
     lane({ supplier: "S3", name: "Vatrak Enamel", short: "Vatrak", eligible: false, reason: "Not set up as supplier", gap: null, now: "977.42" })], ...over });
 const data = (items) => ({ items, suggested: true, tolerance_pct: "2.00",
@@ -142,13 +142,13 @@ test("an item never bought here shows its target without a Last paid line or sav
   assert.match(h.innerHTML, /Target<b>/);
 });
 
-test("the walk-away form runs from the target up to the estimate", () => {
+test("the walk-away form runs from the target up, with no upper limit", () => {
   const h = host();
   view.render(h, { ...data([item()]), can_change: true });
   assert.match(h.innerHTML, /data-neg-lower="1"[^>]*>Lower</, "the button keeps its name");
   const html = view.lowerForm(item());
   assert.match(html, /min="875\.16"/);
-  assert.match(html, /max="950\.00"/);
+  assert.doesNotMatch(html, /max=/);
 });
 
 test("before the final round no supplier shows an outcome", () => {

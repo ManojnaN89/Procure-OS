@@ -45,21 +45,6 @@ def walk_away_pct(db: Session) -> Decimal:
     return figures.walk_away_pct(setting(db, "negotiation_walk_away_pct"))
 
 
-def estimates(db: Session, no: str) -> dict[int, Decimal]:
-    """The request line's estimate (a unit, before GST) of each RFQ line that has one: the most a walk-away may be."""
-    return {
-        int(line): Decimal(price)
-        for line, price in db.execute(
-            text(
-                "select l.line_no, r.est_price from rfq_line l join request_line r "
-                "on r.request_no = l.request_no and r.line_no = l.request_line_no "
-                "where l.rfq_no = :n and r.est_price > 0"
-            ),
-            {"n": no},
-        )
-    }
-
-
 def _s(value: Decimal | None) -> str | None:
     return None if value is None else str(round_money(value))
 
@@ -233,7 +218,7 @@ def _item(  # noqa: PLR0913
     plan = (
         figures.plan(
             best, ctx["tolerance"], _candidates(db, line, ctx, paid, leader[0].supplier_code if leader else None),
-            walk_pct=ctx["walk_pct"], cap=ctx["caps"].get(line.rfq_line_no),
+            walk_pct=ctx["walk_pct"],
             chosen=chosen["price"] if chosen else None,
         )
         if best is not None
@@ -280,7 +265,6 @@ def _item(  # noqa: PLR0913
             "basis_ref": _basis(plan),
             "walk_away": _s(plan.walk_away),
             "walk_default": _s(plan.default_walk_away),
-            "walk_cap": _s(plan.cap),
             "best": _s(plan.best),
             "walk_away_set": _walk_set(chosen, plan, ctx["names"]),
             "above_pct": _p(figures.pct_of(plan.best - plan.target, plan.target)) if open_ else None,
@@ -293,8 +277,7 @@ def _item(  # noqa: PLR0913
 
 
 def _walk_set(chosen: dict[str, Any] | None, plan: figures.Plan, names: dict[str, str]) -> dict[str, Any] | None:
-    """The buyer's walk-away while it is the one in force (a target that rose past it, or an estimate that fell under
-    it, brings the default back)."""
+    """The buyer's walk-away while it is the one in force (a target that rose past it brings the default back)."""
     if chosen is None or not plan.buyer_set:
         return None
     return {
@@ -472,7 +455,6 @@ def build(db: Session, no: str, today: date, *, can_send: bool) -> dict[str, Any
         "chosen": chosen,
         "names": _setters(db, chosen),
         "walk_pct": walk_away_pct(db),
-        "caps": estimates(db, no),
         "final_rows": final_rows,
         "today": today,
         "location": location,
