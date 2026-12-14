@@ -4,10 +4,13 @@
 (sourcing/negotiations.py: the round, the signed link, the audit row, the mail). The buyer's Send is the approval
 (N-c). When the item's best offer is above the buyer's order band, the buyer first asks for the Manager's approval of
 the target and the walk-away: a proposal (`rfq.negotiation_plan`) that only records the approval; Send refuses until it
-is approved for these very figures. The ask is the last price paid, or less: the target and the walk-away are never
-sent, and the message is refused if it holds them, another supplier's price or another supplier's name.
+is approved for these very figures. Round 1 asks for the last price paid, or less; the final round (the last one the
+company allows, or the one marked best and final) asks for the target, or less (manager, 14 Dec). The walk-away is never
+sent, and the target only in the final round; a message is refused if it holds them, another supplier's price or
+another supplier's name.
 """
 
+from dataclasses import replace
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Literal
@@ -59,8 +62,6 @@ def _find(db: Session, no: str, line: int, supplier: str, today: date) -> tuple[
     item = next((i for i in data["items"] if i["line"] == line), None)
     if item is None or not item["plan"]:
         raise AskError("This item has no target to negotiate to: no last price paid, market price or other quote.", 422)
-    if item["plan"]["ask"] is None:
-        raise AskError("This item has no last price paid, so there is no ask to send yet.", 422)
     lane = next((x for x in item["lanes"] if x["supplier"] == supplier and x["eligible"]), None)
     if lane is None:
         raise AskError("That supplier has no quote that can be awarded for this item.", 422)
@@ -70,6 +71,25 @@ def _find(db: Session, no: str, line: int, supplier: str, today: date) -> tuple[
         raise AskError("The best offer is already inside the target.", 422)
     item["_all"] = data["items"]  # every item's figures stay secret in a message about this one
     return item, lane
+
+
+def _plan_of(plan: dict[str, Any]) -> figures.Plan:
+    """The figures of a plan as the map returned them."""
+    ask = Decimal(plan["ask"]) if plan["ask"] else None
+    return figures.Plan(ask, Decimal(plan["target"]), Decimal(plan["walk_away"]), Decimal(plan["best"]))
+
+
+def _round_price(plan: dict[str, Any], final: bool) -> Decimal:
+    """The price this round asks for, and the most the buyer may ask: the last price paid, in the final round the target."""
+    price = figures.ask_for_round(_plan_of(plan), final)
+    if price is None:
+        raise AskError("This item has no last price paid, so there is no ask to send in round 1.", 422)
+    return price
+
+
+def _too_high(most: Decimal, final: bool) -> AskError:
+    why = "the target is the most to ask in the last round" if final else "the last price paid is the most to ask"
+    return AskError(f"Ask for {format_inr(most)} or less: {why}.", 422)
 
 
 def needs_manager(db: Session, value: Decimal, today: date) -> bool:
@@ -96,7 +116,7 @@ def _plan_proposal(db: Session, no: str, line: int, plan: dict[str, Any]) -> dic
 def _band_value(item: dict[str, Any]) -> Decimal:
     """The order value the plan is judged on: the best offer on the quantity, whatever walk-away the buyer set (a lower
     walk-away never brings a plan inside the buyer's own band)."""
-    return Decimal(item["plan"]["best"] or item["plan"]["walk_away"]) * Decimal(item["qty"])
+    return Decimal(item["plan"]["best"]) * Decimal(item["qty"])
 
 
 def approval_state(db: Session, no: str, item: dict[str, Any], today: date) -> dict[str, Any]:
@@ -167,13 +187,19 @@ def _other_quotes(db: Session, no: str, supplier: str) -> set[Decimal]:
     return found
 
 
-def _secrets(db: Session, no: str, supplier: str, item: dict[str, Any], ask_price: Decimal) -> leaks.Secrets:
-    """What a message to `supplier` about `item` must not give away (formulas/message_leaks.py)."""
+def _secrets(
+    db: Session, no: str, supplier: str, item: dict[str, Any], ask_price: Decimal, final: bool
+) -> leaks.Secrets:
+    """What a message to `supplier` about `item` must not give away (formulas/message_leaks.py): the walk-away always,
+    the target in every round but the final one (and then only this item's), other suppliers' prices and names."""
     amounts: set[Decimal] = set()
     for each in item["_all"]:
         qty = Decimal(each["qty"])
         if each["plan"]:
-            amounts |= _with_totals({Decimal(each["plan"]["target"]), Decimal(each["plan"]["walk_away"])}, qty)
+            secret = {Decimal(each["plan"]["walk_away"])}
+            if not (final and each["line"] == item["line"]):
+                secret.add(Decimal(each["plan"]["target"]))
+            amounts |= _with_totals(secret, qty)
         prices = {Decimal(lane[k]) for lane in each["lanes"] if lane["supplier"] != supplier for k in ("now", "first")
                   if lane.get(k)}  # fmt: skip
         amounts |= _with_totals(prices, qty)
@@ -182,7 +208,8 @@ def _secrets(db: Session, no: str, supplier: str, item: dict[str, Any], ask_pric
     amounts |= _other_quotes(db, no, supplier)
     qty = Decimal(item["qty"])
     plan = item["plan"]
-    last, target, walk = Decimal(plan["ask"]), Decimal(plan["target"]), Decimal(plan["walk_away"])
+    target, walk = Decimal(plan["target"]), Decimal(plan["walk_away"])
+    last = Decimal(plan["ask"] or plan["target"])  # no last price paid: the target stands in for it
     mine = next(Decimal(lane["now"]) for lane in item["lanes"] if lane["supplier"] == supplier)
     others = [Decimal(lane["now"]) for lane in item["lanes"] if lane["supplier"] != supplier and lane.get("now")]
     marks = [target, walk, *others]
@@ -220,7 +247,7 @@ def _secrets(db: Session, no: str, supplier: str, item: dict[str, Any], ask_pric
 
 
 def _facts(db: Session, no: str, item: dict[str, Any], lane: dict[str, Any], req: AskRequest, price: Decimal,
-           reply_by: date, buyer: str) -> words.Facts:  # fmt: skip
+           reply_by: date, buyer: str, final: bool) -> words.Facts:  # fmt: skip
     quote_date, location = db.execute(
         text(
             "select q.received_on, coalesce(l.name, '') from quote q join rfq r on r.no = q.rfq_no "
@@ -231,8 +258,8 @@ def _facts(db: Session, no: str, item: dict[str, Any], lane: dict[str, Any], req
     return words.Facts(
         supplier_name=lane["name"], item_name=item["name"], qty=Decimal(item["qty"]),
         uom=item["uom"], location=location or "our plant", quote_date=quote_date, ask=price, reply_by=reply_by,
-        freight=req.freight, final=req.final, buyer=buyer, company=notifications.company_name(db),
-        secrets=_secrets(db, no, req.supplier, item, price),
+        freight=req.freight, final=final, buyer=buyer, company=notifications.company_name(db),
+        secrets=_secrets(db, no, req.supplier, item, price, final),
     )  # fmt: skip
 
 
@@ -253,15 +280,17 @@ def panel(
     permissions.need(db, user_id, "rfq.send", location=_location(db, no))
     item, lane = _find(db, no, req.line, req.supplier, today)
     plan = item["plan"]
-    price = Decimal(plan["ask"])
+    slot = negotiation_slot(db, no, req.supplier, today)
+    final = req.final or slot["last"]  # the last round asks for the target, in best-and-final words
+    most = _round_price(plan, final)
+    price = most
     if req.price is not None:
-        if req.price <= 0 or req.price > price:
-            raise AskError(f"Ask for {format_inr(price)} or less: the last price paid is the most to ask.", 422)
+        if req.price <= 0 or req.price > most:
+            raise _too_high(most, final)
         price = round_money(req.price)
     reply_by = req.reply_by or _default_reply_by(db, today, _location(db, no))
-    facts = _facts(db, no, item, lane, req, price, reply_by, _buyer_name(db, user_id))
+    facts = _facts(db, no, item, lane, req, price, reply_by, _buyer_name(db, user_id), final)
     message, source = words.draft(db, no, facts, gateway)
-    slot = negotiation_slot(db, no, req.supplier, today)
     email = db.execute(
         text("select email from rfq_supplier where rfq_no = :n and supplier_code = :s"), {"n": no, "s": req.supplier}
     ).scalar()
@@ -278,7 +307,8 @@ def panel(
         "plan": {"last_paid": plan["ask"], "target": plan["target"], "walk_away": plan["walk_away"], "their_quote": lane["now"]},
         "ask": {
             "price": str(price), "freight": req.freight, "reply_by": reply_by.isoformat(), "final": req.final,
-            "saves": str(figures.saving_at_ask(figures.Plan(price, Decimal(plan["target"]), Decimal(plan["walk_away"])), qty)),
+            "saves": str(figures.saving_at_ask(replace(_plan_of(plan), ask=price), qty)),
+            "sends": f"Round {slot['round']} asks for {'the target' if final else 'the last price paid'}, {words.rupees(most)}.",
         },
         "subject": f"[Counter-offer round {slot['round']}] {no}",
         "message": message, "drafted_by": source, "approval": approval,
@@ -424,13 +454,13 @@ def send(db: Session, tenant: str, no: str, req: AskSend, actor: Actor, now: dat
     today = now.astimezone(IST).date()
     permissions.need(db, int(actor.id), "rfq.send", location=_location(db, no))
     item, lane = _find(db, no, req.line, req.supplier, today)
-    plan = item["plan"]
-    if req.price <= 0 or req.price > Decimal(plan["ask"]):
-        raise AskError(
-            f"Ask for {format_inr(Decimal(plan['ask']))} or less: the last price paid is the most to ask.", 422
-        )
+    slot = negotiation_slot(db, no, req.supplier, today)
+    final = req.final or slot["last"]
+    most = _round_price(item["plan"], final)
+    if req.price <= 0 or req.price > most:
+        raise _too_high(most, final)
     price = round_money(req.price)
-    facts = _facts(db, no, item, lane, req, price, req.reply_by, "")
+    facts = _facts(db, no, item, lane, req, price, req.reply_by, "", final)
     refused = words.problems(req.message, facts)
     if refused:
         db.rollback()
@@ -438,7 +468,6 @@ def send(db: Session, tenant: str, no: str, req: AskSend, actor: Actor, now: dat
     approval = approval_state(db, no, item, today)
     if approval["needed"] and approval["state"] != "approved":
         raise AskError("The Manager has to approve the target and the walk-away before this is sent.")
-    slot = negotiation_slot(db, no, req.supplier, today)
     if slot["blocked"]:
         raise AskError(slot["blocked"])
     draft = negotiations.CounterOffer(

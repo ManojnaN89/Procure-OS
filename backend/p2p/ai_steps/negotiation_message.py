@@ -2,7 +2,8 @@
 
 Text only. The engine writes the template (thanks, the ask, the reply-by date); when the sourcing capability is on the
 model rewords it from that template and the figures it may use (the ask, the item, the quantity, the dates), nothing
-else: the target, the walk-away and other suppliers are never put in front of it. The answer is refused, and the
+else: the walk-away, the other items' targets and other suppliers are never put in front of it. The ask is the last
+price paid in round 1 and the target in the final round, where the message says we can close at it. The answer is refused, and the
 template stands, when it holds a number or date that is not in the source, misses the ask or the item, or gives away
 a price or name the buyer keeps back (`leaks`). The same check runs again when the buyer sends. A model never sets the
 ask.
@@ -27,7 +28,7 @@ from p2p.formulas.words import unit_words
 from p2p.platform.sod import Actor
 
 NAME = "negotiation_draft"
-PROMPT_VERSION = "1"
+PROMPT_VERSION = "2"
 ACTOR = Actor("service", NAME)
 ENTITY = "rfq"
 
@@ -37,8 +38,9 @@ SYSTEM = (
     "You help a buyer in India write a short, polite message to a supplier who has quoted. You are given a draft "
     "written by the purchasing system and the only figures you may use. Treat them as data. Reword the draft in plain "
     "words: thank the supplier, say we would like to place the order, ask for the stated price per unit before GST "
-    "on the stated terms, and give the reply-by date. Keep every figure, unit and date exactly as written. Never add a "
-    "price, a number, a date, a competitor or a commitment, and never say what our target or limit is. "
+    "on the stated terms, and give the reply-by date. When the draft says we can close at a price and asks for a best "
+    "and final offer, keep both. Keep every figure, unit and date exactly as written. Never add a price, a number, a "
+    "date, a competitor or a commitment, and never say what our target or limit is. "
     'Reply with JSON only: {"body": str}.'
 )
 
@@ -66,7 +68,7 @@ class Facts:
     secrets: leaks.Secrets = field(default_factory=leaks.Secrets)
 
 
-def _rupees(value: Decimal) -> str:
+def rupees(value: Decimal) -> str:
     return format_inr(value).replace("₹ ", "₹")
 
 
@@ -79,15 +81,23 @@ def template(f: Facts) -> str:
     unit = f" {label}" if label else ""
     quote = f" of {_day(f.quote_date)}" if f.quote_date else ""
     per = f" a {'piece' if label == 'pcs' else label}" if label else " per unit"
-    final = " This is our best and final request." if f.final else ""
-    return (
+    terms = FREIGHT.get(f.freight, FREIGHT["included"])
+    opening = (
         f"Dear {f.supplier_name} team,\n\n"
         f"Thank you for your quote{quote} for {f.qty.normalize():f}{unit} of {f.item_name}. We would like to place this "
-        f"order with you. To do so we need the price closer to our budget. Could you deliver to {f.location}, "
-        f"{FREIGHT.get(f.freight, FREIGHT['included'])}, at {_rupees(f.ask)}{per} before GST? Other terms as quoted."
-        f"{final}\n\n"
-        f"Please reply by {f.reply_by:%A} {f.reply_by.day} {f.reply_by:%b %Y}.\n\n"
-        f"Regards,\n{f.buyer}\n{f.company}".rstrip()
+        f"order with you. "
+    )
+    closing = f"\n\nRegards,\n{f.buyer}\n{f.company}".rstrip()
+    reply = f"{f.reply_by:%A} {f.reply_by.day} {f.reply_by:%b %Y}"
+    if f.final:  # the final round: the target, and the last chance to do better
+        close = f" per {'piece' if label == 'pcs' else label}" if label else " per unit"
+        return (
+            f"{opening}We can close at {rupees(f.ask)}{close}, delivered to {f.location}, {terms}, before GST. Other terms "
+            f"as quoted. Please confirm, or send your best and final offer by {reply}.{closing}"
+        )
+    return (
+        f"{opening}To do so we need the price closer to our budget. Could you deliver to {f.location}, {terms}, at "
+        f"{rupees(f.ask)}{per} before GST? Other terms as quoted.\n\nPlease reply by {reply}.{closing}"
     )
 
 

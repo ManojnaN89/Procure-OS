@@ -40,7 +40,7 @@ def negotiation(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     today = business_today()
     can_send = permissions.can(db, ctx.user_id, "rfq.send", location=rfq["delivery_location"])
     data = negotiation_map.build(db, no, today, can_send=can_send)
-    data["can_lower"] = walk_away.may_lower(db, no, ctx.user_id)
+    data["can_change"] = walk_away.may_change(db, no, ctx.user_id)
     for item in data["items"]:
         item["approval"] = None
         if item["plan"] and item["open"] and item["suggested"]:
@@ -75,11 +75,11 @@ def send(no: str, payload: ask.AskSend, db: Db, ctx: Sender) -> dict[str, Any]:
 
 
 @router.post("/rfqs/{no}/negotiation/walk-away")
-def lower_walk_away(no: str, payload: walk_away.LowerRequest, db: Db, ctx: Ctx) -> dict[str, Any]:
-    """The buyer lowers an item's walk-away, with a reason (never above the best offer now)."""
+def change_walk_away(no: str, payload: walk_away.ChangeRequest, db: Db, ctx: Ctx) -> dict[str, Any]:
+    """The buyer changes an item's walk-away, with a reason (from the target to the request's estimate)."""
     _rfq(db, no)
     try:
-        done = walk_away.lower(db, no, payload, user(ctx.user_id), business_today())
+        done = walk_away.change(db, no, payload, user(ctx.user_id), business_today())
     except ask.AskError as exc:
         raise _fail(db, exc) from None
     db.commit()

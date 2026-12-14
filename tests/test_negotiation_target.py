@@ -1,5 +1,5 @@
 """The negotiation target from our own data (N-a, 14 Dec): the lowest of last paid + tolerance, the market index +
-tolerance and the best other quote, with its basis; and the buyer lowering the walk-away (never above the best offer)."""
+tolerance and the best other quote, with its basis; and the walk-away the buyer may change (from the target to the request line's estimate)."""
 
 from datetime import date
 from decimal import Decimal
@@ -51,7 +51,7 @@ def test_each_candidate_sets_the_target_when_it_is_the_lowest(
 ) -> None:
     got = fig.plan(D("927.00"), D(2), candidates)
     assert got is not None and (got.target, got.basis.kind if got.basis else None) == (D(target), basis)
-    assert (got.ask, got.walk_away, got.best) == (D("858.00"), D("927.00"), D("927.00"))
+    assert (got.ask, got.walk_away, got.best) == (D("858.00"), D("900.90"), D("927.00"))  # last paid + 5%
 
 
 def test_a_tie_goes_to_the_last_price_paid_then_the_market() -> None:
@@ -65,6 +65,7 @@ def test_a_tie_goes_to_the_last_price_paid_then_the_market() -> None:
 def test_an_item_never_bought_here_takes_its_target_from_the_others_and_has_no_ask() -> None:
     got = fig.plan(D("927.00"), D(2), [market("828.00"), quote("941.50")])
     assert got is not None and (got.ask, got.target) == (None, D("844.56"))
+    assert got.walk_away == D("886.79")  # nothing was paid: the target + 5%
     assert fig.saving_at_ask(got, D(200)) is None
     assert fig.saving_at_target(got, D(200)) == D("16488.00")  # (927.00 - 844.56) x 200
 
@@ -93,31 +94,38 @@ def test_targets_are_rounded_to_the_paisa_half_up(reference: str, tolerance: str
     assert fig.candidate_price(quote(reference), D(tolerance)) == D(reference).quantize(D("0.01"), "ROUND_HALF_UP")
 
 
-def test_the_buyers_walk_away_stands_only_below_the_best_offer() -> None:
-    got = fig.plan(D("927.00"), D(2), [paid("858.00")], lowered=D("900.00"))
-    assert got is not None and (got.walk_away, got.best) == (D("900.00"), D("927.00"))
-    assert fig.saving_at_target(got, D(200)) == D("4968.00")  # (900.00 - 875.16) x 200
-    # a best offer that came down below the buyer's figure takes over
-    got = fig.plan(D("890.00"), D(2), [paid("858.00")], lowered=D("900.00"))
-    assert got is not None and got.walk_away == D("890.00")
-    # a target that rose to or above the buyer's figure (a new tolerance, a newer order) sets it aside
-    got = fig.plan(D("927.00"), D(5), [paid("858.00")], lowered=D("900.00"))  # target 900.90
-    assert got is not None and (got.target, got.walk_away) == (D("900.90"), D("927.00"))
+def test_the_buyers_walk_away_stands_while_it_is_between_the_target_and_the_estimate() -> None:
+    got = fig.plan(D("927.00"), D(2), [paid("858.00")], chosen=D("890.00"), cap=D("950.00"))
+    assert got is not None and (got.walk_away, got.default_walk_away, got.buyer_set) == (D("890.00"), D("900.90"), True)
+    assert fig.saving_at_target(got, D(200)) == D(
+        "10368.00"
+    )  # (best 927.00 - 875.16) x 200: the walk-away is not in it
+    # the buyer may raise it, up to the estimate
+    got = fig.plan(D("927.00"), D(2), [paid("858.00")], chosen=D("950.00"), cap=D("950.00"))
+    assert got is not None and (got.walk_away, got.buyer_set) == (D("950.00"), True)
+    # a new tolerance that lifts the target past the buyer's figure (900.90) sets it aside: the default is back
+    got = fig.plan(D("927.00"), D(5), [paid("858.00")], chosen=D("890.00"))
+    assert got is not None and (got.target, got.walk_away, got.buyer_set) == (D("900.90"), D("900.90"), False)
+    # an estimate that fell under the buyer's figure sets it aside too
+    got = fig.plan(D("927.00"), D(2), [paid("858.00")], chosen=D("950.00"), cap=D("920.00"))
+    assert got is not None and (got.walk_away, got.buyer_set) == (D("900.90"), False)
 
 
 @pytest.mark.parametrize(
-    ("price", "problem"),
+    ("price", "cap", "problem"),
     [
-        ("927.00", None),  # the best offer itself
-        ("875.17", None),  # a paisa above the target
-        ("927.01", "above_best"),
-        ("875.16", "not_above_target"),
-        ("800.00", "not_above_target"),
-        ("900.005", "paise"),
+        ("875.16", "950.00", None),  # the target itself
+        ("950.00", "950.00", None),  # the estimate itself
+        ("875.15", "950.00", "below_target"),
+        ("950.01", "950.00", "above_cap"),
+        ("5000.00", None, None),  # no estimate: no upper limit
+        ("900.005", "950.00", "paise"),
     ],
 )
-def test_a_lower_walk_away_stays_between_the_target_and_the_best_offer(price: str, problem: str | None) -> None:
-    assert fig.lower_problem(D(price), D("875.16"), D("927.00")) == problem
+def test_a_walk_away_the_buyer_sets_stays_from_the_target_to_the_estimate(
+    price: str, cap: str | None, problem: str | None
+) -> None:
+    assert fig.walk_away_problem(D(price), D("875.16"), D(cap) if cap else None) == problem
 
 
 # ---- the tab: the basis comes back -------------------------------------------------------------------------------------
@@ -129,7 +137,7 @@ def test_the_map_says_the_target_is_the_last_price_paid_with_its_order_and_day(s
     plan = item["plan"]
     assert (plan["target"], plan["target_basis"]) == ("153.00", "last_paid")
     assert plan["basis_ref"] == {"price": "150.00", "on": "2026-10-01", "po_no": "OLD-1"}
-    assert (plan["walk_away"], plan["best"], plan["walk_away_set"]) == ("180.00", "180.00", None)
+    assert (plan["walk_away"], plan["best"], plan["walk_away_set"]) == ("157.50", "180.00", None)  # 150.00 + 5%
 
 
 def test_a_verified_market_index_below_the_last_price_paid_sets_the_target(shop: Session, outbox: Outbox) -> None:
@@ -162,7 +170,7 @@ def test_a_cheaper_quote_for_part_of_the_quantity_sets_the_target_of_a_new_item(
 
     # Then the best offer stays S1's (S2 cannot take it all), the target is S2's price, and nothing can be asked
     plan = item["plan"]
-    assert (plan["walk_away"], plan["target"], plan["target_basis"], plan["ask"]) == ("180.00", "170.00", "quote", None)
+    assert (plan["walk_away"], plan["target"], plan["target_basis"], plan["ask"]) == ("178.50", "170.00", "quote", None)
     assert plan["basis_ref"]["supplier"] == "S2" and plan["saving_at_ask"] is None
     assert item["open"] and not item["can_draft"]
 
@@ -174,65 +182,72 @@ def test_an_item_with_one_quote_and_no_reference_has_no_target(shop: Session, ou
     assert item["plan"] is None and not item["open"]
 
 
-def test_the_api_returns_the_basis_of_the_target_and_whether_the_buyer_may_lower_the_walk_away(
+def test_the_api_returns_the_basis_of_the_target_and_whether_the_buyer_may_change_the_walk_away(
     shop: Session, outbox: Outbox
 ) -> None:
     rfq = _world(shop, outbox)
     slug = shop.info["slug"]
     got = client.get(f"/api/rfqs/{rfq}/negotiation", headers=_headers(slug, _sender(shop), "Buyer")).json()
-    assert got["items"][0]["plan"]["target_basis"] == "last_paid" and got["can_lower"] is True
+    assert got["items"][0]["plan"]["target_basis"] == "last_paid" and got["can_change"] is True
     keeper = users.create_user(slug, f"tk{shop.info['sfx']}@x.example", PASSWORD, "Keeper", "Requester")
     got = client.get(f"/api/rfqs/{rfq}/negotiation", headers=_headers(slug, keeper, "Requester"))
-    assert got.status_code == 403 or got.json()["can_lower"] is False
+    assert got.status_code == 403 or got.json()["can_change"] is False
 
 
-# ---- lowering the walk-away --------------------------------------------------------------------------------------------
+# ---- changing the walk-away --------------------------------------------------------------------------------------------
 
 
-def _lower(shop: Session, rfq: str, price: str, reason: str = "Budget for this order", who: int | None = None) -> None:
-    walk.lower(shop, rfq, walk.LowerRequest(line=1, price=D(price), reason=reason), sod.user(who or _sender(shop)),
-               TODAY)  # fmt: skip
+def _change(shop: Session, rfq: str, price: str, reason: str = "Budget for this order", who: int | None = None) -> None:
+    walk.change(shop, rfq, walk.ChangeRequest(line=1, price=D(price), reason=reason), sod.user(who or _sender(shop)),
+                TODAY)  # fmt: skip
     shop.commit()
 
 
-def test_the_buyer_lowers_the_walk_away_with_a_reason_and_the_savings_follow(shop: Session, outbox: Outbox) -> None:
+def _estimate(shop: Session, price: str) -> None:
+    shop.execute(text("update request_line set est_price = :p where request_no = 'R-1' and line_no = 1"), {"p": price})
+    shop.commit()
+
+
+def test_the_buyer_changes_the_walk_away_with_a_reason_and_the_savings_stay_on_the_best_offer(
+    shop: Session, outbox: Outbox
+) -> None:
     rfq = _world(shop, outbox)
 
-    _lower(shop, rfq, "170.00", "Budget holds 170 a unit")
+    _change(shop, rfq, "170.00", "Budget holds 170 a unit")
 
     (item,) = negotiation_map.build(shop, rfq, TODAY, can_send=True)["items"]
     plan = item["plan"]
-    assert (plan["walk_away"], plan["best"]) == ("170.00", "180.00")
+    assert (plan["walk_away"], plan["walk_default"], plan["best"]) == ("170.00", "157.50", "180.00")
     assert (
         plan["walk_away_set"]["reason"] == "Budget holds 170 a unit" and plan["walk_away_set"]["by"] == "Sending Buyer"
     )
-    assert plan["saving_at_target"] == "34000.00"  # (170.00 - 153.00) x 2000
+    assert plan["saving_at_target"] == "54000.00"  # (best 180.00 - target 153.00) x 2000, whatever the walk-away
     row = shop.execute(
         text("select actor_id, reason, before, after from audit_event where action = 'rfq.negotiation.walk_away'")
     ).one()  # fmt: skip
     assert row.actor_id == str(_sender(shop)) and row.reason == "Budget holds 170 a unit"
-    assert (row.before["walk_away"], row.after["walk_away"]) == ("180.00", "170.00")
+    assert (row.before["walk_away"], row.after["walk_away"]) == ("157.50", "170.00")
 
-    # a second change is a new row: the history keeps both
-    _lower(shop, rfq, "165.00", "Second thoughts")
+    # a second change is a new row: the history keeps both, and the buyer may go back down to the target
+    _change(shop, rfq, "153.00", "Second thoughts")
     assert shop.execute(text("select count(*) from rfq_walk_away where rfq_no = :n"), {"n": rfq}).scalar() == 2
-    assert negotiation_map.build(shop, rfq, TODAY, can_send=True)["items"][0]["plan"]["walk_away"] == "165.00"
+    assert negotiation_map.build(shop, rfq, TODAY, can_send=True)["items"][0]["plan"]["walk_away"] == "153.00"
 
 
 @pytest.mark.parametrize(
     ("price", "reason", "words"),
     [
-        ("180.01", "Too high", "above the best offer"),
-        ("153.00", "At the target", "above the target"),
+        ("152.99", "Too low", "below the target"),
+        ("160.005", "Not paise", "rupees and paise"),
         ("170.00", "  ", "Say why"),
     ],
 )
-def test_a_walk_away_above_the_best_offer_at_the_target_or_without_a_reason_is_refused(
+def test_a_walk_away_below_the_target_in_part_paise_or_without_a_reason_is_refused(
     shop: Session, outbox: Outbox, price: str, reason: str, words: str
 ) -> None:
     rfq = _world(shop, outbox)
     with pytest.raises(ask.AskError, match=words):
-        _lower(shop, rfq, price, reason)
+        _change(shop, rfq, price, reason)
     shop.rollback()
     assert shop.execute(text("select count(*) from rfq_walk_away")).scalar() == 0
     assert (
@@ -240,12 +255,35 @@ def test_a_walk_away_above_the_best_offer_at_the_target_or_without_a_reason_is_r
     )
 
 
-def test_only_the_buyer_or_a_person_who_prepares_rfqs_may_lower_the_walk_away(shop: Session, outbox: Outbox) -> None:
+def test_a_walk_away_may_not_go_above_the_request_lines_estimate(shop: Session, outbox: Outbox) -> None:
+    rfq = _world(shop, outbox)
+    _estimate(shop, "165.00")
+    (item,) = negotiation_map.build(shop, rfq, TODAY, can_send=True)["items"]
+    assert (item["plan"]["walk_away"], item["plan"]["walk_cap"]) == ("157.50", "165.00")  # 157.50 is under it
+
+    with pytest.raises(ask.AskError, match="above the request's estimate"):
+        _change(shop, rfq, "165.01")
+    shop.rollback()
+    _change(shop, rfq, "165.00")
+    assert negotiation_map.build(shop, rfq, TODAY, can_send=True)["items"][0]["plan"]["walk_away"] == "165.00"
+
+
+def test_the_default_walk_away_never_goes_above_the_estimate_and_never_below_the_target(
+    shop: Session, outbox: Outbox
+) -> None:
+    rfq = _world(shop, outbox)
+    _estimate(shop, "155.00")  # under last paid + 5% (157.50): the estimate is the ceiling
+    assert negotiation_map.build(shop, rfq, TODAY, can_send=True)["items"][0]["plan"]["walk_away"] == "155.00"
+    _estimate(shop, "140.00")  # under the target (153.00): the floor wins
+    assert negotiation_map.build(shop, rfq, TODAY, can_send=True)["items"][0]["plan"]["walk_away"] == "153.00"
+
+
+def test_only_the_buyer_or_a_person_who_prepares_rfqs_may_change_the_walk_away(shop: Session, outbox: Outbox) -> None:
     rfq = _world(shop, outbox)
     slug, sfx = shop.info["slug"], shop.info["sfx"]
     keeper = users.create_user(slug, f"tw{sfx}@x.example", PASSWORD, "Keeper", "Requester")
     with pytest.raises(ask.AskError, match="Only this request's buyer") as refused:
-        _lower(shop, rfq, "170.00", who=keeper)
+        _change(shop, rfq, "170.00", who=keeper)
     assert refused.value.status == 403
     shop.rollback()
 
@@ -255,12 +293,12 @@ def test_only_the_buyer_or_a_person_who_prepares_rfqs_may_lower_the_walk_away(sh
     done = client.post(url, json=body, headers=_headers(slug, _sender(shop), "Buyer"))
     assert (done.status_code, done.json()["walk_away"]) == (200, "170.00")
     assert (
-        client.post(url, json={**body, "price": "190"}, headers=_headers(slug, _sender(shop), "Buyer")).status_code
+        client.post(url, json={**body, "price": "150"}, headers=_headers(slug, _sender(shop), "Buyer")).status_code
         == 422
     )
 
 
-def test_a_lowered_walk_away_closes_a_plan_waiting_for_the_manager_and_never_goes_in_a_message(
+def test_a_changed_walk_away_closes_a_plan_waiting_for_the_manager_and_never_goes_in_a_message(
     shop: Session, outbox: Outbox, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     rfq = _world(shop, outbox)
@@ -268,7 +306,7 @@ def test_a_lowered_walk_away_closes_a_plan_waiting_for_the_manager_and_never_goe
                              sod.user(_sender(shop)), TODAY)  # fmt: skip
     _manager(shop)
 
-    _lower(shop, rfq, "171.50")
+    _change(shop, rfq, "171.50")
 
     assert shop.execute(text("select status from proposal where id = :i"), {"i": state["proposal_id"]}).scalar() != (
         "pending"
@@ -279,27 +317,34 @@ def test_a_lowered_walk_away_closes_a_plan_waiting_for_the_manager_and_never_goe
     shop.rollback()
 
 
-def test_a_target_that_rises_past_the_lowered_walk_away_brings_back_the_best_offer(
-    shop: Session, outbox: Outbox
-) -> None:
+def test_a_target_that_rises_past_the_buyers_walk_away_brings_back_the_default(shop: Session, outbox: Outbox) -> None:
     rfq = _world(shop, outbox)
-    _lower(shop, rfq, "155.00")
+    _change(shop, rfq, "155.00")
     shop.execute(text("update org_setting set value = '5' where key = 'negotiation_tolerance_pct'"))
     shop.commit()
     (item,) = negotiation_map.build(shop, rfq, TODAY, can_send=True)["items"]
     assert (item["plan"]["target"], item["plan"]["walk_away"], item["plan"]["walk_away_set"]) == (
         "157.50",
-        "180.00",
+        "157.50",
         None,
     )
     assert item["open"]
 
 
-def test_a_lowered_walk_away_does_not_bring_the_plan_inside_the_buyers_band(
+def test_the_walk_away_percent_is_a_company_setting(shop: Session, outbox: Outbox) -> None:
+    rfq = _world(shop, outbox)
+    shop.execute(text("insert into org_setting (key, value) values ('negotiation_walk_away_pct', '8') "
+                      "on conflict (key) do update set value = '8'"))  # fmt: skip
+    shop.commit()
+    (item,) = negotiation_map.build(shop, rfq, TODAY, can_send=True)["items"]
+    assert item["plan"]["walk_away"] == "162.00"  # 150.00 + 8%
+
+
+def test_a_changed_walk_away_does_not_bring_the_plan_inside_the_buyers_band(
     shop: Session, outbox: Outbox, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     rfq = _world(shop, outbox)
-    _lower(shop, rfq, "155.00")
+    _change(shop, rfq, "155.00")
     seen: list[Decimal] = []
     monkeypatch.setattr(ask, "needs_manager", lambda _db, value, _today: seen.append(value) or True)
     (item,) = negotiation_map.build(shop, rfq, TODAY, can_send=True)["items"]

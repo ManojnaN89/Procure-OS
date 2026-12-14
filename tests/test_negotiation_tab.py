@@ -21,6 +21,7 @@ from p2p.main import app
 from p2p.platform import emails, proposals, sod, users
 from p2p.sourcing import negotiation_ask as ask
 from p2p.sourcing import negotiation_map, negotiations
+from p2p.sourcing import negotiation_walk_away as walk
 
 D = Decimal
 NOW = datetime.combine(TODAY, time(10), IST)
@@ -46,7 +47,7 @@ def test_the_target_is_the_last_price_paid_plus_two_percent_to_the_paisa_half_up
 
 
 @pytest.mark.parametrize(
-    ("walk", "target", "last", "qty", "at_target", "at_ask"),
+    ("best", "target", "last", "qty", "at_target", "at_ask"),
     [
         ("927.00", "875.16", "858.00", "200", "10368.00", "13800.00"),
         ("945.00", "924.03", "905.91", "500", "10485.00", "19545.00"),
@@ -61,19 +62,20 @@ def test_the_target_is_the_last_price_paid_plus_two_percent_to_the_paisa_half_up
         ),  # inside the target: nothing to save at target
     ],
 )
-def test_the_savings_are_against_the_walk_away_on_the_quantity(
-    walk: str, target: str, last: str, qty: str, at_target: str, at_ask: str
+def test_the_savings_are_against_the_best_offer_on_the_quantity(
+    best: str, target: str, last: str, qty: str, at_target: str, at_ask: str
 ) -> None:
-    plan = fig.Plan(D(last), D(target), D(walk))
+    # (best offer - target) x quantity: the walk-away, the most we will pay, does not enter
+    plan = fig.Plan(D(last), D(target), D("1000.00"), D(best))
     assert fig.saving_at_target(plan, D(qty)) == D(at_target)
     assert fig.saving_at_ask(plan, D(qty)) == D(at_ask)
 
 
 def test_the_boxes_count_only_the_items_still_above_their_target() -> None:
     items = [
-        fig.ItemFigures(D(500), fig.Plan(D("905.91"), D("924.03"), D("945.00"))),
-        fig.ItemFigures(D(600), fig.Plan(D("94.05"), D("95.93"), D("97.92"))),
-        fig.ItemFigures(D(600), fig.Plan(D("650.00"), D("663.00"), D("651.74"))),  # inside: adds nothing
+        fig.ItemFigures(D(500), fig.Plan(D("905.91"), D("924.03"), D("951.21"), D("945.00"))),
+        fig.ItemFigures(D(600), fig.Plan(D("94.05"), D("95.93"), D("98.75"), D("97.92"))),
+        fig.ItemFigures(D(600), fig.Plan(D("650.00"), D("663.00"), D("682.50"), D("651.74"))),  # inside: adds nothing
     ]
     got = fig.tiles(items)
     assert (got.best_offers, got.at_target, got.saving_at_target) == (
@@ -85,8 +87,8 @@ def test_the_boxes_count_only_the_items_still_above_their_target() -> None:
 
 
 def test_a_target_is_met_when_the_best_offer_equals_it_and_not_before() -> None:
-    assert not fig.above_target(fig.Plan(D("100"), D("102.00"), D("102.00")))
-    assert fig.above_target(fig.Plan(D("100"), D("102.00"), D("102.01")))
+    assert not fig.above_target(fig.Plan(D("100"), D("102.00"), D("105.00"), D("102.00")))
+    assert fig.above_target(fig.Plan(D("100"), D("102.00"), D("105.00"), D("102.01")))
 
 
 def test_a_quote_that_moved_shows_its_change_on_its_first_price() -> None:
@@ -242,7 +244,10 @@ def _send(shop: Session, rfq: str, **changes: Any) -> dict[str, Any]:
         _sender(shop),
         TODAY,
     )
-    request = _request(shop, rfq, **{"message": panel["message"], "reply_by": panel["ask"]["reply_by"], **changes})
+    request = _request(
+        shop, rfq, **{"message": panel["message"], "reply_by": panel["ask"]["reply_by"], "price": panel["ask"]["price"],
+                      "final": panel["ask"]["final"], **changes}
+    )  # fmt: skip
     done = ask.send(shop, shop.info["slug"], rfq, request, sod.user(_sender(shop)), NOW)
     shop.commit()
     return done
@@ -255,11 +260,12 @@ def test_the_map_gives_the_target_walk_away_and_each_suppliers_gap(shop: Session
     # When the tab is read
     data = negotiation_map.build(shop, rfq, TODAY, can_send=True)
 
-    # Then the plan is last paid + 2%, the walk-away the best landed offer, the gaps against the target
+    # Then the plan is last paid + 2%, the walk-away last paid + 5%, the gaps against the target
     (item,) = data["items"]
-    assert (item["plan"]["ask"], item["plan"]["target"], item["plan"]["walk_away"]) == (
+    assert (item["plan"]["ask"], item["plan"]["target"], item["plan"]["walk_away"], item["plan"]["best"]) == (
         "150.00",
         "153.00",
+        "157.50",
         "180.00",
     )
     assert (item["plan"]["above_pct"], item["plan"]["saving_at_target"], item["plan"]["saving_at_ask"]) == (
@@ -325,7 +331,7 @@ def test_send_makes_a_counter_offer_that_asks_only_for_the_last_price_paid(
     "leak",
     [
         "Could you do ₹153.00 a kg?",  # the target
-        "We can walk away from this at 180.00.",  # the walk-away and its word
+        "We can walk away from this at 157.50.",  # the walk-away and its word
         "Another supplier quoted ₹1,90.00.",  # S2's price in Indian grouping
         "Another supplier quoted 195.",  # S3's price with no symbol
     ],
@@ -411,18 +417,18 @@ def test_the_drafted_message_passes_its_own_check(
         _sender(shop),
         TODAY,
     )
+    # marked best and final, so the round asks for the target
     assert panel["supplier"]["code"] == "S2" and panel["round"] == 1 and panel["drafted_by"] in ("template", "ai")
-    assert "₹150.00" in panel["message"] and "best and final" in panel["message"]
+    assert "₹153.00" in panel["message"] and "best and final" in panel["message"]
     assert panel["plan"] == {
         "last_paid": "150.00",
         "target": "153.00",
-        "walk_away": "180.00",
+        "walk_away": "157.50",
         "their_quote": "190.00",
     }
-    assert panel["ask"]["saves"] == "60000.00"
-    facts_text = panel["message"]
-    for secret in ("153.00", "180.00", "195"):
-        assert secret not in facts_text
+    assert panel["ask"]["saves"] == "54000.00"  # (best offer 180.00 - 153.00) x 2000
+    for secret in ("150.00", "157.50", "180", "195"):
+        assert secret not in panel["message"]
 
 
 def test_the_template_is_what_the_model_must_not_stray_from() -> None:
@@ -541,8 +547,9 @@ def test_an_approval_does_not_carry_to_other_figures(shop: Session, outbox: Outb
     manager = _manager(shop)
     proposals.approve(shop, state["proposal_id"], manager)
 
-    # a cheaper quote changes the walk-away: the approved plan no longer applies
-    _quote(shop, rfq, "S2", "170")
+    # the buyer changes the walk-away: the approved plan no longer applies
+    walk.change(shop, rfq, walk.ChangeRequest(line=1, price=D("170.00"), reason="Budget"), buyer, TODAY)
+    shop.commit()
     (item,) = negotiation_map.build(shop, rfq, TODAY, can_send=True)["items"]
     assert ask.approval_state(shop, rfq, item, TODAY)["state"] == "none"
 
@@ -737,8 +744,9 @@ def test_a_moved_walk_away_needs_a_fresh_approval_before_send(shop: Session, out
     state = ask.ask_approval(shop, shop.info["slug"], rfq, ask.AskRequest(line=1, supplier="S1"), buyer, TODAY)
     proposals.approve(shop, state["proposal_id"], _manager(shop))
 
-    # a cheaper quote moves the walk-away to 170.00: Send is refused until the new figures are approved
-    _quote(shop, rfq, "S2", "170")
+    # the buyer moves the walk-away to 170.00: Send is refused until the new figures are approved
+    walk.change(shop, rfq, walk.ChangeRequest(line=1, price=D("170.00"), reason="Budget"), buyer, TODAY)
+    shop.commit()
     with pytest.raises(ask.AskError, match="Manager has to approve"):
         _send(shop, rfq, supplier="S2")
     shop.rollback()
@@ -805,7 +813,8 @@ def test_a_best_and_final_draft_goes_and_its_round_is_stored_as_final(
     _free_band(monkeypatch)
     rfq = _world(shop, outbox)
     panel = ask.panel(shop, rfq, ask.AskRequest(line=1, supplier="S1", final=True), _sender(shop), TODAY)
-    request = _request(shop, rfq, message=panel["message"], reply_by=panel["ask"]["reply_by"], final=True)
+    request = _request(shop, rfq, message=panel["message"], reply_by=panel["ask"]["reply_by"], final=True,
+                       price=panel["ask"]["price"])  # fmt: skip
     assert ask.send(shop, shop.info["slug"], rfq, request, sod.user(_sender(shop)), NOW)["round"] == 1
     shop.commit()
     assert shop.execute(text("select bool_and(final_round) from rfq_counter_offer")).scalar_one() is True

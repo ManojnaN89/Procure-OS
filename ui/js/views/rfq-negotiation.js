@@ -96,12 +96,26 @@ function daysLeft(lane) {
   return `<span class="sm${lane.days_left <= 7 ? " amb" : ""}">${lane.days_left} ${lane.days_left === 1 ? "day" : "days"} left</span>`;
 }
 
+/** What the final round came to for a supplier: Award, Can award or Drop (worked out in formulas/negotiation.py). */
+function outcomePill(lane) {
+  const out = lane.outcome;
+  if (!out) return "";
+  const tone = { award: "green", can_award: "amber", drop: "red" }[out.kind];
+  return `<span class="pill ${tone}" data-neg-outcome="${esc(out.kind)}">${esc(out.label)}</span>`;
+}
+
+/** "Next: Pune at ₹941.50" beside a dropped supplier. */
+function nextWords(lane) {
+  const next = lane.outcome?.next;
+  return next ? `Next: ${next.short} at ${money(next.now)}` : "";
+}
+
 function laneRow(lane, item, at, last) {
   const cls = `${lane.eligible ? "" : " dim"}${last ? " last" : ""}`;
   const guide = guides(at, item.plan);
   const stateTone = lane.reason ? (lane.reason === "Reply to check" ? "amb" : "") : "";
-  const name = `<span class="nm"><span class="tx" title="${esc(lane.name)}">${esc(lane.name)}</span>${lane.is_ask ? '<span class="pill ask" title="Lowest landed quote: the first to ask">Ask</span>' : ""}</span>
-    <span class="sm ${stateTone}">${esc(lane.reason || lane.status)}</span>`;
+  const name = `<span class="nm"><span class="tx" title="${esc(lane.name)}">${esc(lane.name)}</span>${lane.is_ask ? '<span class="pill ask" title="Lowest landed quote: the first to ask">Ask</span>' : ""}${outcomePill(lane)}</span>
+    <span class="sm ${stateTone}" title="${esc([lane.reason || lane.status, nextWords(lane)].filter(Boolean).join(" · "))}">${esc([lane.reason || lane.status, nextWords(lane)].filter(Boolean).join(" · "))}</span>`;
   const moved = lane.moved
     ? `<span class="v">${absMoney(lane.moved.delta)}</span><span class="sm">${esc(lane.moved.pct)}% · from ${money(lane.first)}</span>`
     : /^Kept/.test(lane.status) ? `<span class="v">No change</span><span class="sm">${esc(lane.status.replace(/^Kept its price in /, ""))}</span>` : "—";
@@ -123,12 +137,12 @@ function itemHead(item, many, sendable) {
   const plan = item.plan;
   const q = `${esc(item.qty)} ${esc(unit(item.uom))}`.trim();
   const pill = !plan ? '<span class="pill">No target</span>'
-    : item.open ? `<span class="pill amber" title="Best offer ${esc(money(plan.best ?? plan.walk_away))} against the target ${esc(money(plan.target))}">${esc(plan.above_pct)}% above target</span>`
+    : item.open ? `<span class="pill amber" title="Best offer ${esc(money(plan.best))} against the target ${esc(money(plan.target))}">${esc(plan.above_pct)}% above target</span>`
       : '<span class="pill green">Within target</span>';
   let facts = "";
   if (plan && item.open) {
-    facts = `<div class="fact" title="Walk-away less target, on the quantity"><span>Saving at target</span><b class="grn">${money(plan.saving_at_target)}</b></div>
-      ${plan.saving_at_ask == null ? "" : `<div class="fact" title="Walk-away less last paid, on the quantity"><span>At last paid</span><b>${money(plan.saving_at_ask)}</b></div>`}`;
+    facts = `<div class="fact" title="Best offer less target, on the quantity"><span>Saving at target</span><b class="grn">${money(plan.saving_at_target)}</b></div>
+      ${plan.saving_at_ask == null ? "" : `<div class="fact" title="Best offer less last paid, on the quantity"><span>At last paid</span><b>${money(plan.saving_at_ask)}</b></div>`}`;
   } else if (plan?.against_last_paid_pct != null) {
     facts = `<div class="fact"><span>Against last paid</span><b>${esc(plan.against_last_paid_pct)}%</b></div>`;
   }
@@ -157,31 +171,31 @@ function basisWords(plan) {
   return `Basis: best other quote, ${ref.name}`;
 }
 
-/** The walk-away in words: the best offer now, or the buyer's lower figure with who, when and why. */
+/** The walk-away in words: the most we will pay, or the buyer's own figure with who, when and why. */
 function walkWords(plan) {
   const set = plan.walk_away_set;
-  if (!set) return "best offer now";
-  return `lowered from ${money(plan.best)} · ${set.by ? `${set.by}, ` : ""}${UI.listDate(set.on)} · ${set.reason}`;
+  if (!set) return "the most we will pay";
+  return `changed from ${money(plan.walk_default)} · ${set.by ? `${set.by}, ` : ""}${UI.listDate(set.on)} · ${set.reason}`;
 }
 
-/** The target with its basis and the walk-away under the item's name; the buyer may lower the walk-away. */
+/** The target with its basis and the walk-away under the item's name; the buyer may change the walk-away. */
 function planRow(item, canLower) {
   const plan = item.plan;
   if (!plan) return "";
   const lower = canLower && !item.awarded
-    ? `<button type="button" class="btn btn-sm" data-neg-lower="${esc(item.line)}">Lower</button>` : "";
+    ? `<button type="button" class="btn btn-sm" data-neg-lower="${esc(item.line)}" title="Change the walk-away: from the target up to the request's estimate">Lower</button>` : "";
   return `<div class="pm-b" data-neg-plan="${esc(item.line)}"><span class="tg" title="${esc(basisWords(plan))}">Target <b>${money(plan.target)}</b> · ${esc(basisWords(plan))}</span>
     <span class="wk"><span>Walk-away <b>${money(plan.walk_away)}</b> · <span title="${esc(walkWords(plan))}">${esc(walkWords(plan))}</span></span>${lower}</span></div>`;
 }
 
-/** The inline edit of the walk-away: a lower price and the reason, both required. */
+/** The inline edit of the walk-away: a price from the target to the estimate, and the reason, both required. */
 function lowerForm(item) {
   const plan = item.plan;
   return `<form class="pm-lw" data-neg-lower-form="${esc(item.line)}" novalidate>
-    <label>Walk-away ${esc(perUnit(item.uom))}<input type="number" name="price" min="0.01" step="0.01" max="${esc(plan.best)}" inputmode="decimal" required value="${esc(plan.walk_away)}"></label>
+    <label>Walk-away ${esc(perUnit(item.uom))}<input type="number" name="price" min="${esc(plan.target)}" step="0.01"${plan.walk_cap ? ` max="${esc(plan.walk_cap)}"` : ""} inputmode="decimal" required value="${esc(plan.walk_away)}"></label>
     <label class="why">Reason<input type="text" name="reason" maxlength="500" required></label>
     <button type="submit" class="btn btn-primary btn-sm">Save</button><button type="button" class="btn btn-sm" data-neg-lower-cancel>Cancel</button>
-    <span class="note" data-neg-lower-note role="status">Up to ${money(plan.best)}, the best offer now</span></form>`;
+    <span class="note" data-neg-lower-note role="status">From ${money(plan.target)}, the target${plan.walk_cap ? ` · up to ${money(plan.walk_cap)}, the estimate` : ""}</span></form>`;
 }
 
 function itemCard(item, many, canLower = false) {
@@ -210,7 +224,7 @@ function tiles(data) {
   const tile = ({ label, value, sub, tone = "", title = "" }) => `<div class="kpi${tone ? ` is-${tone}` : ""}" title="${esc(title)}">
     <div class="kpi-label">${esc(label)}</div><div class="kpi-value">${esc(value)}</div><div class="kpi-sub">${esc(sub)}</div></div>`;
   return `<section class="suite-kpi-row" aria-label="Negotiation figures">${[
-    { label: "Best offers now", value: some ? money(t.best_offers) : "—", sub: items, title: "The walk-away: award here if nobody moves" },
+    { label: "Best offers now", value: some ? money(t.best_offers) : "—", sub: items, title: "The best offer on each item: award here if nobody moves" },
     { label: "At target", value: some ? money(t.at_target) : "—", sub: "each item's target", title: `The lowest of last paid + ${Number(data.tolerance_pct)}%, the market index + ${Number(data.tolerance_pct)}% and the best other quote` },
     { label: "Saving at target", value: some ? money(t.saving_at_target) : "—", tone: some ? "success" : "",
       sub: some && t.above_target_pct ? `${t.above_target_pct}% above target now` : "" },
@@ -249,7 +263,7 @@ function render(host, data) {
   // as the mock: the items still above their target, and those a round has moved (an item met stays, "Within target")
   const shown = data.items.filter((item) => (item.suggested && item.open) || item.lanes.some((lane) => lane.moved));
   const order = [...shown].sort((a, b) => Number(b.open) - Number(a.open) || a.line - b.line);
-  host.innerHTML = `${tiles(data)}${legend()}${order.map((item) => itemCard(item, many, data.can_lower)).join("")}${rounds(data)}`;
+  host.innerHTML = `${tiles(data)}${legend()}${order.map((item) => itemCard(item, many, data.can_change)).join("")}${rounds(data)}`;
 }
 
 // ---- the Draft negotiation panel
@@ -263,7 +277,8 @@ function planCells(plan) {
 
 function askFields(d) {
   const label = `Price ${perUnit(d.item.uom)}`;
-  return `<div class="neg-saves"><span></span><span>If met, saves <b>${money(d.ask.saves)}</b></span></div>
+  return `<p class="neg-sends">${esc(d.ask.sends)}</p>
+    <div class="neg-saves"><span></span><span>If met, saves <b>${money(d.ask.saves)}</b></span></div>
     <div class="neg-ask">
       <label class="field">${esc(label)}<input type="number" name="price" min="0.01" step="0.01" inputmode="decimal" required value="${esc(d.ask.price)}"></label>
       <label class="field">Freight and packing<select name="freight"><option value="included"${d.ask.freight === "included" ? " selected" : ""}>Included</option>
@@ -356,8 +371,10 @@ function mountPanel(view, host, r, d, opener) {
     const ask = readAsk(form, d.line);
     close();
     holder.remove();
+    // best and final changes which price the round sends, so the draft takes the new one
+    const price = event?.target?.name === "final" ? null : ask.price;
     void openPanel(view, host, r, d.line, supplier || ask.supplier || d.supplier.code, opener,
-      { freight: ask.freight, reply_by: ask.reply_by, final: ask.final, price: ask.price });
+      { freight: ask.freight, reply_by: ask.reply_by, final: ask.final, price });
     event?.preventDefault();
   };
   panel.querySelector("[data-neg-again]").onclick = (event) => again(event);
@@ -435,7 +452,7 @@ function openLower(view, host, r, item) {
     event.preventDefault();
     const note = form.querySelector("[data-neg-lower-note]");
     const reason = form.elements.reason.value.trim();
-    if (!reason) { note.textContent = "Say why the walk-away is lowered."; form.elements.reason.focus(); return; }
+    if (!reason) { note.textContent = "Say why the walk-away is changed."; form.elements.reason.focus(); return; }
     const res = await API.postJSON(`/api/rfqs/${encodeURIComponent(r.id)}/negotiation/walk-away`,
       { line: item.line, price: form.elements.price.value, reason });
     if (!res.ok) { note.textContent = view.failWords(res, "The walk-away was not changed."); return; }

@@ -66,19 +66,32 @@ def _withdrawn_audit(shop: Session, pid: int) -> int:
 
 
 def test_a_cheaper_quote_closes_the_plan_waiting_for_the_manager_with_its_reason(shop: Session, outbox: Outbox) -> None:
-    # Given a plan (target 153.00, walk-away 180.00) waiting for the Manager
+    # Given a plan (target 153.00, walk-away 157.50) waiting for the Manager
     rfq = _world(shop, outbox)
     pid = _plan(shop, rfq)
     assert _in_inbox(shop, pid)
 
-    # When a cheaper quote moves the walk-away to 170.00
-    _quote(shop, rfq, "S2", "170")
+    # When two cheaper quotes move the target (the best other quote is now 145.00)
+    _quote(shop, rfq, "S2", "140")
+    _quote(shop, rfq, "S3", "145")
 
     # Then the plan is withdrawn with the reason and an audit row, and leaves the Manager's inbox
     status, note = _status(shop, pid)
     assert status == "withdrawn"
-    assert note is not None and "walk-away moved" in note and "170.00" in note
+    assert note is not None and "target or the walk-away moved" in note and "145.00" in note
     assert _withdrawn_audit(shop, pid) == 1
+    assert not _in_inbox(shop, pid)
+
+
+def test_a_new_walk_away_percent_closes_every_plan_on_the_old_walk_away(shop: Session, outbox: Outbox) -> None:
+    rfq = _world(shop, outbox)
+    pid = _plan(shop, rfq)
+    shop.execute(text("insert into org_setting (key, value) values ('negotiation_walk_away_pct', '8') "
+                      "on conflict (key) do update set value = '8'"))  # fmt: skip
+    shop.commit()
+    setup_api._after_policy(shop, "negotiation_walk_away_pct", "8")
+    status, note = _status(shop, pid)
+    assert status == "withdrawn" and note is not None and "162.00" in note  # 150.00 + 8%
     assert not _in_inbox(shop, pid)
 
     # and the buyer can ask for the new figures at once
@@ -88,7 +101,7 @@ def test_a_cheaper_quote_closes_the_plan_waiting_for_the_manager_with_its_reason
 def test_a_quote_that_leaves_the_figures_alone_keeps_the_plan(shop: Session, outbox: Outbox) -> None:
     rfq = _world(shop, outbox)
     pid = _plan(shop, rfq)
-    _quote(shop, rfq, "S3", "199")  # dearer than the best offer: the walk-away stays 180.00
+    _quote(shop, rfq, "S3", "199")  # dearer than the best offer: the target and the walk-away stay
     assert _status(shop, pid)[0] == "pending"
     assert _in_inbox(shop, pid)
 

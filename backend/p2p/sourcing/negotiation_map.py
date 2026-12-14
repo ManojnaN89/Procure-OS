@@ -22,6 +22,7 @@ from p2p.orders import quotes
 from p2p.sourcing import negotiations, price_history, price_review
 
 ASKING = ("pending", "needs_person")
+ANSWERED = ("accept", "revise", "decline")
 
 
 def setting(db: Session, key: str) -> str | None:
@@ -38,6 +39,25 @@ def money_setting(db: Session, key: str, default: str) -> Decimal:
 
 def tolerance_pct(db: Session) -> Decimal:
     return figures.tolerance(setting(db, "negotiation_tolerance_pct"))
+
+
+def walk_away_pct(db: Session) -> Decimal:
+    return figures.walk_away_pct(setting(db, "negotiation_walk_away_pct"))
+
+
+def estimates(db: Session, no: str) -> dict[int, Decimal]:
+    """The request line's estimate (a unit, before GST) of each RFQ line that has one: the most a walk-away may be."""
+    return {
+        int(line): Decimal(price)
+        for line, price in db.execute(
+            text(
+                "select l.line_no, r.est_price from rfq_line l join request_line r "
+                "on r.request_no = l.request_no and r.line_no = l.request_line_no "
+                "where l.rfq_no = :n and r.est_price > 0"
+            ),
+            {"n": no},
+        )
+    }
 
 
 def _s(value: Decimal | None) -> str | None:
@@ -130,7 +150,7 @@ def _lane(  # noqa: PLR0913 - one lane of the map
         "gap": {"gap": _s(gap.gap), "pct": _p(gap.gap_pct), "value": _s(gap.gap_value)} if gap else None,
         "valid_until": valid_until.isoformat() if valid_until else None, "days_left": left,
         "status": _lane_status(o.revision, asked, moved is not None),
-        "inside": plan is not None and reason is None and now <= plan.target,
+        "inside": plan is not None and reason is None and now <= plan.target, "outcome": None,
     }  # fmt: skip
 
 
@@ -209,11 +229,12 @@ def _item(  # noqa: PLR0913
     ]
     leader = min(probe, key=lambda p: (p[1], p[0].supplier_code), default=None)
     best = leader[1] if leader else None
-    lowered = ctx["lowered"].get(line.rfq_line_no)
+    chosen = ctx["chosen"].get(line.rfq_line_no)
     plan = (
         figures.plan(
             best, ctx["tolerance"], _candidates(db, line, ctx, paid, leader[0].supplier_code if leader else None),
-            lowered=lowered["price"] if lowered else None,
+            walk_pct=ctx["walk_pct"], cap=ctx["caps"].get(line.rfq_line_no),
+            chosen=chosen["price"] if chosen else None,
         )
         if best is not None
         else None
@@ -234,12 +255,14 @@ def _item(  # noqa: PLR0913
     free = next((lane for lane in eligible if not lane["status"].startswith("Asked in round")), None)
     for lane in lanes:
         lane.setdefault("is_ask", False)
+    if plan:
+        _outcomes(eligible, plan, ctx["final_rows"].get(line.rfq_line_no, []), asked, line.rfq_line_no)
     for supplier, name in ctx["checking"].items():
         if supplier not in {lane["supplier"] for lane in lanes}:
             lanes.append({"supplier": supplier, "name": name, "short": _short(name), "eligible": False,
                           "reason": "Reply to check", "now": None, "first": None, "moved": None, "gap": None,
                           "valid_until": None, "days_left": None, "status": "Reply to check", "is_ask": False,
-                          "inside": False})  # fmt: skip
+                          "inside": False, "outcome": None})  # fmt: skip
     value = round_money((best or Decimal(0)) * line.qty)
     open_ = bool(plan and figures.above_target(plan))
     item: dict[str, Any] = {
@@ -256,28 +279,52 @@ def _item(  # noqa: PLR0913
             "target_basis": plan.basis.kind if plan.basis else None,
             "basis_ref": _basis(plan),
             "walk_away": _s(plan.walk_away),
+            "walk_default": _s(plan.default_walk_away),
+            "walk_cap": _s(plan.cap),
             "best": _s(plan.best),
-            "walk_away_set": _walk_set(lowered, plan, ctx["names"]),
-            "above_pct": _p(figures.pct_of(plan.walk_away - plan.target, plan.target)) if open_ else None,
+            "walk_away_set": _walk_set(chosen, plan, ctx["names"]),
+            "above_pct": _p(figures.pct_of(plan.best - plan.target, plan.target)) if open_ else None,
             "saving_at_target": _s(figures.saving_at_target(plan, line.qty)),
             "saving_at_ask": _s(figures.saving_at_ask(plan, line.qty)),
-            "against_last_paid_pct": _p(figures.pct_of(plan.walk_away - plan.ask, plan.ask)) if plan.ask else None,
+            "against_last_paid_pct": _p(figures.pct_of(plan.best - plan.ask, plan.ask)) if plan.ask else None,
         }
     item["_figures"] = figures.ItemFigures(line.qty, plan) if plan else None
     return item
 
 
-def _walk_set(lowered: dict[str, Any] | None, plan: figures.Plan, names: dict[str, str]) -> dict[str, Any] | None:
-    """The buyer's lower walk-away while it is the one in force (a best offer that fell below it takes over)."""
-    if lowered is None or plan.best is None or plan.walk_away >= plan.best:
+def _walk_set(chosen: dict[str, Any] | None, plan: figures.Plan, names: dict[str, str]) -> dict[str, Any] | None:
+    """The buyer's walk-away while it is the one in force (a target that rose past it, or an estimate that fell under
+    it, brings the default back)."""
+    if chosen is None or not plan.buyer_set:
         return None
     return {
-        "price": _s(lowered["price"]), "reason": lowered["reason"], "by": names.get(lowered["set_by"], ""),
-        "on": lowered["set_at"].astimezone(IST).date().isoformat(),
+        "price": _s(chosen["price"]), "reason": chosen["reason"], "by": names.get(chosen["set_by"], ""),
+        "on": chosen["set_at"].astimezone(IST).date().isoformat(),
     }  # fmt: skip
 
 
-def lowered_walk_aways(db: Session, no: str) -> dict[int, dict[str, Any]]:
+def _outcomes(eligible: list[dict[str, Any]], plan: figures.Plan, final: list[dict[str, Any]],
+              asked: dict[tuple[str, int], dict[str, Any]], line: int) -> None:  # fmt: skip
+    """After the final round, what each supplier's latest landed price comes to (formulas/negotiation.py `outcome`):
+    on a lane whose supplier answered it, and on every lane once nothing of the round is still waiting."""
+    if not final:
+        return
+    settled = not any(row["status"] == "pending" for row in final)
+    for lane in eligible:
+        row = asked.get((lane["supplier"], line))
+        answered = row is not None and row in final and row["status"] in ANSWERED
+        if not (settled or answered):
+            continue
+        kind = figures.outcome(Decimal(lane["now"]), plan.target, plan.walk_away)
+        next_ = None
+        if kind == "drop":
+            found = figures.next_supplier([(o["supplier"], Decimal(o["now"])) for o in eligible if o is not lane])
+            other = next((o for o in eligible if found and o["supplier"] == found[0]), None)
+            next_ = {"supplier": other["supplier"], "short": other["short"], "now": other["now"]} if other else None
+        lane["outcome"] = {"kind": kind, "label": figures.OUTCOMES[kind], "next": next_}
+
+
+def chosen_walk_aways(db: Session, no: str) -> dict[int, dict[str, Any]]:
     """The latest walk-away the buyer set on each line of the RFQ."""
     return {
         int(r["rfq_line_no"]): dict(r)
@@ -412,11 +459,21 @@ def build(db: Session, no: str, today: date, *, can_send: bool) -> dict[str, Any
         rule: Any = price_review.rule_for(db, rfq["category_code"], today)
     except price_review.ReviewError:
         rule = None  # no market reference without the rule that says which benchmarks count
-    lowered = lowered_walk_aways(db, no)
+    chosen = chosen_walk_aways(db, no)
+    history = negotiations.history(db, no, today)
+    limit = negotiations.round_limit(db)
+    final_rows: dict[int, list[dict[str, Any]]] = {}
+    for row in history:
+        if row["final_round"] or row["round"] >= limit:  # the round marked best and final, or the last one allowed
+            for line_no in row["targets"]:
+                final_rows.setdefault(int(line_no), []).append(row)
     ctx = {
         "rule": rule,
-        "lowered": lowered,
-        "names": _setters(db, lowered),
+        "chosen": chosen,
+        "names": _setters(db, chosen),
+        "walk_pct": walk_away_pct(db),
+        "caps": estimates(db, no),
+        "final_rows": final_rows,
         "today": today,
         "location": location,
         "valid": valid,
@@ -440,8 +497,6 @@ def build(db: Session, no: str, today: date, *, can_send: bool) -> dict[str, Any
                 rfq_min=rfq_min, line_min=line_min,
             )
         )  # fmt: skip
-        item.pop("_figures")
-    history = negotiations.history(db, no, today)
     summary = negotiations.summary(db, comp, rfq["status"], today, can_send=can_send)
     moved_total, moved_items = Decimal(0), set()
     for item in items:
@@ -456,10 +511,14 @@ def build(db: Session, no: str, today: date, *, can_send: bool) -> dict[str, Any
     ).scalar()
     answered = sorted({row["round"] for row in history if row["status"] in ("accept", "revise", "decline")})
     sent = rfq["status"] == "sent"
+    final_next = summary["next_round"] >= summary["limit"]
     for item in items:
+        fig = item.pop("_figures")
+        can_ask = (
+            fig is not None and figures.ask_for_round(fig.plan, final_next) is not None
+        )  # round 1 needs a last price
         item["can_draft"] = bool(can_send and sent and item["suggested"] and item["open"] and not item["awarded"]
-                                 and item["plan"] and item["plan"]["ask"]
-                                 and item["ask_supplier"] and summary["next_round"] <= summary["limit"])  # fmt: skip
+                                 and can_ask and item["ask_supplier"] and summary["next_round"] <= summary["limit"])  # fmt: skip
     return {
         "rfq": no,
         "status": rfq["status"],

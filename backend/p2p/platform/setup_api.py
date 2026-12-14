@@ -344,8 +344,18 @@ POLICIES: dict[str, tuple[str, str, str, str, str, int | Decimal | None, int | D
         "org",
         "decimal",
         "Negotiation target above the last price paid (%)",
-        "The target of a negotiation is the last price paid plus this share; the walk-away is the best landed offer",
+        "The target of a negotiation is the last price paid plus this share (or the lower market or quote figure)",
         "2",
+        0,
+        100,
+        (),
+    ),
+    "negotiation_walk_away_pct": (
+        "org",
+        "decimal",
+        "Negotiation walk-away above the last price paid (%)",
+        "The most we will pay: the last price paid plus this share, never above the request's estimate or below the target",
+        "5",
         0,
         100,
         (),
@@ -2178,7 +2188,10 @@ def _after_policy(db: Session, key: str, value: str) -> None:
         request_jobs.schedule(tenant)
     elif key == "receiving_buffer_days":
         material.check_after(db, tenant, material.all_places(db), why="the receiving buffer changed")
-    elif key == "negotiation_tolerance_pct":  # every target moved: plans waiting on the old ones close
+    elif key in (
+        "negotiation_tolerance_pct",
+        "negotiation_walk_away_pct",
+    ):  # every target or walk-away moved: plans waiting on the old ones close
         from p2p.sourcing import negotiation_ask  # noqa: PLC0415 - sourcing builds on the platform
 
         if negotiation_ask.close_stale_everywhere(db, business_today()):

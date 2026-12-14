@@ -6,6 +6,7 @@
 .neg .pill::before { display: none; }
 .neg .pill.amber { background: var(--color-warning-soft); color: var(--color-warning-text); }
 .neg .pill.green { background: var(--color-success-soft); color: var(--color-success-text); }
+.neg .pill.red { background: var(--color-danger-soft); color: var(--color-danger-text); }
 .neg-empty { padding: 32px 16px; color: var(--color-text-muted); }
 .neg .btn-row-end { display: flex; justify-content: flex-end; }
 .neg .v.amb { color: var(--color-warning-text); }
@@ -142,6 +143,7 @@
 .neg-plan .w b { color: var(--color-danger-text); }
 .neg-ask { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; align-items: end; }
 .neg-ask .toggle { display: flex; align-items: center; gap: 8px; min-height: 36px; font-size: 14px; font-weight: 400; }
+.neg-sends { margin: 0 0 8px; font-size: 12px; font-weight: 500; color: var(--color-text-muted); }
 .neg-saves { display: flex; justify-content: space-between; margin-bottom: 8px; font-size: 12px; font-weight: 500; color: var(--color-text-muted); }
 .neg-saves b { color: var(--color-success-text); font-weight: 600; }
 .neg-to { display: grid; grid-template-columns: 56px minmax(0, 1fr); gap: 4px 8px; margin: 0 0 8px; }

@@ -70,11 +70,15 @@ def brief(
 
 
 # ---- the negotiation tab (owner, 12 Dec; target N-a, 14 Dec): ask, target and walk-away, and the figures beside each quote
-# Every price here is per unit, landed (price and the quote's freight and packing, before GST). The ask is the last
-# price paid and is the only number a supplier is ever sent; the target and the walk-away stay with the buyer.
+# Every price here is per unit, landed (price and the quote's freight and packing, before GST). A round sends one price:
+# the last price paid in round 1, the target in the final round (best and final). The walk-away is never sent.
 # The target is the lowest of the candidates that exist (N-a): the last price paid plus the tolerance, the lowest
 # counting market benchmark plus the tolerance, and the best other quote that passed the must-haves (as it stands).
-# A tie goes to the earlier kind in KINDS. The walk-away is the best landed offer now, or lower when the buyer lowered it.
+# A tie goes to the earlier kind in KINDS.
+# The walk-away is take-it-or-leave-it, the most we will pay (manager, 14 Dec): the last price paid plus the walk-away
+# percent (no last price: the target plus it), never above the line's estimate, never below the target. The buyer may
+# set it anywhere from the target to the estimate. The best offer is a separate figure: the savings and "above target"
+# are measured on it, and a supplier is told Award, Can award or Drop by where its price stands against the two.
 
 ONE_PLACE = Decimal("0.1")
 KINDS = ("last_paid", "market", "quote")  # also the order a tie is settled in
@@ -84,9 +88,12 @@ KINDS = ("last_paid", "market", "quote")  # also the order a tie is settled in
 class Plan:
     ask: Decimal | None  # the last price paid; None for an item never bought here
     target: Decimal  # the lowest candidate
-    walk_away: Decimal  # the best landed offer now, or the buyer's lower figure
+    walk_away: Decimal  # the most we will pay: the buyer's figure, else the default
+    best: Decimal  # the best landed offer now
     basis: Reference | None = None  # the candidate that set the target
-    best: Decimal | None = None  # the best landed offer now (the walk-away before the buyer lowered it)
+    cap: Decimal | None = None  # the request line's estimate, the most a walk-away may be
+    default_walk_away: Decimal | None = None  # what the walk-away is without the buyer's figure
+    buyer_set: bool = False  # the walk-away is the buyer's figure
 
 
 def candidate_price(c: Reference, tolerance_pct: Decimal) -> Decimal:
@@ -153,8 +160,7 @@ def landed_unit(value: Decimal, charges: Decimal, qty: Decimal) -> Decimal:
     return _paise((value + charges) / qty)
 
 
-def tolerance(value: str | None, default: Decimal = Decimal(2)) -> Decimal:
-    """The company's tolerance over the last price paid, in percent (the setting `negotiation_tolerance_pct`)."""
+def _percent(value: str | None, default: Decimal) -> Decimal:
     try:
         got = Decimal(str(value)) if value not in (None, "") else default
     except ArithmeticError:
@@ -162,11 +168,55 @@ def tolerance(value: str | None, default: Decimal = Decimal(2)) -> Decimal:
     return got if got.is_finite() and 0 <= got <= 100 else default
 
 
-def plan(
-    best_landed: Decimal, tolerance_pct: Decimal, candidates: list[Reference], *, lowered: Decimal | None = None
+def tolerance(value: str | None, default: Decimal = Decimal(2)) -> Decimal:
+    """The company's tolerance over the last price paid, in percent (the setting `negotiation_tolerance_pct`)."""
+    return _percent(value, default)
+
+
+def walk_away_pct(value: str | None, default: Decimal = Decimal(5)) -> Decimal:
+    """The company's walk-away over the last price paid, in percent (the setting `negotiation_walk_away_pct`)."""
+    return _percent(value, default)
+
+
+def default_walk_away(
+    last_paid: Decimal | None, target: Decimal | None, pct: Decimal, cap: Decimal | None = None
+) -> Decimal | None:
+    """The most we will pay with no figure from the buyer: the last price paid plus `pct` (the target plus it when
+    nothing was paid; None with neither), to the paisa half up. Never above the line's estimate (`cap`) and never below
+    the target; where the estimate is under the target the target wins."""
+    base = last_paid if last_paid is not None and last_paid > 0 else target
+    if base is None:
+        return None
+    got = _paise(base * (1 + pct / 100))
+    if cap is not None:
+        got = min(got, _paise(cap))
+    return max(got, target) if target is not None else got
+
+
+def walk_away_problem(price: Decimal, target: Decimal, cap: Decimal | None) -> str | None:
+    """Why the buyer's walk-away cannot stand, or None: from the target (it is never less) to the line's estimate (never
+    more); with no estimate there is no upper limit."""
+    if price != price.quantize(PAISE):
+        return "paise"
+    if price < target:
+        return "below_target"
+    if cap is not None and price > _paise(cap):
+        return "above_cap"
+    return None
+
+
+def plan(  # noqa: PLR0913 - the company's two percents and the line's own figures
+    best_landed: Decimal,
+    tolerance_pct: Decimal,
+    candidates: list[Reference],
+    *,
+    walk_pct: Decimal = Decimal(5),
+    cap: Decimal | None = None,
+    chosen: Decimal | None = None,
 ) -> Plan | None:
-    """The ask is the last price paid (when there is one), the target the lowest candidate, the walk-away the best
-    landed offer now or the buyer's lower figure (never above the best offer). None when no candidate exists."""
+    """The ask is the last price paid (when there is one), the target the lowest candidate, the walk-away the buyer's
+    figure (`chosen`) while it stands between the target and the estimate, else the default. None when no candidate
+    exists."""
     if best_landed <= 0:
         raise ValueError("prices must be above zero")
     got = lowest(candidates, tolerance_pct)
@@ -174,22 +224,37 @@ def plan(
         return None
     target, basis = got
     paid = next((c.price for c in candidates if c.kind == "last_paid" and c.price > 0), None)
-    best = _paise(best_landed)
-    # the buyer's figure holds only while it is above the target and not above the best offer (as when it was set)
-    walk = _paise(lowered) if lowered is not None and target < _paise(lowered) <= best else best
-    return Plan(_paise(paid) if paid is not None else None, target, walk, basis, best)
+    ask = _paise(paid) if paid is not None else None
+    cap = _paise(cap) if cap is not None and cap > 0 else None
+    default = default_walk_away(ask, target, walk_pct, cap)
+    assert default is not None  # a target exists
+    buyer = chosen is not None and walk_away_problem(_paise(chosen), target, cap) is None
+    walk = _paise(chosen) if buyer and chosen is not None else default
+    return Plan(ask, target, walk, _paise(best_landed), basis, cap, default, buyer)
 
 
-def lower_problem(price: Decimal, target: Decimal, best: Decimal) -> str | None:
-    """Why the buyer's walk-away cannot stand, or None. It is never above the best landed offer now, and it stays above
-    the target (at or below it the item would count as already met)."""
-    if price != price.quantize(PAISE):
-        return "paise"
-    if price > best:
-        return "above_best"
-    if price <= target:
-        return "not_above_target"
-    return None
+def ask_for_round(p: Plan, final: bool) -> Decimal | None:
+    """The one price a round sends (manager, 14 Dec): the last price paid, and in the final round (best and final) the
+    target. None when round 1 has no last price paid to send."""
+    return p.target if final else p.ask
+
+
+OUTCOMES = {"award": "Award", "can_award": "Can award", "drop": "Drop"}
+
+
+def outcome(price: Decimal, target: Decimal, walk_away: Decimal) -> str:
+    """What to do with a supplier's latest landed price once the final round has answered: at or below the target,
+    award; above it but within the walk-away, can award; above the walk-away, drop (the key of OUTCOMES)."""
+    price = _paise(price)
+    if price <= _paise(target):
+        return "award"
+    return "can_award" if price <= _paise(walk_away) else "drop"
+
+
+def next_supplier(others: list[tuple[str, Decimal]]) -> tuple[str, Decimal] | None:
+    """The supplier to go to when one is dropped: the lowest latest landed price of the other eligible suppliers
+    (code, price), ties to the earlier code; None when there is no other."""
+    return min(others, key=lambda o: (_paise(o[1]), o[0]), default=None)
 
 
 def standing(price: Decimal, target: Decimal, qty: Decimal) -> Standing:
@@ -198,19 +263,20 @@ def standing(price: Decimal, target: Decimal, qty: Decimal) -> Standing:
 
 
 def saving_at_target(p: Plan, qty: Decimal) -> Decimal:
-    """What reaching the target saves against the walk-away; nothing when the best offer is inside it already."""
-    return max(_paise((p.walk_away - p.target) * qty), Decimal("0.00"))
+    """What reaching the target saves against the best offer now, (best offer - target) x quantity; nothing when the
+    best offer is inside the target already. The walk-away is the most we will pay, not what we would pay now."""
+    return max(_paise((p.best - p.target) * qty), Decimal("0.00"))
 
 
 def saving_at_ask(p: Plan, qty: Decimal) -> Decimal | None:
-    """What getting the ask (the last price paid) would save against the walk-away; None with no ask."""
+    """What getting the ask (the last price paid) would save against the best offer now; None with no ask."""
     if p.ask is None:
         return None
-    return max(_paise((p.walk_away - p.ask) * qty), Decimal("0.00"))
+    return max(_paise((p.best - p.ask) * qty), Decimal("0.00"))
 
 
 def above_target(p: Plan) -> bool:
-    return p.walk_away > p.target
+    return p.best > p.target
 
 
 def move(first: Decimal, now: Decimal, qty: Decimal) -> Move:
@@ -220,9 +286,9 @@ def move(first: Decimal, now: Decimal, qty: Decimal) -> Move:
 
 def tiles(items: list[ItemFigures]) -> Tiles:
     """The four boxes' sums over the items still above their target (an item inside it adds nothing). The best offers
-    are the offers themselves; the saving is against the walk-away, which the buyer may have lowered."""
+    are the offers themselves, and the saving is (best offer - target) x quantity: the walk-away does not enter."""
     open_items = [i for i in items if above_target(i.plan)]
-    best = sum(((i.plan.best or i.plan.walk_away) * i.qty for i in open_items), Decimal(0))
+    best = sum((i.plan.best * i.qty for i in open_items), Decimal(0))
     at_target = sum((i.plan.target * i.qty for i in open_items), Decimal(0))
     saving = sum((saving_at_target(i.plan, i.qty) for i in open_items), Decimal(0))
     return Tiles(_paise(best), _paise(at_target), _paise(saving), pct_of(best - at_target, at_target))

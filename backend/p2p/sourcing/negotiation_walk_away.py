@@ -1,8 +1,8 @@
-"""The buyer lowers an item's walk-away on the Negotiation tab (N-a): never above the best landed offer now, and still
-above the target, with a reason. Each change is a new `rfq_walk_away` row (the history: who, when, why) and an audit
+"""The buyer changes an item's walk-away on the Negotiation tab (N-a): up or down, from the target to the request
+line's estimate, with a reason. Each change is a new `rfq_walk_away` row (the history: who, when, why) and an audit
 row; the map reads the latest (sourcing/negotiation_map.py). Only the RFQ's buyer, or a person who may prepare
-quotation requests at its delivery location, may set it. The walk-away is the buyer's own figure: it never goes to a
-supplier, and a message holding it is refused like the target (sourcing/negotiation_ask.py `_secrets`)."""
+quotation requests at its delivery location, may set it. The walk-away is the most the company will pay: it never goes
+to a supplier, and a message holding it is refused (sourcing/negotiation_ask.py `_secrets`)."""
 
 from datetime import date
 from decimal import Decimal
@@ -21,13 +21,13 @@ from p2p.sourcing import negotiation_ask, negotiation_map
 from p2p.sourcing.negotiation_ask import AskError
 
 
-class LowerRequest(BaseModel):
+class ChangeRequest(BaseModel):
     line: int = Field(ge=1)
     price: Decimal
     reason: str = Field(default="", max_length=500)
 
 
-def may_lower(db: Session, no: str, user_id: int) -> bool:
+def may_change(db: Session, no: str, user_id: int) -> bool:
     """The RFQ's buyer, or someone with `rfq.create` at its delivery location."""
     buyer, location = db.execute(text("select buyer, delivery_location from rfq where no = :n"), {"n": no}).one()
     if buyer and org_code_of(db, user_id) == buyer:
@@ -35,13 +35,13 @@ def may_lower(db: Session, no: str, user_id: int) -> bool:
     return permissions.can(db, user_id, "rfq.create", location=location)
 
 
-def lower(db: Session, no: str, req: LowerRequest, actor: Actor, today: date) -> dict[str, Any]:
+def change(db: Session, no: str, req: ChangeRequest, actor: Actor, today: date) -> dict[str, Any]:
     """Set the item's walk-away; the caller commits."""
-    if actor.kind != "user" or not may_lower(db, no, int(actor.id)):
+    if actor.kind != "user" or not may_change(db, no, int(actor.id)):
         raise AskError("Only this request's buyer, or a buyer at its location, may change the walk-away.", 403)
     reason = req.reason.strip()
     if not reason:
-        raise AskError("Say why the walk-away is lowered.", 422)
+        raise AskError("Say why the walk-away is changed.", 422)
     items = negotiation_map.build(db, no, today, can_send=True)["items"]
     item = next((i for i in items if i["line"] == req.line), None)
     if item is None or not item["plan"]:
@@ -50,13 +50,14 @@ def lower(db: Session, no: str, req: LowerRequest, actor: Actor, today: date) ->
         raise AskError("This item is awarded already.", 409)
     plan = item["plan"]
     target, best = Decimal(plan["target"]), Decimal(plan["best"])
-    problem = figures.lower_problem(req.price, target, best)
+    cap = Decimal(plan["walk_cap"]) if plan["walk_cap"] else None
+    problem = figures.walk_away_problem(req.price, target, cap)
     if problem:
         raise AskError(
             {
                 "paise": "Give the walk-away in rupees and paise.",
-                "above_best": f"The walk-away cannot be above the best offer now, {format_inr(best)} a unit.",
-                "not_above_target": f"Keep the walk-away above the target, {format_inr(target)} a unit.",
+                "below_target": f"The walk-away cannot be below the target, {format_inr(target)} a unit.",
+                "above_cap": f"The walk-away cannot be above the request's estimate, {format_inr(cap or 0)} a unit.",
             }[problem],
             422,
         )
