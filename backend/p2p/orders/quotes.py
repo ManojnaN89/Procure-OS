@@ -1756,6 +1756,18 @@ def _is_recommended(line: LineComparison, parts: Parts) -> bool:
     return offer.compliant and supplier == line.recommended
 
 
+def _retire_lapsed(db: Session, rfq_no: str, line_no: int, supplier: str) -> None:
+    """A lapsed award of the same supplier on the line (replaced by a buyer's choice, expired, never activated) still
+    holds the unique `award_live` slot by its status; it keeps its lapse reason as history and gives the slot up."""
+    db.execute(
+        text(
+            "update award set status = 'withdrawn' where rfq_no = :r and rfq_line_no = :l and supplier_code = :s "
+            "and lapsed_at is not null and status in ('final', 'approved')"
+        ),
+        {"r": rfq_no, "l": line_no, "s": supplier},
+    )
+
+
 def award(
     db: Session,
     rfq_no: str,
@@ -1959,6 +1971,7 @@ def award(
     award_ids: dict[str, list[int]] = defaultdict(list)
     for line_no, picked in chosen.items():
         for offer, qty in picked:
+            _retire_lapsed(db, rfq_no, line_no, offer.supplier_code)
             first, saving = negotiations.award_saving(
                 db, offer.quote_no, offer.supplier_code, rfq_no, line_no, offer.net_price, qty
             )
