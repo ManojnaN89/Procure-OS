@@ -245,14 +245,34 @@ def approve_run(world: World, run: str) -> None:
             step = page["current"]
             if step is None:
                 break
-            uid = world.org_logins.get(str(step["approver"])) or world.logins["Approver"]
-            runs.approve_step(db, run, uid, None)
+            import blocks913
+
+            blocks913.org_login(world, str(step["approver"]))  # a person the dataset gave no approver role (Finance) too
+            uid = world.org_logins[str(step["approver"])]
+            runs.approve_step(db, run, uid, _run_code(db, run, uid))
             db.commit()
         if db.execute(text("select status from payment_run where no = :r"), {"r": run}).scalar_one() != "approved":
             raise AssertionError(f"{run} was not approved by the people its rule names")
     finally:
         db.execute(text("update org_setting set value = '0.00' where key = 'payment_run_otp_above'"))
         db.commit()
+
+
+def _run_code(db: Session, run: str, user_id: int) -> str | None:
+    """The one-time code a run's step asks for (always, with the single-signer setting): asked for as the person would,
+    and read from the mail it would send, without disturbing a mail box the eval has captured."""
+    from p2p.invoices import runs
+
+    row = db.execute(text("select * from payment_run where no = :r"), {"r": run}).mappings().one()
+    if not runs.needs_signoff_code(db, dict(row)):
+        return None
+    mine, kept = Outbox(), mail.send_email
+    mail.send_email = mine.send_email  # type: ignore[assignment]
+    try:
+        runs.send_code(db, run, user_id)
+    finally:
+        mail.send_email = kept  # type: ignore[assignment]
+    return str(mine.sent[-1]["body"]).split("code is ")[1][:6]
 
 
 def confirm_tds(world: World) -> int:
