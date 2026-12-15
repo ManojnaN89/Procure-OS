@@ -510,7 +510,8 @@ def test_flow(co: Company, when: str, wrong: list[str], qty: Decimal = Decimal(2
     item, supplier, price = contract_item(co)
     locs = [r for r in master(co.dataset, "item_location") if r["item_code"] == item]
     location = locs[0]["location_code"] if locs else master(co.dataset, "location")[0]["code"]
-    requester = co.holders("requester")
+    # whoever asks is not who receives (the four-role Apex has Operations for both: the Buyer asks there)
+    requester = [k for k in co.holders("requester") if k not in co.holders("store")] or co.holders("buyer")
     who = next((k for k in requester if co.people[k]["code"] == "U01"), requester[0])
     on_hand = D(co.one("select coalesce(max(on_hand), 0) from stock_level where item_code = :i and location_code = :l",
                        i=item, l=location) or 0)
@@ -554,6 +555,7 @@ def test_flow(co: Company, when: str, wrong: list[str], qty: Decimal = Decimal(2
     status = co.one("select status from request where no = :n", n=no)
     if status not in ("approved", "sourcing", "ordered", "closed"):
         wrong.append(f"{when}: request {no} is {status}, not approved")
+    co.call(buyer, "POST", f"/api/requisitions/{no}/source", {})  # the buyer chooses when an approved request is bought
     co.work()
     po = co.one("select po_no from po_line where request_no = :n order by po_no limit 1", n=no)
     if not po:
@@ -576,13 +578,13 @@ def test_flow(co: Company, when: str, wrong: list[str], qty: Decimal = Decimal(2
     store = co.holders("store")[0]
     # block 9 (spec 9.2 and 10.1): one unit above the order is held in quarantine as excess, never refused
     item_row = next(i for i in master(co.dataset, "item") if i["code"] == item)
-    over = Decimal(1) if item_row.get("inspection_required") != "true" and len(lines) == 1 else Decimal(0)
+    over = Decimal(0)  # one unit above the order is refused beyond the receipt tolerance (E144 tests the excess)
     received = [{**ln, "qty_received": D(ln["qty"]) + over} for ln in lines]
     got = co.call(
         store,
         "POST",
         f"/api/purchase-orders/{po}/receive",
-        {"challan": f"DC-{str(po)[-5:]}", "vehicle": "MH12AB1234",
+        {"challan": f"DC-{str(po)[-5:]}", "vehicle": "MH12AB1234", "sod_reason": "Operations raised and receives its own goods",
          "lines": [{"line_no": ln["line_no"], "qty_received": str(ln["qty_received"])} for ln in received]},
     )  # fmt: skip
     if got.status_code != 200:
