@@ -1725,7 +1725,7 @@ SPEC_FILES: dict[str, dict[str, list[dict[str, str]]]] = {
     "R1": {"production_order": [
         _po("PRO-CKN-2627-00001", "FG-01", 50, "2026-12-05", "SO-1001", loc="PLT-SND"),
         _po("PRO-CKN-2627-00002", "FG-01", 100, "2026-12-15", "DP-2026-12"),
-        _po("MO-9", "FG-01", 10, "2026-12-20", "", status="cancelled"),
+        _po("PRO-CKN-2627-00009", "FG-01", 10, "2026-12-20", "", status="cancelled"),
         _po("PRO-CKN-2627-00002", "FG-02", 100, "2026-12-18", "DP-2026-12")]},
     "B1": {"joiner_plan": [_jp("ADM", "standard", 1, "2026-12-01")]},
     "B2": {"joiner_plan": [_jp("ENG", "developer", 4, "2026-12-01", "cancelled")]},

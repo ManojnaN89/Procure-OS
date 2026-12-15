@@ -42,9 +42,11 @@ SPEC_B3_NEW = {"LP-02": 1, "MN-01": 1, "DK-01": 1, "HS-01": 1, "KB-01": 1, "SW-0
 
 def run(ctx: Any) -> Outcome:
     env.forget_tenants(PREFIX)
+    b.DEMO_AUTOPILOT = False  # written for the person-confirmed flow: the Autopilot of the demo company is off
     try:
         return _run(ctx)
     finally:
+        b.DEMO_AUTOPILOT = True
         env.forget_tenants(PREFIX)
 
 
@@ -78,6 +80,12 @@ def _run(ctx: Any) -> Outcome:
         Decimal("31370"),
     )
     apex.reset()
+    # Apex's own requests from the system need no approval (9 Dec), so none could be rejected: the probe is a company
+    # that asks for it, switched on before the store check raises its requests
+    asked = apex.call(apex.holders("admin")[0], "PUT", "/api/setup/policies/system_requests_need_approval",
+                      {"value": "true", "reason": "E63: the scope probe rejects a system request"})
+    check(asked.status_code == 200 and b.js(asked).get("status") == "applied",
+          f"scope probe: asking approval of the system's requests answered {asked.status_code}")
     plant, rank = b.start(apex, check)
     _scope(out, check, apex, plant, rank)
     bplant.mark_buyer(bw.with_buyer())

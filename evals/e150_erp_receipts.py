@@ -77,7 +77,7 @@ def run(ctx) -> Outcome:
     if int(done.get("loaded", 0)) != 2:
         out.find("high", f"the first import loaded {done.get('loaded')} rows; 7001 and 7004 fit, 7002 is above the room and 7003 has no order")
     reasons = " ".join(str(x.get("reason", "")) for x in done.get("left_out", []))
-    if "more than" not in reasons.lower():
+    if "at most" not in reasons.lower():  # the receipt limit of 15 Dec words it "At most N can be received"
         out.find("high", f"the row above the room was not left out for that reason: {done.get('left_out')}")
     left = b.units(room - 60)  # 7001 took 60 of the room before 7002 was judged
     if str(left) not in reasons.replace(",", ""):
