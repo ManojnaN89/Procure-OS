@@ -9,8 +9,8 @@ or the audit log gives is compared with the oracle's own difference of the datab
 
 Scenario. The demo company Apex Pumps is made (its first import: mode first, every row of every file loaded). Then, as
 the demo logins: a purchase order from the CNT-0001 contract price (so a purchase order line points at a price row);
-SUP-001 blocked through a status proposal the director approves; SUP-002's bank account changed through a bank change
-proposal the director approves. A copy of the dataset then says: SUP-001 active; SUP-002 its old account, verified;
+SUP-001 blocked through a status proposal the Manager approves; SUP-002's bank account changed through a bank change
+proposal Finance approves. A copy of the dataset then says: SUP-001 active; SUP-002 its old account, verified;
 SUP-003 a new trade name and contact email; SUP-005 (active) a new GSTIN; a new supplier SUP-090, active, with a
 verified account; a new supplier SUP-091 with SUP-001's PAN; SUP-004 and everything of it left out of the files; a
 policy changed and a new policy key; an approval rule row changed and a new approval rule version; a new active
@@ -18,9 +18,9 @@ CNT-0001 price version; a new active contract; an item renamed; an opening stock
 and name changed. `p2p.cli import masters` runs as a dry run, for real, and again with the same copy. A second company
 must see none of it.
 
-Also here (decisions of 22 Nov 2026, D-22): through the older admin API an administrator neither makes an Admin login
-alone (POST /api/admin/users) nor gives a role or a limit without a second administrator
-(/api/admin/users/{id}/roles and /limits).
+Also here (D60, which retired the second-administrator rule of D-22): through the older admin API an administrator never
+makes an Admin login (POST /api/admin/users), a role or a limit given to someone else applies at once and is logged
+(/api/admin/users/{id}/roles and /limits), and nobody gives themselves a role or a limit.
 
 Mutations (spec section 6): the import applies supplier.status from the file; a new supplier's bank account keeps
 verified=true; the later import deletes and re-inserts (a supplier left out of the file disappears, price_record ids
@@ -29,6 +29,7 @@ on the real result must fail on it.
 """
 
 import csv
+import dataclasses
 import json
 import re
 import shutil
@@ -39,6 +40,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+import aif
 import block0c as z
 import env
 import lib
@@ -92,6 +94,10 @@ DRY = re.compile(
     r"update by key \(dry run, nothing written\): would add (\d+), would change (\d+), unchanged (\d+), not in the file "
     r"(\d+) \(kept\), in [\d.]+ ?s; (\d+) left out, (\d+) warnings?"
 )
+
+
+def flat(text_: str) -> str:
+    return text_.lower().replace("_", " ")
 
 
 # ---- the files ----------------------------------------------------------------------------------------------------
@@ -250,10 +256,14 @@ class Copy:
         getattr(self, f"expect_{kind}").setdefault(table, set()).add(key)
 
     def warn(self, table: str, reason: str, *, key_pattern: str | None = None) -> None:
+        """A row the import keeps as it is or adds in a state a second person moves on: the line says why. Words are
+        matched without case and with a column's underscore read as a space (the lines name columns as people say them)."""
         if key_pattern is None:
-            self.warnings.append((table, re.compile("^" + re.escape(reason) + "$"), reason))
+            self.warnings.append((table, re.compile("^" + re.escape(flat(reason)) + "$", re.IGNORECASE), reason))
         else:
-            self.warnings.append((table, re.compile("^" + key_pattern + re.escape(reason) + "$"), f"<key>: {reason}"))
+            self.warnings.append(
+                (table, re.compile("^" + key_pattern + re.escape(flat(reason)) + "$", re.IGNORECASE), f"<key>: {reason}")
+            )
 
     def build(self) -> None:
         f = self.folder
@@ -366,7 +376,7 @@ class Copy:
         fields, rows = read(f, "approval_rule")
         req02 = next(r for r in rows if r["rule_code"] == "REQ-02" and (r.get("version") or "1") == "1")
         self.facts["req02"] = req02["approver_chain"]
-        req02["approver_chain"] = "purchase_manager" if req02["approver_chain"] != "purchase_manager" else "director"
+        req02["approver_chain"] = "finance" if req02["approver_chain"] != "finance" else "manager"
         self.expect("kept", "approval_rule", ("REQ-02", 1))
         req03 = max((r for r in rows if r["rule_code"] == "REQ-03"), key=lambda r: int(r.get("version") or 1))
         version = int(req03.get("version") or 1) + 1
@@ -397,8 +407,10 @@ class Copy:
         key = tuple(cast(new.get(c), types[c]) for c in KEYS["price_record"])
         self.facts.update(price_key=key, in_force_price=D(first["price"]), new_price=D(new["price"]))
         self.expect("added", "price_record", key)
-        self.warn("price_record", f"{key_text(key)}: added as a draft version; a second person activates it on the "
-                                  "contract page")  # fmt: skip
+        # the line names the key in words ("Supplier code SUP-001, Item code RM-01, ... Version 3") or as its parts
+        self.warn("price_record", "added as a draft version; a second person activates it on the contract page",
+                  key_pattern=re.escape(flat(key_text(key))) + ": |[^:]*" + re.escape(flat(key[0])) + "[^:]*"
+                  + re.escape(flat(key[1])) + "[^:]*version " + re.escape(str(key[-1])) + ": ")  # fmt: skip
 
         fields, rows = read(f, "contract")
         base = next(r for r in rows if r["code"] == CONTRACT)
@@ -537,9 +549,14 @@ def _run(ctx: lib.Ctx) -> Outcome:
     slug = env.slug(PREFIX)
     folder = Path(tempfile.mkdtemp(prefix="e66_"))
     # in setup: a live company also locks opening stock and bank accounts (block 0d, D-02), which E82 covers
-    demo.reset_company(demo.company("apex"), folder / "dataset", credentials=None, slug=slug, state="setup")
-    who = {"admin": "Admin", "admin2": "Admin", "director": "Approver", "buyer": "Buyer", "planthead": "Approver",
-           "production": "Requester", "store": "Store"}  # fmt: skip
+    apex = demo.company("apex")
+    # written for the person-confirmed flow: the demo company's Autopilot is published off from the start
+    apex = dataclasses.replace(
+        apex, data={**apex.data, "autopilot_policy": {**apex.data["autopilot_policy"], "enabled": False}}
+    )
+    demo.reset_company(apex, folder / "dataset", credentials=None, slug=slug, state="setup")
+    # the four-role Apex: Operations asks and keeps the store, the Manager decides what a person must, Finance holds the bank
+    who = {"admin": "Admin", "manager": "Manager", "buyer": "Buyer", "operations": "Operations", "finance": "Finance"}
     uid = {k: int(users.user_id_by_email(slug, f"{k}@{DOMAIN}") or 0) for k in who}
     h = {k: {"Authorization": f"Bearer {create_access_token(uid[k], slug, r)}"} for k, r in who.items()}
     if not check(all(uid.values()), f"the demo company lacks a login the eval needs: {uid}"):
@@ -596,6 +613,8 @@ def _scenario(
         if path.is_file():
             want = len(read(base, spec.csv)[1])
             got = count_rows(conn, spec.name)
+            if spec.name == "org_setting":  # the demo company's own setting of who activates suppliers (demo.configure)
+                got -= count_rows(conn, "org_setting", key="supplier_activation_role")
             if got != want:
                 counts_off[spec.name] = f"{got} rows, file {want}"
     out.metrics["first import: tables whose rows differ from the file"] = counts_off or "none"
@@ -611,20 +630,20 @@ def _scenario(
 
     # ---- 2. the controls people set after the first import ----------------------------------------------------------
     facts: dict[str, Any] = {}
-    made = intake.create_from_form(db, uid["production"], [(CONTRACT_ITEM, D(2))], date(2026, 11, 30), None, "E66",
+    made = intake.create_from_form(db, uid["operations"], [(CONTRACT_ITEM, D(2))], date(2026, 11, 30), None, "E66",
                                    today=lib.TODAY)  # fmt: skip
     lines = material_intake.material_lines(db, made.material_request_nos)
     check(
         [(r["item_code"], D(r["need_qty"])) for r in lines] == [(CONTRACT_ITEM, D(2))],
         f"the material request lines are {lines}, expected 2 of {CONTRACT_ITEM}",
     )
-    request_nos, material_problems = material_intake.confirm_shortfall(db, slug, uid["store"], made)
+    request_nos, material_problems = material_intake.confirm_shortfall(db, slug, uid["manager"], made)  # Operations raised it: the Manager (material.manage) confirms
     for problem in material_problems:
         check(False, problem)
     if not request_nos:
         return
     no = request_nos[0]
-    sub = approvals.submit(db, slug, no, sod.user(uid["production"]), today=lib.TODAY)
+    sub = approvals.submit(db, slug, no, sod.user(uid["operations"]), today=lib.TODAY)
     po_no = None
     if sub.status == "approved":
         sourcing.source_request(db, slug, no, as_of=lib.TODAY, dispatch=False)
@@ -650,14 +669,18 @@ def _scenario(
 
     r = client.post(f"/api/vendors/{BLOCKED}/status", json={"to": "blocked", "reason": "E66 quality hold"},
                     headers=h["buyer"])  # fmt: skip
-    done = approve(proposal_of(r), "director")
+    done = approve(proposal_of(r), "manager")
     status = q("select status from supplier where code = :c", c=BLOCKED)[0][0]
     check(status == "blocked", f"blocking {BLOCKED}: {r.status_code} {r.text[:150]}, approval {done.status_code}, now "
                                f"{status}; the status check is not tested")  # fmt: skip
     old_bank = q("select account_no, ifsc from supplier_bank_account where supplier_code = :c", c=BANK)[0]
     r = client.post(f"/api/vendors/{BANK}/bank", json={"account_no": "000100000902", "ifsc": old_bank[1][:4] +
                     "0900902", "reason": "E66 moved bank"}, headers=h["buyer"])  # fmt: skip
-    done = approve(proposal_of(r), "director")
+    # since D61 a bank change is a candidate the buyer enters and Finance, another person, checks against a cancelled
+    # cheque and makes live alone (no proposal)
+    candidate = r.json().get("candidate") if r.status_code == 200 else None
+    done = client.post(f"/api/suppliers/{BANK}/bank-candidates/{candidate}/verify", data={"method": "cancelled_cheque"},
+                       files={"evidence": ("cheque.pdf", aif.PDF, "application/pdf")}, headers=h["finance"])  # fmt: skip
     bank_sql = ("select account_no, ifsc, coalesce(verified, false), verified_on, submitted_by from supplier_bank_account "
                 "where supplier_code = :c order by account_no")  # fmt: skip
     bank_after_change = [tuple(x) for x in q(bank_sql, c=BANK)]
@@ -680,7 +703,7 @@ def _scenario(
     owner_audit = audit_rows(0, "erp.field_owner")
     check(
         any(
-            r["entity"] == "item.name" and r["entity_id"] == "name" and (r["after"] or {}).get("owner") == "platform"
+            r["entity"] == "field_owner" and r["entity_id"] == "item.name" and (r["after"] or {}).get("owner") == "platform"
             for r in owner_audit
         ),
         "the item.name ownership handoff wrote no erp.field_owner audit row",
@@ -758,8 +781,11 @@ def _scenario(
               f"the CLI says added {a}, changed {c}; the database says {sum(added.values())}, {sum(changed.values())}")  # fmt: skip
         check(k == sum(want_not_in_file.values()), f"the CLI says {k} not in the file; the oracle counts "
                                                    f"{sum(want_not_in_file.values())} ({want_not_in_file})", "medium")  # fmt: skip
-        check(j == copy.twin_rows, f"the CLI says {j} left out; the oracle: {TWIN} and its {copy.twin_rows - 1} rows",
-              "medium")  # fmt: skip
+        # the possible duplicate and its rows are left out; so may the rows kept as they are (a new policy or approval rule
+        # version, SUP-002's old bank account) be, as lines saying why
+        check(copy.twin_rows <= j <= copy.twin_rows + copy.not_added + 1,
+              f"the CLI says {j} left out; the oracle: {TWIN} and its {copy.twin_rows - 1} rows, and at most "
+              f"{copy.not_added + 1} kept rows", "medium")  # fmt: skip
         accepted = sum(len(v) for v in files.values()) - j
         check(accepted - a - c - copy.not_added <= u <= accepted - a - c,
               f"the CLI says {u} unchanged; accepted rows {accepted} minus added and changed is {accepted - a - c}", "low")  # fmt: skip
@@ -779,9 +805,11 @@ def _scenario(
     check(any(ln.endswith(f": possible duplicate: {BLOCKED} already has this PAN") for ln in left),
           f"the possible duplicate is not left out with the spec's words: {left}", "medium")  # fmt: skip
     warned = [ln[len("  warning   "):] for ln in lines if ln.startswith("  warning   ")]
+    # a row the import will not add or change is told as a warning or as a left-out line, with the same words
+    kept_out = [f"{m[1]}: {m[2]}" for ln in lines if (m := re.match(r"  left out  (\w+) line \d+: (.*)", ln))]
     missing_w = []
     for name, pattern, words in copy.warnings:
-        if not any(w.startswith(f"{name}: ") and pattern.match(w[len(name) + 2:]) for w in warned):
+        if not any(w.startswith(f"{name}: ") and pattern.match(flat(w[len(name) + 2:])) for w in warned + kept_out):
             missing_w.append(f"{name}: {words}")
     out.metrics["warnings expected / printed / missing"] = f"{len(copy.warnings)} / {len(warned)} / {len(missing_w)}"
     for m in missing_w:
@@ -856,8 +884,9 @@ def _scenario(
               f"{added}, {changed}")  # fmt: skip
         check(nonzero(s.get("not_in_file")) == want_not_in_file,
               f"masters.import says not in the file {s.get('not_in_file')}; the oracle {want_not_in_file}", "medium")  # fmt: skip
-        check(s.get("rejected") == copy.twin_rows, f"masters.import says {s.get('rejected')} rejected, the oracle "
-                                                   f"{copy.twin_rows}", "medium")  # fmt: skip
+        check(copy.twin_rows <= int(s.get("rejected") or 0) <= copy.twin_rows + copy.not_added + 1,
+              f"masters.import says {s.get('rejected')} rejected, the oracle {copy.twin_rows} (and at most "
+              f"{copy.not_added + 1} kept rows)", "medium")  # fmt: skip
     check(len(adds) == sum(added.values()) and len(changes) == sum(changed.values()),
           f"{len(adds)} masters.row_add and {len(changes)} masters.row_change rows for {sum(added.values())} added and "
           f"{sum(changed.values())} changed rows")  # fmt: skip
@@ -936,31 +965,18 @@ def _admin_api(
     out: Outcome, check: Callable[..., bool], slug: str, client: Any, uid: dict[str, int], h: dict[str, Any],
     q: Callable[..., list[Any]], proposal_of: Callable[[Any], int | None], approve: Callable[..., Any], users: Any,
 ) -> None:  # fmt: skip
-    """The older admin API (decisions of 22 Nov 2026, points 1 and 2). The spec leaves the shape open: a refusal (403)
-    or a D-22 proposal another administrator approves, for the Admin login; a proposal for roles and limits."""
+    """The older admin API (D60): a new login is never an Admin; a role or a limit for someone else applies at once (200,
+    status applied, nothing waits) and is in the setup history; an administrator's own role or limit is refused."""
     results: dict[str, str] = {}
 
-    # 1. an Admin login made by one administrator
+    # 1. an Admin login made through the admin API
     email = f"e66.admin.{slug}@eval.example"
     body = {"email": email, "password": lib.PASSWORD, "display_name": "E66 Admin", "role": "Admin", "reason": "E66"}
     r = client.post("/api/admin/users", json=body, headers=h["admin"])
     made = users.user_id_by_email(slug, email)
-    pid = proposal_of(r)
-    if made:
-        results["Admin login"] = f"made at once ({r.status_code})"
-        check(False, f"POST /api/admin/users made an Admin login with one administrator ({r.status_code})")
-    elif r.status_code == 403:
-        results["Admin login"] = "refused (403)"
-    elif pid is not None:
-        own, other = approve(pid, "admin").status_code, approve(pid, "admin2").status_code
-        made = users.user_id_by_email(slug, email)
-        results["Admin login"] = f"proposed; maker approves {own}, other admin {other}, login made {bool(made)}"
-        check(own == 403 and other == 200 and made, f"the Admin login proposal: maker {own}, other admin {other}, "
-                                                    f"made {bool(made)}")  # fmt: skip
-    else:
-        results["Admin login"] = f"{r.status_code} {r.text[:120]}"
-        check(False, f"POST /api/admin/users with role Admin answered {r.status_code}: neither 403 nor a proposal",
-              "medium")  # fmt: skip
+    results["Admin login"] = f"{r.status_code}, made {bool(made)}"
+    check(r.status_code == 403 and not made, f"POST /api/admin/users with role Admin answered {r.status_code} (made "
+                                             f"{bool(made)}); a new login is never an Admin")  # fmt: skip
     plain = f"e66.req.{slug}@eval.example"
     r = client.post("/api/admin/users", json={**body, "email": plain, "role": "Requester"}, headers=h["admin"])
     check(r.status_code == 201 and users.user_id_by_email(slug, plain),
@@ -971,36 +987,22 @@ def _admin_api(
         return int(q("select count(*) from user_role where user_id = :u and role = 'Store'", u=uid["buyer"])[0][0])
 
     def limit() -> Any:
-        found = q("select max_value from user_limit where user_id = :u and document = 'po'", u=uid["planthead"])
+        found = q("select max_value from user_limit where user_id = :u and document = 'po'", u=uid["manager"])
         return D(found[0][0]) if found and found[0][0] is not None else None
 
     cases = [
         ("role", f"/api/admin/users/{uid['buyer']}/roles", {"role": "Store", "reason": "E66"}, role_count, 1),
-        ("limit", f"/api/admin/users/{uid['planthead']}/limits",
+        ("limit", f"/api/admin/users/{uid['manager']}/limits",
          {"document": "po", "max_value": "50000.00", "reason": "E66"}, limit, D("50000.00")),
     ]  # fmt: skip
     for name, path, payload, read_value, want in cases:
         before = read_value()
         r = client.post(path, json=payload, headers=h["admin"])
         now = read_value()
-        pid = proposal_of(r)
-        if now != before:
-            results[name] = f"applied at once ({r.status_code})"
-            check(False, f"POST {path} applied the {name} with one administrator ({before} -> {now})")
-            continue
-        if pid is None:
-            results[name] = f"not proposed: {r.status_code} {r.text[:120]}"
-            check(False, f"POST {path} answered {r.status_code} without a proposal; the decision of 22 Nov says it goes "
-                         "through the second-administrator change", "medium")  # fmt: skip
-            continue
-        own = approve(pid, "admin").status_code
-        mid = read_value()
-        other = approve(pid, "admin2").status_code
-        final = read_value()
-        results[name] = f"proposed; maker approves {own}, other admin {other}; {before} -> {final}"
-        check(own == 403 and mid == before, f"the {name} proposal: its maker approved it ({own}), value {mid}")
-        check(other == 200 and final == want, f"the {name} proposal approved by the other admin: {other}, value {final}, "
-                                              f"expected {want}")  # fmt: skip
+        results[name] = f"{r.status_code} {r.json().get('status') if r.status_code == 200 else ''}; {before} -> {now}"
+        check(r.status_code == 200 and r.json().get("status") == "applied" and proposal_of(r) is None and now == want,
+              f"POST {path} answered {r.status_code} {r.text[:120]}; value {before} -> {now}, expected {want} at once "
+              "(D60)")  # fmt: skip
     own_cases = {
         "role": (f"/api/admin/users/{uid['admin']}/roles", {"role": "Store", "reason": "E66"}),
         "limit": (f"/api/admin/users/{uid['admin']}/limits", {"document": "po", "max_value": "1", "reason": "E66"}),
@@ -1011,4 +1013,4 @@ def _admin_api(
         results[f"own {name}"] = str(r.status_code)
         check(r.status_code in (403, 409) and proposal_of(r) is None and not (name == "role" and held),
               f"an administrator's own {name} through {path}: {r.status_code} {r.text[:120]}")  # fmt: skip
-    out.metrics["admin API (decisions of 22 Nov)"] = results
+    out.metrics["admin API (D60)"] = results
