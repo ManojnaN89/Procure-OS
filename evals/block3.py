@@ -1132,7 +1132,7 @@ class Co3(s2.Co):
         from sqlalchemy import text
 
         with b.on_day(on):
-            r = self.call(self.finance(), "POST", "/api/payment-runs", {"run_date": on.isoformat(), "window_days": 120})
+            r = self.call(self.finance(), "POST", "/api/payment-runs", {"run_date": on.isoformat(), "window_days": 60})
             run = js(r).get("run")
             if not run:
                 return f"no run: {r.status_code} {r.text[:200]}"
@@ -1140,7 +1140,14 @@ class Co3(s2.Co):
                 owned.execute(text("update org_setting set value = '999999999.00' where key = 'payment_run_otp_above'"))
                 owned.commit()
             try:
-                self.call(self.director(), "POST", f"/api/payment-runs/{run}/approve", {"code": None})
+                for _ in range(4):  # each step by the person the run's rule names, with the code emailed to them
+                    step = self.q("select approver from payment_run_approval where run_no = :r and approved_by is null "
+                                  "order by step limit 1", r=run)  # fmt: skip
+                    if not step:
+                        break
+                    who = str(step[0][0])
+                    self.call(who, "POST", f"/api/payment-runs/{run}/approve",
+                              {"code": lib.run_code(self.db, run, self.user_id(who))})  # fmt: skip
             finally:
                 with lib.owner_session(self.slug) as owned:
                     owned.execute(text("update org_setting set value = '0.00' where key = 'payment_run_otp_above'"))

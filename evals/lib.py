@@ -249,7 +249,7 @@ def approve_run(world: World, run: str) -> None:
 
             blocks913.org_login(world, str(step["approver"]))  # a person the dataset gave no approver role (Finance) too
             uid = world.org_logins[str(step["approver"])]
-            runs.approve_step(db, run, uid, _run_code(db, run, uid))
+            runs.approve_step(db, run, uid, run_code(db, run, uid))
             db.commit()
         if db.execute(text("select status from payment_run where no = :r"), {"r": run}).scalar_one() != "approved":
             raise AssertionError(f"{run} was not approved by the people its rule names")
@@ -258,7 +258,7 @@ def approve_run(world: World, run: str) -> None:
         db.commit()
 
 
-def _run_code(db: Session, run: str, user_id: int) -> str | None:
+def run_code(db: Session, run: str, user_id: int) -> str | None:
     """The one-time code a run's step asks for (always, with the single-signer setting): asked for as the person would,
     and read from the mail it would send, without disturbing a mail box the eval has captured."""
     from p2p.invoices import runs

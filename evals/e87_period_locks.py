@@ -48,6 +48,13 @@ def run(ctx: Any) -> Outcome:
         env.forget_tenants(PREFIX)
 
 
+def accept_checks(call: Any, period: str) -> None:
+    """A month locks only when every close check is done or accepted by Finance with a reason (owner, 11 Dec)."""
+    for c in call("GET", f"/api/close/periods/{period}").json().get("checks") or []:
+        if c.get("status") == "open":
+            call("POST", f"/api/close/periods/{period}/checks/{c['key']}/accept", {"reason": "Accepted for the eval"})
+
+
 def statuses(locked: set[str], fy: str, today: date) -> dict[str, str]:
     current = b3.month(today)
     return {p: "locked" if p in locked else ("open" if p < current else "future") for p in b3.fy_periods(fy)}
@@ -124,6 +131,7 @@ def _run(ctx: Any) -> Outcome:  # one story, told in order
         # an earlier month still open is a state refusal, whichever month is asked for (52bed4c): 409 before "not ended"
         check(r.status_code == 409, f"locking 2026-12 before 2026-11 answered {r.status_code}, expected 409")
         check(apex.audit_count("budget.period_lock") == audit0, "a refused lock wrote an audit row")
+        accept_checks(lambda m, path, body=None: apex.call(fin, m, path, body), "2026-11")
         r = apex.lock("2026-11", fin, reason="Month-end close")
         body = js(r)
         check(r.status_code == 200 and body.get("period") == "2026-11" and body.get("status") == "locked"
@@ -237,6 +245,8 @@ def _scratch(check: b.Checker, apex: b3.Co3) -> None:
 
     with b3.day(b3.AS_OF):
         r = lock("2026-05")
+        accept_checks(lambda m, path, body=None: client.request(m, path, json=body, headers=fin), "2026-04")
+        accept_checks(lambda m, path, body=None: client.request(m, path, json=body, headers=fin), "2026-05")
         wrong_first = statuses(set(), "2026-27", b3.AS_OF)["2026-05"] == "open"
         check(r.status_code == 409 and "lock 2026-04 first" in r.text,
               f"scratch: locking 2026-05 before 2026-04 answered {r.status_code} {r.text[:200]}, expected 409 'lock "
