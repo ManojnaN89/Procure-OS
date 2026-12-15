@@ -231,7 +231,8 @@ const InventoryView = {
     this.allLines = (data.lines || []).map((line) => ({ ...line, ...coverByItem.get(this.restockKey(line.item_code, line.location_code)) }));
     this.summary = data.summary || { total: 0, by_status: {} };
     this.fillControls(data);
-    if (this.batches?.length) this.batchesCard();
+    // the batch list is drawn again only when no certificate form is open on it: a late reload must not close the form
+    if (this.batches?.length && !document.getElementById("coaFormRow")) this.batchesCard();
     this.stockTable();
     const restock = await recommendations;
     if (!isCurrent()) return;
