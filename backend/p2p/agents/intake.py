@@ -135,12 +135,12 @@ _URGENT = re.compile(r"\b(urgent|urgently|asap|immediately|on priority|at the ea
 # a stopped line is an emergency: the buying route takes the emergency route (D37) and the buyer is told at once.
 # Only a situation counts, never a good ("emergency stop buttons", "cost breakdown sheet" are normal requests).
 _PLANT = r"(machine|machinery|pump|equipment|compressor|motor|boiler|furnace|press|conveyor|line|plant)"
+_RUNNING = r"(?:machine|machinery|pump|equipment|compressor|motor|boiler|furnace|conveyor|line|plant|production|cnc|lathe|oven|generator|crane)"
+_NUMBERED = r"(?:\s+(?:no\.?|number|#)?\s*(?:[\w-]*\d[\w-]*|[a-z]\b))?"  # line 2, Line A, line no. 3, machine M-12
+_STOPPED = r"\s+(?:is |has |have |was |had )?(?:been |gone )?(?:stopped|down|halted|broken down|broke down)\b"
 _EMERGENCY_GOODS = r"(?!\s+(stop|button|light|lights|lamp|lamps|exit|kit|kits|shower|showers|torch|signs?|lighting)\b)"
 _EMERGENCY = re.compile(
-    r"\b((line|production|plant)( is| has)?( been)? (stopped|down|halted)|"
-    r"(machine|pump|equipment)( is| has)?( gone)? (down|stopped|broken down)|"
-    + _PLANT
-    + r"( has| had)? (broke down|broken down)|"
+    r"\b(" + _RUNNING + _NUMBERED + _STOPPED + r"|"
     r"(?<!cost )(?<!price )(?<!rate )(?<!budget )breakdown of (the |our |a |an )?(\w+ ){0,2}" + _PLANT + r"\b|"
     r"emergency\s*:|emergency\s+[-\u2013\u2014]\s|this is (an |a )?emergency\b" + _EMERGENCY_GOODS + r"|"
     r"emergency (situation|requirement|need|purchase|procurement|request|order|buy)\b|"

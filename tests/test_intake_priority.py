@@ -19,6 +19,9 @@ from p2p.agents import intake
         "need 6 emergency lamps",
         "order 3 first aid kits, emergency kit refill",
         "need a breakdown report template printed",
+        "please press down the lever, need 5 springs",
+        "need a spare motor for line 2",
+        "the line stoppage report is attached, need 10 gloves",
     ],
 )
 def test_a_good_with_the_word_emergency_or_breakdown_in_it_is_not_an_emergency(words: str) -> None:
@@ -40,6 +43,17 @@ def test_a_good_with_the_word_emergency_or_breakdown_in_it_is_not_an_emergency(w
         "emergency requirement of 10 gaskets",
         "need gloves on emergency basis",
         "Emergency purchase of gloves",
+        "Line 2 stopped, need bearings by tomorrow",
+        "Line A is down, need a belt",
+        "line no. 3 stopped, need a sensor",
+        "production line 2 halted, need a relay",
+        "assembly line stopped, need a motor",
+        "packing line has stopped, need a belt",
+        "plant 1 is down, need a fuse",
+        "machine M-12 broke down, need a spindle",
+        "pump P3 is down, need a seal",
+        "the CNC is down, need a chuck",
+        "the boiler has stopped, need a valve",
     ],
 )
 def test_a_stopped_line_or_a_broken_machine_or_an_emergency_need_is_an_emergency(words: str) -> None:
