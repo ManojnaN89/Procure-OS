@@ -7,6 +7,7 @@ process, components per batch). It never imports `p2p.formulas.mrp`, so a mistak
 
 from __future__ import annotations
 
+import dataclasses
 import uuid
 from collections import defaultdict
 from dataclasses import dataclass
@@ -148,6 +149,18 @@ def _days_before(day: date, lead: int, holidays: set[date]) -> date:
     return day
 
 
+def _need_day(claims: list[tuple[Decimal, date]], on_hand: Decimal, keep: Decimal, arrivals: list[tuple[date, Decimal]]) -> date:
+    """The day the plan first runs short: the first claim, taken in date order, that the shelf (less the safety stock)
+    and the orders promised by then no longer cover; the earliest claim when the shelf covers them all."""
+    total = Decimal(0)
+    for qty, day in sorted(claims, key=lambda c: c[1]):
+        total += qty
+        covered = on_hand - keep + sum((q for when, q in arrivals if when <= day), Decimal(0))
+        if total > covered:
+            return day
+    return min(day for _, day in claims)
+
+
 def oracle() -> list[dict[str, object]]:
     specs = _specs()
     children: dict[str, list[tuple[str, Decimal, Decimal]]] = defaultdict(list)
@@ -167,9 +180,9 @@ def oracle() -> list[dict[str, object]]:
         for code in sorted(c for c in claims if specs[c].level == level):
             spec = specs[code]
             gross = _q(sum((qty for qty, _ in claims[code]), Decimal(0)))
-            need = min(day for _, day in claims[code])
             on_hand = usable.get(code, Decimal(0))
             keep = safety.get(code, Decimal(0))
+            need = _need_day(claims[code], on_hand, keep, incoming.get(code, []))
             arrivals = _q(sum((q for day, q in incoming.get(code, []) if day <= need), Decimal(0)))
             net = max(Decimal(0), gross + keep - on_hand - arrivals)
             planned = _planned(spec, _q(net)) if net > 0 else Decimal(0)
@@ -207,12 +220,24 @@ def build_fixture(ctx: lib.Ctx) -> VeridianFixture:
         if problems:
             raise AssertionError("the veridian dataset is not as designed: " + "; ".join(problems))
     slug = f"a17veridian{uuid.uuid4().hex[:6]}"
+    from p2p.formulas.calendar import pin_today
+
+    # the reset's opening order is bought on the day and promised for 4 Dec (the profile): made on the evals' usual day,
+    # 6 Nov, its line is due 27 Nov and a promise 6 working days later is refused. The reset runs on the profile's own
+    # story day, 23 Nov (its demand days count from it).
+    pin_today(date(2026, 11, 23))
+    company = demo.company("veridian")
+    policy = company.data.get("autopilot_policy")
+    if policy:  # written for the person-confirmed flow: the Autopilot is published off, so it sets stock aside and buys nothing
+        company = dataclasses.replace(company, data={**company.data, "autopilot_policy": {**policy, "enabled": False}})
     try:
-        demo.reset_company(demo.company("veridian"), DATASET, credentials=None, slug=slug, state="setup", with_mrp=True)
+        demo.reset_company(company, DATASET, credentials=None, slug=slug, state="setup", with_mrp=True)
     except Exception:
         # A failed reset can already have committed logins, which are unique across eval tenants.
         tenants.drop_tenant(slug)
         raise
+    finally:
+        pin_today(lib.TODAY)
     fixture = VeridianFixture(slug, Session(routing.engine_for(slug)))
     ctx.cache["veridian-e262"] = fixture
     return fixture
@@ -237,7 +262,7 @@ def _check_stock_counts(out: Outcome, db: Session, lines: dict) -> None:
     ):
         out.find("high", f"the ERP did not refuse both bad stock counts for the right reasons: {rejected}")
     for code, qty in {"RM-MAIDA": Decimal(2000), "RM-SUGAR": Decimal(700)}.items():
-        if usable.get(code) != qty or Decimal(str(lines.get(code, {}).get("on_hand", 0))) != qty:
+        if usable.get(code) != qty or Decimal(str(lines.get(code, {}).get("usable_on_hand", 0))) != qty:
             out.find("high", f"{code} must keep the valid stock count of {qty} KGS")
 
 
@@ -268,7 +293,7 @@ def run(ctx: lib.Ctx) -> Outcome:
             ("gross", "gross"),
             ("net", "net"),
             ("planned", "planned_qty"),
-            ("on_hand", "on_hand"),
+            ("on_hand", "usable_on_hand"),  # `on_hand` is the part of the shelf the plan takes; the shelf is `usable_on_hand`
             ("incoming", "incoming"),
         ):
             if Decimal(str(got[field])) != want[key]:
