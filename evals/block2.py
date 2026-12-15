@@ -389,6 +389,17 @@ class Co(b.Company):
         found = [c for c, u in sorted(self.people.items()) if words.lower() in (u.get("designation") or "").lower()]
         return found[0] if found else next(c for c, u in sorted(self.people.items()) if u.get("designation") == "Manager")
 
+    def requester_may_receive(self) -> None:
+        """The company's segregation rules let a requester receive their own goods, with a reason, only from 1 Dec
+        (SOD-10 v2). Where the four-role Apex's Operations asks and receives in November, the owner puts that rule in
+        force from 1 Nov (plumbing for the scenario, done as the owner)."""
+        from sqlalchemy import text
+
+        with lib.owner_session(self.slug) as db:
+            db.execute(text("update sod_rule set effective_to = '2026-10-31' where code = 'SOD-10' and version = 1"))
+            db.execute(text("update sod_rule set effective_from = '2026-11-01' where code = 'SOD-10' and version = 2"))
+            db.commit()
+
     def count_stock(self, item: str, loc: str, qty: Any, reason: str = "eval: a count") -> Any:
         """A count by the store. A count that differs needs a second person, since the one who counted cannot approve it:
         the four-role Apex has the Manager (who holds material.manage) decide it. Returns the count's own answer."""
