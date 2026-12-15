@@ -52,6 +52,7 @@ test("Items and Bills of material are the Planner's, and the Manager keeps the M
   assert.ok(planner.tabs("material-planning").includes("runs"));
   const manager = menu({ roles: ["manager"], granted: "all" });
   assert.ok(manager.keys.includes("monthly-review"));
+  assert.ok(manager.keys.includes("exceptions"), "a Manager who holds no other role has the Exceptions page in the menu");
   const reviewer = menu({ roles: ["manager", "buyer"], granted: "all" });
   assert.ok(reviewer.keys.includes("exceptions"));
 });
