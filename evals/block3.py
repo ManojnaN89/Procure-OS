@@ -1132,7 +1132,7 @@ class Co3(s2.Co):
         from sqlalchemy import text
 
         with b.on_day(on):
-            r = self.call(self.finance(), "POST", "/api/payment-runs", {"run_date": on.isoformat(), "window_days": 120})
+            r = self.call(self.finance(), "POST", "/api/payment-runs", {"run_date": on.isoformat(), "window_days": 60})
             run = js(r).get("run")
             if not run:
                 return f"no run: {r.status_code} {r.text[:200]}"
