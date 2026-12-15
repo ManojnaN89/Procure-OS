@@ -80,6 +80,7 @@ Match the surrounding code. Short plain-language comments only where the reason 
 | Area | Module in `backend/p2p/` |
 |---|---|
 | Tenants, migrations, routing by token | `platform/tenants.py`, `platform/routing.py`, `platform/migrations/{control,tenant}/` |
+| ERP or standalone (the operating profile: who owns items and bills, whether MRP runs here, flags in `/api/auth/me`) | `platform/profiles.py`, `platform/erp_mode.py` |
 | Database logins: the app's restricted login and the owner (D-25) | `platform/db_logins.py`, `tenants.py` (`owner_engine`, `forget_stored_credentials`) |
 | Login, roles, limits, segregation of duties | `platform/auth.py`, `users.py` (login and profile written safely, `repair`), `permissions.py`, `sod.py` |
 | Company states and go-live (block 0d): the state and who may sign in, readiness checks (administrator, separation coverage and five duties), setup archived and a clean database at cutover, the cutover import of open documents, the platform team's commands, the Go-live tab | `platform/company_state.py`, `readiness.py`, `cutover.py`, `cutover_import.py`, `company_cli.py`, `company_api.py`, `ui/js/views/setup.js`; the generator `datagen/generator/cutover.py` |

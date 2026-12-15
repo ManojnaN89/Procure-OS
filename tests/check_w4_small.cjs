@@ -50,11 +50,11 @@ test("the Period picker starts at this month so far (the month to open on is the
   assert.deepEqual(JSON.parse(JSON.stringify(view().months(2))), [["2026-12", "December 2026 so far"], ["2026-11", "November 2026"]]);
 });
 
-test("the menus add exactly the Monthly review item for the reviewer and the Admin", () => {
+test("the menus add exactly the Monthly review item for the reviewer, and the Admin has none (owner, 15 Dec)", () => {
   const nav = fs.readFileSync(path.join(__dirname, "../ui/js/nav.js"), "utf8");
   assert.match(nav, /page\("monthly-review", "Monthly review"/);
   assert.match(nav, /\["monthly-review", "Monthly review", "monthly-review", \{ needs: "sod\.review sod\.review_manager" \}\]/);
-  assert.match(nav, /"monthly-review", "configuration"/); // the configuration-only Admin keeps it
+  assert.doesNotMatch(nav, /"monthly-review", "configuration"/); // the configuration-only Admin does not
 });
 
 test("the award and price-rise panels carry no explanatory sentence and no plus before an amount", () => {

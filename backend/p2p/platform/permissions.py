@@ -87,6 +87,7 @@ WHAT: dict[str, str] = {
     "supplier.activate": "activate suppliers",
     "supplier.verify_bank": "verify supplier bank details",
     "master.view": "see items, locations and bills of material",
+    "master.edit": "add and change items and bills of material (where no ERP owns them)",
     "audit.view": "read the audit log",
     "admin.users": "manage users",
     "admin.rules": "manage rules",

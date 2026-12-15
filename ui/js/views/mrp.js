@@ -61,12 +61,17 @@ const MrpView = {
     return status === "released" || !!this.run?.released_at;
   },
 
+  /** The ERP sends its own MRP results (`mrp_from_erp`): they are read here, and MRP is neither run nor released here. */
+  fromErp() {
+    return typeof Nav !== "undefined" && Nav.company().mrpFromErp;
+  },
+
   canRun() {
-    return typeof Auth !== "undefined" && Auth.can("mrp.run");
+    return typeof Auth !== "undefined" && Auth.can("mrp.run") && !this.fromErp();
   },
 
   canRelease() {
-    return typeof Auth !== "undefined" && Auth.can("mrp.release");
+    return typeof Auth !== "undefined" && Auth.can("mrp.release") && !this.fromErp();
   },
 
   shortBuy() {
@@ -112,6 +117,9 @@ const MrpView = {
       <div id="mrpNote"></div>
       <div id="mrpListViews"></div><div id="tableWrap">${UI.skeletonRows(4, "Loading MRP runs")}</div>`;
     this.actions(null);
+    if (this.fromErp()) {
+      document.getElementById("mrpNote").innerHTML = '<p class="cell-muted" role="status">The ERP plans material for this company. Its MRP results are shown here; MRP is not run here.</p>';
+    }
     const runButton = document.getElementById("mrpRunBtn");
     if (openRun && runButton) void this.chooseRun(runButton); // arrived from a demand import's "Run MRP for these orders"
     if (this.pendingNote) {

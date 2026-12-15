@@ -466,16 +466,9 @@ def test_the_main_interface_asks_for_a_login_and_shows_who_is_signed_in(company:
 
 
 MENUS = {
-    "Admin": [
-        "Dashboard",
-        "Items",
-        "Monthly review",  # the Manager's own exceptions (owner, 12 Dec, leftover 2)
-        "Exceptions",
-        "Configuration",
-        "Company onboarding",
-        "Integrations",
-        "Audit & Jobs",
-    ],
+    # 15 Dec: Items and bills of material are the Planner's, the Exceptions and the Monthly review the Manager's; the
+    # second Configuration link (Rules and settings) is not the first page of its area, so the list has no route for it
+    "Admin": ["Dashboard", "Company setup", "Users and roles", "Integrations", "Audit and jobs"],
     "Requester": ["Dashboard", "Purchase Requisitions"],
     "Buyer": ["Dashboard", "Requisitions", "Suppliers"],
     "Store": ["Dashboard", "Planning", "Store", "Receiving", "Quality", "Items"],
@@ -615,7 +608,7 @@ def test_company_labels_reach_the_tabs_top_bar_and_locations_screen(
         }""")
             == "Locations"
         )
-        sign_in(page, company.emails["Admin"])
+        sign_in(page, company.emails["Planner"])  # the master data pages are the Planner's, not the Admin's (15 Dec)
         expect(page.locator("html")).to_have_attribute("data-theme", theme)
         # the master data pages are listed flat in the menu (nav.js), not under Integrations
         submenu = page.get_by_role("navigation", name="Main menu", exact=True)
@@ -1839,7 +1832,9 @@ def test_the_exceptions_page_lists_a_waiting_decision_for_who_may_take_it_as_tex
         proposal_row.locator(".btn-next").click()
         header = page.locator(".rec-std-head")
         expect(header.get_by_role("button", name="Approve", exact=True)).to_be_visible()  # the one primary action
-        expect(header.locator("summary", has_text="More")).to_have_count(0)  # Reject is the only extra action: a button, not a menu
+        expect(header.locator("summary", has_text="More")).to_have_count(
+            0
+        )  # Reject is the only extra action: a button, not a menu
         header.get_by_role("button", name="Reject", exact=True).click()
         dialog = page.locator("dialog.dec-dialog")
         note = dialog.get_by_role("textbox", name="Reason", exact=True)

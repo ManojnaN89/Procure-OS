@@ -51,6 +51,7 @@ from p2p.orders import workflow as order_workflow
 from p2p.platform import (
     audit,
     company_state,
+    erp_mode,
     permissions,
     readiness,
     routing,
@@ -395,6 +396,8 @@ def configure(db: Session, demo: DemoCompany, slug: str) -> None:
     audit.record(
         db, audit.SYSTEM, "demo.configure", "company", "operating_profile", after={"value": demo.operating_profile}
     )
+    # who owns the items follows the profile: the ERP's with an ERP, no field locked standalone (platform/erp_mode.py)
+    erp_mode.follow_ownership(db, audit.SYSTEM, demo.operating_profile, reason="demo company configured")
     if demo.no_cutover:  # only a demo profile sets this: the setting is not on any settings screen
         db.execute(
             text(

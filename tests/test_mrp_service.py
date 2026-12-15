@@ -666,9 +666,27 @@ def test_run_detail_recovers_a_historical_autopilot_release(world: World) -> Non
     assert detail["store_checks"] == released["store_checks"]
 
 
-@pytest.mark.parametrize("mode", ["erp", "off"])
-def test_a_planner_can_run_and_release_in_external_and_off_modes(world: World, mode: str) -> None:
-    # Given a planner and a tenant in ERP or off mode
+def test_a_planner_cannot_run_or_release_when_the_erp_sends_its_own_mrp(world: World) -> None:
+    # Given a run made while MRP ran here, and then a switch to an ERP that plans material and sends its MRP results
+    run = _run(world)
+    _mode(world.db, "erp", enabled=True)
+    planner = {"Authorization": f"Bearer {create_access_token(world.uid('planner'), world.slug, 'Planner')}"}
+    client = TestClient(app)
+
+    # When the planner runs MRP again or releases that run
+    ran = client.post("/api/mrp/run", headers=planner)
+    released = client.post(f"/api/mrp/runs/{run['no']}/release", headers=planner)
+
+    # Then both are refused and nothing was planned or released
+    assert (ran.status_code, ran.json()["code"]) == (409, "stage_conflict"), ran.text
+    assert (released.status_code, released.json()["code"]) == (409, "stage_conflict"), released.text
+    assert world.db.execute(text("select count(*) from mrp_run")).scalar_one() == 1
+    assert world.db.execute(text("select count(*) from material_requirement")).scalar_one() == 0
+
+
+@pytest.mark.parametrize("mode", ["off"])
+def test_a_planner_can_run_and_release_in_off_mode(world: World, mode: str) -> None:
+    # Given a planner and a tenant with the MRP stage off
     _mode(world.db, mode, enabled=True)
     planner = {"Authorization": f"Bearer {create_access_token(world.uid('planner'), world.slug, 'Planner')}"}
     client = TestClient(app)

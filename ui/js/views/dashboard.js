@@ -117,7 +117,7 @@ const Dashboard = {
     try {
       summary.textContent = CompanySetupView.nextTask(await Nav.setupChecklist({ refresh: true }));
     } catch {
-      summary.textContent = "Open Company onboarding to check readiness.";
+      summary.textContent = "Open Company setup to check readiness.";
     }
   },
 

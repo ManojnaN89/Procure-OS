@@ -566,6 +566,15 @@ def _next_no(db: Session, today: date) -> str:
     return f"{prefix}{int(last) + 1:04d}"
 
 
+def _require_local_mrp(db: Session, day: date) -> None:
+    """A company whose ERP sends its own MRP results does not run MRP here: running it would net on top of the ERP's."""
+    if autopilot_policy.stage_mode(db, "mrp", day) == "erp":
+        raise Conflict(
+            "This company's ERP plans material and sends its MRP results: MRP is not run or released here",
+            "stage_conflict",
+        )
+
+
 def run(
     db: Session,
     actor: Actor,
@@ -585,6 +594,7 @@ def run(
         if db.execute(text("select 1 from location where code = :loc"), {"loc": location}).scalar() is None:
             raise MrpError(f"There is no place called {location}.")
     day = today or business_today()
+    _require_local_mrp(db, day)
     controls = release_guard.settings_in_force(db)
     if controls[release_guard.AUTO] == "true" or automatic:
         autopilot_policy.lock_switch(db)
@@ -1123,6 +1133,7 @@ def release(
 ) -> dict[str, Any]:
     """Release each BUY line through the existing net-demand and store-check services."""
     day = today or business_today()
+    _require_local_mrp(db, day)
     policy.lock(db)
     head = _run_header(db, run_no, lock=True)
     if head["status"] == "released":

@@ -6,7 +6,7 @@ dataset: veridian-v1
 description: One biscuit plant at Bengaluru with two lines and a co-packer, thirteen people, forty items (raw materials, packaging, four SKUs and their doughs), fourteen suppliers, three commodity rate contracts, twelve months of history to 31 October 2026, a four-week production plan and a formula (recipe) bill of materials with yield and batch rounding.
 tenant: veridian
 hold_out_suppliers: [SUP-011]  # kept back from tuning the document readers (splits.json)
-operating_profile: manufacturing_erp  # the ERP plans production
+operating_profile: manufacturing_erp_orders  # the ERP sends the production plan; ProcureOS nets it through the formula bills
 erp:
   name: Veridian Foods ERP
   system: SAP S/4HANA (simulated)

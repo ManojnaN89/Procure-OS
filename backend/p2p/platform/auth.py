@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from p2p.approvals import rules
 from p2p.masters import org
-from p2p.platform import company_state, permissions, ratelimit, routing, tenants, users
+from p2p.platform import company_state, erp_mode, permissions, ratelimit, routing, tenants, users
 from p2p.platform.control_models import AppUser, RefreshToken, Tenant
 from p2p.platform.tokens import create_access_token
 from p2p.platform.users import hasher
@@ -81,6 +81,9 @@ class MeOut(BaseModel):
     display_name: str
     permissions: list[str]
     company_state: str
+    has_erp: bool  # an ERP owns the items and bills: read only here
+    manufactures: bool  # false for a services company: no MRP, no bills of materials
+    mrp_from_erp: bool  # the ERP sends its own MRP results: MRP is not run here
     designation: str | None
     approver_roles: list[str]
     locations: list[str]
@@ -272,6 +275,7 @@ def me(
         display_name=profile.display_name,
         permissions=permissions.granted(db, ctx.user_id),
         company_state=state,
+        **erp_mode.facts(db),
         designation=designation,
         approver_roles=approver_roles,
         locations=_work_locations(db, scopes.get(role, set()), primary, person),

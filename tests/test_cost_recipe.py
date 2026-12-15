@@ -560,7 +560,7 @@ def test_the_job_leaves_an_item_last_paid_within_the_aged_days_alone(shop: Sessi
     gateway = FakeGateway(moves=MOVES, asked=[])
 
     assert cost_suggestion.refresh_open_rfqs(shop, gateway, TODAY) == 0 and gateway.asked == []
-    assert shop.execute(text("select value from org_setting where key = 'cost_recipe_aged_days'")).scalar_one() == "90"
+    assert shop.execute(text("select value from org_setting where key = 'last_price_paid_days'")).scalar_one() == "90"
 
 
 # ---- the API: who may, and the audit row ------------------------------------------------------------------------------

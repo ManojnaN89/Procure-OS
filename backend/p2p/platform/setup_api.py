@@ -26,7 +26,7 @@ from p2p.agents import autonomy, autopilot_policy, planning
 from p2p.approvals import deputies, system_requests
 from p2p.approvals import rules as approval_rules
 from p2p.approvals.rules import AMEND, BUYER_BAND_ERROR, buyer_band, chain_roles
-from p2p.formulas.calendar import business_today
+from p2p.formulas.calendar import business_now, business_today
 from p2p.formulas.estimate import DEFAULT_AVERAGE_PAID_MONTHS, DEFAULT_LAST_PAID_DAYS
 from p2p.formulas.money import round_money
 from p2p.formulas.payment import DEFAULT_PAYMENT_RUN_DAY, PAYMENT_RUN_DAYS
@@ -39,6 +39,7 @@ from p2p.platform import (
     checklist,
     company_state,
     duty_rules,
+    erp_mode,
     input_policy,
     invites,
     mail,
@@ -127,6 +128,7 @@ PERMISSIONS: dict[str, str] = {
     "demand.import": "Load production orders and other demand from the ERP",
     "material.manage": "Run the store check, issue and cancel material requests",
     "master.view": "See the master data: items, bills of material, suppliers, contracts and places",
+    "master.edit": "Add and change items and bills of material by file (where no ERP owns them)",
     "mrp.run": "Run MRP over the open demand",
     "mrp.release": "Release what MRP plans to buy to the store's check",
     "mrp.firm": "Firm and unfirm planned MRP orders",
@@ -360,21 +362,12 @@ POLICIES: dict[str, tuple[str, str, str, str, str, int | Decimal | None, int | D
         100,
         (),
     ),
-    "cost_recipe_aged_days": (
+    "last_price_paid_days": (
         "org",
         "int",
-        "Last price paid counts as old after (days)",
-        "A cost recipe's market check runs by itself for an item whose last price paid is older than this",
-        "90",
-        1,
-        3650,
-        (),
-    ),
-    "negotiation_last_paid_max_days": (
-        "org",
-        "int",
-        "Warn when the last price paid is older than (days)",
-        "The Negotiation tab says how old the last price paid is when it is older than this; the price is not changed",
+        "A last price paid counts for (days)",
+        "How long a last price paid is current: the Negotiation tab warns when it is older, and a cost recipe's market "
+        "check runs by itself for an item whose last price paid is older. The price itself is not changed",
         "90",
         1,
         3650,
@@ -2913,7 +2906,7 @@ def onboarding_records(
 
 @router.get("/profiles")
 def get_profiles(db: Db, ctx: SetupReader) -> dict[str, Any]:
-    """The three operating profiles and, for the one this company chose, what each setup area means for it."""
+    """The operating profiles (each says whether an ERP is part of it) and, for the one this company chose, what each setup area means for it."""
     _setup_reader(db, ctx)
     return profiles.view(_profile_here(db))
 
@@ -2940,18 +2933,28 @@ def _operating_profile(db: Session, actor: Actor, args: dict[str, Any], reason: 
     if company is None:
         raise HTTPException(409, "Load the company master data before changing the operating profile.")
     old = str(company[0] or profiles.DEFAULT)
-    if old == wanted:
+    # choosing the profile a company already has still sets who owns the items, if the matrix has not followed it yet
+    if old == wanted and erp_mode.ownership_follows(db, wanted):
         raise HTTPException(409, f"the company is already {profiles.of(wanted).name.lower()}")
     change = Change(
         "company",
         "operating_profile",
-        {"profile": old, "name": profiles.of(old).name},
-        {"profile": wanted, "name": profiles.of(wanted).name},
+        {"profile": old, "name": profiles.of(old).name, "items_kept_by": erp_mode.items_kept_by(db)},
+        {
+            "profile": wanted,
+            "name": profiles.of(wanted).name,
+            "items_kept_by": "erp" if profiles.has_erp(wanted) else "platform",
+        },
         {"profile": wanted},
     )
     if apply:
         db.execute(text("update company set operating_profile = :p"), {"p": wanted})
         _log(db, actor, "company", "operating_profile", old, wanted, reason)
+        erp_mode.follow_ownership(db, actor, wanted, reason=reason)
+        erp_mode.follow_stage_modes(
+            db, tenants.slug_of(str(db.get_bind().engine.url.database or "")) or "", actor, wanted, reason=reason,
+            now=business_now(),
+        )  # fmt: skip
         db.commit()
     return change
 

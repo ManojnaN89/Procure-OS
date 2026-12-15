@@ -1,4 +1,4 @@
-/** Company onboarding uses the same readiness checks as go-live. */
+/** Company setup (the onboarding steps, open again at any time) uses the same readiness checks as go-live. */
 const CompanySetupView = {
   steps: [
     { key: "company", label: "Company profile", help: "Add the company profile, tax registrations and payment bank account.",
@@ -134,7 +134,7 @@ const CompanySetupView = {
   },
 
   async render(container, params = {}) {
-    container.innerHTML = ConfigUI.header("Company onboarding");
+    container.innerHTML = ConfigUI.header("Company setup");
     if (!Nav.setupAdmin()) {
       container.insertAdjacentHTML("beforeend", UI.noAccess({ what: "company onboarding" }));
       return;
