@@ -11,6 +11,7 @@ from test_sourcing import PASSWORD, Outbox, db, outbox  # noqa: F401 - fixtures
 
 from p2p.platform import users
 from p2p.receiving import goods, quality, returns
+from p2p.requests import stock_check
 
 D = Decimal
 TODAY = __import__("test_receiving").TODAY
@@ -96,6 +97,31 @@ def test_given_blocked_stock_when_the_return_is_dispatched_then_it_leaves_and_th
         text("select counted, outcome from supplier_return_line where return_no = :n"), {"n": no}
     ).one()
     assert (line[0], line[1]) == (False, None)
+
+
+def test_given_a_return_dispatched_to_the_supplier_when_the_store_checks_then_no_blocked_stock_is_left(
+    store: Session, outbox: Outbox
+) -> None:  # noqa: F811
+    po_no, logins, hold = _blocked(store)
+
+    def figures() -> tuple[Decimal, Decimal]:
+        """Blocked stock as the store check reads it, and as the Stock screen does (the open holds)."""
+        blocked = stock_check._quality(store, ["A"])
+        checked = sum((qty for (_, _, quality), qty in blocked.items() if quality == "blocked"), D(0))
+        held = store.execute(
+            text("select coalesce(sum(left_qty), 0) from stock_hold where item_code = 'A' and quality = 'blocked' "
+                 "and closed_at is null")
+        ).scalar_one()  # fmt: skip
+        return checked, Decimal(held)
+
+    assert figures() == (D("2"), D("2"))
+
+    returns.dispatch(
+        store, store.info["slug"], _return(store, hold, "2"), 1, "RDC-12", "MH 14 XX 0000", as_of=TODAY
+    )  # fmt: skip
+
+    store.expire_all()
+    assert figures() == (D("0"), D("0"))
 
 
 def test_given_a_rejected_receipt_when_the_store_reads_both_queues_then_items_and_origin_are_linked(

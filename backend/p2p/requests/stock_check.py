@@ -84,15 +84,12 @@ class Planned:
 
 
 def _quality(db: Session, items: list[str]) -> dict[tuple[str, str, str], Decimal]:
-    """Stock on hand per item, location and quality, from the movements (issues leave, a return comes back)."""
+    """Stock on hand per item, location and quality: the ledger view the Stock screen reads, where a return to the
+    supplier, a scrap and a reversed receipt leave."""
     if not items:
         return {}
     rows = db.execute(
-        text(
-            "select item_code, location_code, quality, sum(case when type in ('receipt', 'return', 'transfer_in') "
-            "then qty when type in ('issue', 'transfer_out') then -qty else qty end) "
-            "from stock_movement where item_code = any(:i) group by 1, 2, 3"
-        ),
+        text("select item_code, location_code, quality, qty from stock_quality_level where item_code = any(:i)"),
         {"i": sorted(set(items))},
     )
     return {(str(i), str(loc), str(q)): Decimal(v or 0) for i, loc, q, v in rows}
