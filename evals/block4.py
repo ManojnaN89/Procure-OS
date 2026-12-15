@@ -254,6 +254,49 @@ class Oracle:
     def date_days(self) -> int:
         return int(D(self.tolerance.get("supplier_date_days", "3")))
 
+    def buyer_price_limits(self) -> dict[str, Decimal] | None:
+        """The small-decision rule `price_rise` in force on the business day (`small_decision_rules` of the company's
+        profile): what a buyer may accept alone, on a line (percent and rupees) and on the whole order (percent). None
+        while no rule is in force (the rule starts on 1 Dec 2026)."""
+        from p2p.formulas.calendar import business_today
+
+        day = business_today().isoformat()
+        rows = [r for r in self.profile.get("small_decision_rules") or []
+                if r["kind"] == "price_rise" and str(r["effective_from"]) <= day]  # fmt: skip
+        if not rows:
+            return None
+        latest = max(rows, key=lambda r: (str(r["effective_from"]), int(r["version"])))
+        return {key: D(value) for key, value in latest["limits"].items()}
+
+    def buyer_inside(self, first: Decimal, new: Decimal, qty: Decimal) -> bool:
+        """Whether a rise from the first approved price is the buyer's to accept alone on a one-line order: the line's
+        percent and rupees and the order's percent all inside the limits, the percent compared exactly."""
+        limits = self.buyer_price_limits()
+        if limits is None:
+            return False
+        rise = new - first
+        pct_ok = Fraction(rise) <= Fraction(first) * Fraction(limits["max_pct"]) / 100
+        order_ok = Fraction(rise) <= Fraction(first) * Fraction(limits["max_order_pct"]) / 100
+        return pct_ok and order_ok and money(rise * qty) <= limits["max_line"]
+
+    def amendment_approver(self) -> str:
+        """Who approves the order's new version after a supplier's price rise is accepted: the first person of the
+        `po_amendment` row in force on the business day (else the `price_variance` row)."""
+        from p2p.formulas.calendar import business_today
+
+        day = business_today().isoformat()
+        for document in ("po_amendment", "price_variance"):
+            rows = [r for r in self.rules if r["document"] == document and r["effective_from"] <= day
+                    and (not r.get("effective_to") or r["effective_to"] >= day)]  # fmt: skip
+            if rows:
+                return self.person(max(rows, key=lambda r: int(r["version"]))["approver_chain"].split(">")[0].lstrip("+"))
+        raise StopIteration(day)
+
+    def buyer_price_pct(self) -> Decimal:
+        """The rise the buyer may accept alone: `supplier_price_buyer_pct`, never less than `supplier_price_pct`, both in
+        the tolerance version in force on the business day (owner decisions of 11-12 Dec)."""
+        return max(D(self.tolerance.get("supplier_price_pct", "0")), D(self.tolerance.get("supplier_price_buyer_pct", "2.00")))
+
     def price_pct(self) -> Decimal:
         return D(self.tolerance.get("supplier_price_pct", "2.00"))
 
@@ -589,8 +632,9 @@ class Co(s2.Co):
         r = self.call(by, "GET", f"/api/purchase-orders/{no}/supplier-answer")
         return [c for c in (js(r).get("changes") or []) if isinstance(c, dict)]
 
-    def decide_change(self, by: str, change_id: int, accept: bool = True) -> Any:
-        return self.call(by, "POST", f"/api/supplier-changes/{change_id}/decide", {"accept": accept})
+    def decide_change(self, by: str, change_id: int, accept: bool = True, note: str | None = None) -> Any:
+        body: dict[str, Any] = {"accept": accept, **({"note": note} if note else {})}
+        return self.call(by, "POST", f"/api/supplier-changes/{change_id}/decide", body)
 
     def code_mail(self, to: str, since: int) -> tuple[str | None, list[dict[str, Any]]]:
         """(the six-digit code, the mails since `since`) from the code mail to this address."""
@@ -845,7 +889,8 @@ def ask_price(check: b.Checker, co: Co, no: str, token: str | None, price: str, 
     if not check(token is not None, f"{label}: no link to ask {price} from"):
         return {}
     r = co.supplier(token or "", action="change", price_1=price, reason="copper went up")
-    check(r.status_code == 200, f"{label}: asking {price} from the link answered {r.status_code} {r.text[:200]}")
+    words = " ".join(re.sub(r"<(script|style)[^>]*>.*?</\1>|<[^>]+>", " ", r.text, flags=re.S).split())  # the page's words
+    check(r.status_code == 200, f"{label}: asking {price} from the link answered {r.status_code} {words[:240]}")
     seen = [c for c in co.changes_seen(no, co.buyer()) if c.get("kind") == "price" and D(c.get("new_value")) == D(price)]
     rows = [c for c in co.price_changes(no) if D(c.get("new_value")) == D(price)]
     if not check(bool(seen) and bool(rows), f"{label}: the price change to {price} is not listed for the buyer"):
