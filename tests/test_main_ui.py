@@ -1795,9 +1795,13 @@ def test_the_exceptions_page_lists_a_waiting_decision_for_who_may_take_it_as_tex
         expect(decision.locator("b")).to_have_count(0)
         assert page.problems == []  # type: ignore[attr-defined]
 
-        # The audit role sees the proposal in Open cases, where the Mine filter excludes it.
+        # Exceptions is the Manager's page since 15 Dec (the Admin's menu has none). Only the audit role sees every case,
+        # so this person is a Manager who also holds the Admin role: the proposal is in Open cases, where Mine excludes it.
+        manager_email = f"manager{uuid.uuid4().hex[:5]}@example.com"
+        manager_id = users.create_user(company.slug, manager_email, PASSWORD, "Manager Person", "Manager")
+        users.grant_role(company.slug, manager_id, "Admin")
         admin = open_app(browser, LAPTOP)
-        sign_in(admin, company.emails["Admin"])
+        sign_in(admin, manager_email)
         admin.goto(f"{URL}/#/exceptions?mine=false")
         row = admin.locator("#excList").get_by_role("row").filter(has_text="<b>Accept</b> a late delivery")
         expect(row).to_be_visible()
