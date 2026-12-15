@@ -147,6 +147,20 @@ def test_rows_are_found_by_their_arithmetic_and_totals_taxes_and_charges_are_not
     assert charges == {"freight": (D("100.00"), None)}
 
 
+def test_a_freight_row_that_is_a_line_of_the_order_is_a_row_not_a_charge_on_the_qr_path() -> None:
+    row = "Freight charges   10   100.00   1000.00   18"
+    ordered = reading.Candidate("PO-1", 1, None, "Freight charges", D(10), D(100), D(18))
+    goods = reading.Candidate("PO-1", 2, "RM-1", "Ball bearing 6205", D(10), D(100), D(18))
+
+    rows, charges = reading.parse_rows(row, ["PO-1"], [goods, ordered])
+    assert [(r.description, r.taxable) for r in rows] == [("Freight charges", D("1000.00"))] and charges == {}
+
+    rows, charges = reading.parse_rows(row, ["PO-1"], [goods])  # the order has no such line: a charge, as before
+    assert rows == [] and "freight" in charges
+    rows, charges = reading.parse_rows(row, [])
+    assert rows == [] and "freight" in charges
+
+
 def test_a_row_whose_numbers_do_not_multiply_is_not_taken_as_a_line() -> None:
     rows, _ = reading.parse_rows("1 Bearing 10 100.00 999.00 18\n2 Seal 3 10.00 30.00", [])
     assert [r.description for r in rows] == ["Seal"]

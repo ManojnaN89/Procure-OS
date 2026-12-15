@@ -116,10 +116,20 @@ def _numbers(row: str) -> list[tuple[Decimal, int]]:
     return [(D(m.group().replace(",", "")), m.start()) for m in _NUMBER.finditer(row)]
 
 
-def parse_rows(source: str, po_numbers: list[str]) -> tuple[list[TextLine], dict[str, tuple[Decimal, Decimal | None]]]:
+def _describes_order_line(description: str, hints: list[str], pool: "list[Candidate]") -> bool:
+    """The description is one line of the orders named (or of all the supplier's orders when none is named)."""
+    scope = [c for c in pool if not hints or c.po_no in hints]
+    shown = [RfqLine(i, c.item_code, c.description, c.available) for i, c in enumerate(scope)]
+    return match_line(description, shown) is not None
+
+
+def parse_rows(
+    source: str, po_numbers: list[str], pool: "list[Candidate] | None" = None
+) -> tuple[list[TextLine], dict[str, tuple[Decimal, Decimal | None]]]:
     """The item rows of an invoice and its charges, found by arithmetic: a row is a description followed by a quantity,
     a price and an amount where quantity times price is the amount. A model is not needed, and a value that does not
-    make the arithmetic work is not a row."""
+    make the arithmetic work is not a row. A freight or packing row is a charge unless the orders have such a line
+    themselves (`pool`), then it is read as a row like any other."""
     rows: list[TextLine] = []
     charges: dict[str, tuple[Decimal, Decimal | None]] = {}
     lines = source.splitlines()
@@ -143,6 +153,13 @@ def parse_rows(source: str, po_numbers: list[str]) -> tuple[list[TextLine], dict
         charge = _CHARGE.match(row)
         if charge:
             nums = _numbers(row)
+            if (
+                nums
+                and pool
+                and _describes_order_line(row[: nums[0][1]].strip(" |:-,;"), [po_no] if po_no else po_numbers, pool)
+            ):
+                charge = None  # an ordered service, not a charge
+        if charge:
             if nums:
                 kind = "freight" if charge.group(1).lower() == "freight" else "packing_forwarding"
                 rate = next((v for v, _ in nums[1:] if v in RATES), None)
@@ -228,7 +245,7 @@ def reading_from_text(source: str, pool: list["Candidate"]) -> InvoiceReading:
     supplier_gstin = next((g for at, g in gstins if at < cut), None)
     buyer_gstin = next((g for at, g in gstins if at > cut and g != supplier_gstin), None)
     po_numbers = _po_numbers_in(source, pool)
-    rows, charges = parse_rows(source, po_numbers)
+    rows, charges = parse_rows(source, po_numbers, pool)
     totals = step.printed_totals(source)
     return InvoiceReading(
         document_type=step.printed_type(source) or "invoice",
@@ -657,7 +674,7 @@ def draft_from_qr(
     ):
         return None
     doc_pos = _po_numbers_in(source, pool)
-    rows, charges = parse_rows(source, doc_pos)
+    rows, charges = parse_rows(source, doc_pos, pool)
     if not rows or (qr.item_count is not None and len(rows) != qr.item_count):
         return None
     d = Draft(
@@ -689,9 +706,7 @@ def draft_from_qr(
 def _is_order_line(ln: ReadLine, pool: list[Candidate], doc_pos: list[str]) -> bool:
     """A row that is a line of the orders it names (a freight or insurance service ordered as such) is not a charge."""
     hints = [ln.po_no] if ln.po_no and any(c.po_no == ln.po_no for c in pool) else doc_pos
-    scope = [c for c in pool if not hints or c.po_no in hints]
-    shown = [RfqLine(i, c.item_code, c.description, c.available) for i, c in enumerate(scope)]
-    return match_line(ln.description, shown) is not None
+    return _describes_order_line(ln.description, hints, pool)
 
 
 def _without_charge_rows(d: Draft, lines: list[ReadLine], pool: list[Candidate], doc_pos: list[str]) -> list[ReadLine]:
