@@ -71,4 +71,3 @@ def test_the_order_page_reads_autopilot_only_for_autopilot_and_the_touchless_rul
             return "System" if who and who.casefold().split(":", 1)[0] in {"system", "service", "policy"} else None
 
     assert ui_api._po_person(People(), actor) == name  # type: ignore[arg-type]
-

@@ -108,7 +108,9 @@ def test_given_a_deputy_who_approved_the_first_step_when_they_also_stand_in_for_
              "('REQ-PUR', 'request', 0, 999999999, 'ANY', 'PUR', 'ANY', 'manager>dept_head', 1, '2024-11-01')")
     )  # fmt: skip
     db.execute(
-        text("insert into delegation (from_user, to_user, start_date) values ('U3', 'U2', '2026-01-01'), ('U5', 'U2', '2026-01-01')")
+        text(
+            "insert into delegation (from_user, to_user, start_date) values ('U3', 'U2', '2026-01-01'), ('U5', 'U2', '2026-01-01')"
+        )
     )
     db.commit()
     no = _request(db, "R-DW5", "20000.00", dept="PUR", requester="U4")
@@ -124,4 +126,3 @@ def test_given_a_deputy_who_approved_the_first_step_when_they_also_stand_in_for_
     db.rollback()
     assert no not in _inbox(db, "U2")
     assert no in _inbox(db, "U5")  # the approver of the second step still has it
-
