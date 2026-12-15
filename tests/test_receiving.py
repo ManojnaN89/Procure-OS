@@ -615,6 +615,8 @@ def test_the_api_lets_a_store_person_receive_and_nobody_else(store: Session, out
             "received": "6",
             "accepted": "6",
             "rejected": "0",
+            "refused": None,
+            "refused_reason": None,
             "excess": "0",
             "excess_status": None,
             "reason": None,
