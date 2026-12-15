@@ -756,6 +756,10 @@ const ReceivingView = {
       <td data-label="Received now"><input class="recv-qty u-w-input-sm" type="number" inputmode="decimal" min="0" step="${step}" max="${this.esc(maximum ?? "")}" value="${remaining === "" ? "" : this.esc(formatQty(remaining))}" placeholder="0" aria-label="Received now: ${this.esc(line.name)}">
         ${line.max_receivable == null ? "" : `<div class="help">Up to ${this.qty(maximum, line.uom)}</div>`}
         <div class="help recv-live" aria-live="polite"></div>
+        <details class="recv-dock"><summary>Left on the dock</summary>
+          <label class="field">Quantity refused<input class="recv-refused u-w-input-sm" type="number" inputmode="decimal" min="0" step="${step}" value="" aria-label="Refused at the dock: ${this.esc(line.name)}"></label>
+          <label class="field">Reason<input class="recv-refused-why" aria-label="Reason for refusing at the dock: ${this.esc(line.name)}"></label>
+        </details>
       </td>
       <td data-label="Rejected"><input class="recv-rej u-w-input-sm" type="number" inputmode="decimal" min="0" step="${step}" value="0" aria-label="Rejected: ${this.esc(line.name)}">
         <details class="recv-rejection"><summary>Rejection</summary>
@@ -802,6 +806,13 @@ const ReceivingView = {
       unexplained.querySelector(".recv-why").focus();
       return;
     }
+    // Goods above the tolerance are left on the vehicle: they need a reason, and the supplier and buyer are told.
+    const dockless = rows.find((row) => Number(row.querySelector(".recv-refused")?.value) > 0 && !row.querySelector(".recv-refused-why").value.trim());
+    if (dockless) {
+      note.textContent = `Enter a reason for the goods left on the dock for item ${dockless.dataset.line}.`;
+      dockless.querySelector(".recv-refused-why").focus();
+      return;
+    }
     // The server still decides the receipt; this only stops an obvious miss before the check is shown.
     const missing = rows.find((row) => row.dataset.batchControlled === "true"
       && (!row.querySelector(".recv-batch")?.value.trim() || !row.querySelector('[name="recv-expiry"]')?.value));
@@ -817,8 +828,10 @@ const ReceivingView = {
     const lines = rows.map((row) => {
       const arrived = row.querySelector(".recv-qty").value;
       const rejected = row.querySelector(".recv-rej").value;
+      const refused = row.querySelector(".recv-refused")?.value;
       return `${row.dataset.name}: ${UI.quantity(arrived, row.dataset.uom, 4)} received${
-        Number(rejected) > 0 ? `, ${UI.quantity(rejected, row.dataset.uom, 4)} rejected` : ""}`;
+        Number(rejected) > 0 ? `, ${UI.quantity(rejected, row.dataset.uom, 4)} rejected` : ""}${
+        Number(refused) > 0 ? `, ${UI.quantity(refused, row.dataset.uom, 4)} left on the dock` : ""}`;
     });
     const skipped = [...box.querySelectorAll("tr[data-line]")].filter((row) => !rows.includes(row)).map((row) => row.dataset.name);
     const challan = box.querySelector(".recv-challan").value.trim();
@@ -839,6 +852,11 @@ const ReceivingView = {
         serials: row.querySelector(".recv-serials") ? row.querySelector(".recv-serials").value.split(/[,\n]/).map((value) => value.trim()).filter(Boolean) : undefined,
         rejected_serials: row.querySelector(".recv-serialbox") ? [...row.querySelectorAll(".recv-serialbox input:checked")].map((input) => input.value) : undefined,
       };
+      const refused = row.querySelector(".recv-refused")?.value;
+      if (Number(refused) > 0) {
+        line.qty_refused = refused;
+        line.refused_reason = row.querySelector(".recv-refused-why").value;
+      }
       // Only fields with a value go to the API: a plain line carries no batch fields at all.
       const batchNo = row.querySelector(".recv-batch")?.value.trim();
       const mfg = UI.filterDate(row.querySelector('[name="recv-mfg"]')?.value || "");

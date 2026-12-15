@@ -247,7 +247,7 @@ PO tiers and touchless orders (plan step 7, P1-35, D35, D36). The tier is the `p
 
 **goods_receipt** · no, po_no, location_code, gate_entry_at, received_by, delivery_challan_no, supplier_invoice_ref, eway_bill_no, vehicle_no, inspection_status enum(not_required,pending,passed,failed), accepted_on (date: starts the MSME clock), remarks, `status` enum(posted,reversed), `source` enum(platform,erp,cutover), `external_ref` (the ERP's own receipt number), `inspected_by`, `inspected_at`, `reversed_on`, `reversed_by`, `reversal_reason`, `reversal_proposal_id`
 
-**gr_line** · gr_no, po_no, po_line_no, qty_received, qty_accepted, qty_rejected, reject_reason, `qty_excess` (accepted units above the order, held in quarantine), `external_line` (the ERP's line)
+**gr_line** · gr_no, po_no, po_line_no, qty_received, qty_accepted, qty_rejected, reject_reason, `qty_excess` (accepted units above the order, held in quarantine), `external_line` (the ERP's line), `qty_refused` and `refused_reason` (units the vehicle brought above the tolerance and the store left on it: recorded with a reason, never counted, stocked or held; the buyer and the supplier are told)
 
 **service_receipt** · no, po_no, po_line_no, period_from, period_to, description, amount_accepted, accepted_by, accepted_on, `status` enum(posted,reversed), `reversed_on`, `reversed_by`, `reversal_reason`, `reversal_proposal_id`
 
