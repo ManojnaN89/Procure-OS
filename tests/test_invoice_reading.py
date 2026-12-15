@@ -303,6 +303,23 @@ def test_the_total_is_found_in_the_ways_invoices_print_it() -> None:
     )  # not part of a bigger one
 
 
+def test_a_total_printed_right_after_a_currency_marker_with_a_dot_is_found() -> None:
+    qr = einvoice.EInvoice(None, None, None, None, None, None, D("161955.00"), None, None, None, True)
+    for printed in (
+        "Rs.1,61,955.00",
+        "Rs.161955.00",
+        "INR.161955",
+        "inr.161,955.00",
+        "\u20b9.1,61,955.00",
+        "Rs 161955",
+    ):
+        assert einvoice.page_mismatches(qr, f"Grand total {printed} only. " + "x" * 40) == [], printed
+    for printed in ("11,61,955.00", "x1,161955.00", "12.161955.00", ".161955.00", "0.161955"):
+        assert einvoice.page_mismatches(qr, f"Grand total {printed} only. " + "x" * 40), (
+            printed
+        )  # part of another number
+
+
 def test_a_code_that_names_another_suppliers_gstin_is_stopped(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
     po_no, _ = _goods(ledger)
     spec = _spec(po_no, gstin=S2_GSTIN)  # the invoice is Bravo's, the mail came from Alpha
