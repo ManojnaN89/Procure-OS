@@ -194,11 +194,11 @@ def test_p1_use_a_later_request_buys_on_the_activated_contract_and_its_order_is_
         "join po_line l on l.po_no = p.no where l.request_no = :n",
         n=no,
     )
-    assert tuple(po) == (D("105600.00"), D("9504.00"), D("9504.00"), D("124608.00"), "PO-02", True)
+    assert tuple(po) == (D("105600.00"), D("9504.00"), D("9504.00"), D("124608.00"), "PO-05", True)
     step = apex.one(
         "select s.approver from po_approval_step s join po_line l on l.po_no = s.po_no where l.request_no = :n", n=no
     )
-    assert step[0] == "U07"  # PO-02 above Rs 1,00,000 is the Manager's (four-role Apex)
+    assert step[0] == "U07"  # PO-05 (a catalog order above Rs 1,00,000) is the Manager's (four-role Apex)
     use = usage.usage(apex.db, "CNT-0002")
     assert (use.used, use.remaining) == (D("105600.00"), D("686400.00"))
 
