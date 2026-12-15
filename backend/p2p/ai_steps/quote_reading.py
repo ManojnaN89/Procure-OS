@@ -146,7 +146,7 @@ _TERM = re.compile(
     re.IGNORECASE,
 )
 _DURATION = re.compile(
-    r"(?<![\w.,/+-])(\d{1,4})[\s-]*(?:(calendar|working|business)\s+)?(days?|weeks?|months?|din|hafte?|mahine?)\b",
+    r"(?<![\w.,/+-])(\d{1,4})[\s-]*(?:(calendar|working|business)\s+)?(days?|weeks?|months?|din|haft[ae]|mahin[ae])\b",
     re.IGNORECASE,
 )
 _NET = re.compile(r"\bnet\s*[-:]?\s*(\d{1,4})(?![\d/%]|[.,]\d)", re.IGNORECASE)

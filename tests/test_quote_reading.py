@@ -135,6 +135,13 @@ def test_a_lead_time_written_in_hinglish_units_is_a_stated_delivery_time() -> No
     assert evidence_problems(wrong, source) == ["Impeller 1 HP: 6 delivery days were not stated"]
 
 
+def test_every_hinglish_unit_spelling_is_read_as_a_length() -> None:
+    from p2p.ai_steps import quote_reading
+
+    found = {m[3].lower() for m in quote_reading._DURATION.finditer("5 din, 2 hafte, 2 hafta, 3 mahine, 1 mahina")}
+    assert found == {"din", "hafte", "hafta", "mahine", "mahina"}
+
+
 def test_an_absolute_ready_stock_date_needs_no_lead_time_in_the_reply() -> None:
     reading = QuoteReading(
         intent="quote", confidence=0.9, lines=[ReadLine(item="Bearing", delivery_on=date(2026, 12, 28))]
