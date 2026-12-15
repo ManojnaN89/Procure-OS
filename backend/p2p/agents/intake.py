@@ -141,7 +141,9 @@ _STOPPED = r"\s+(?:is |has |have |was |had )?(?:been |gone )?(?:stopped|down|hal
 _EMERGENCY_GOODS = r"(?!\s+(stop|button|light|lights|lamp|lamps|exit|kit|kits|shower|showers|torch|signs?|lighting)\b)"
 _EMERGENCY = re.compile(
     r"\b(" + _RUNNING + _NUMBERED + _STOPPED + r"|"
-    r"(?<!cost )(?<!price )(?<!rate )(?<!budget )breakdown of (the |our |a |an )?(\w+ ){0,2}" + _PLANT + r"\b|"
+    r"(?<!cost )(?<!price )(?<!rate )(?<!budget )breakdown (?:of|in|at) (?:the |our |a |an )?(?:(?!(?:cost|costs|price|rate|budget|for|to|on|by|with)\b)\w+ ){0,2}"
+    + _PLANT
+    + r"\b|"
     r"emergency\s*:|emergency\s+[-\u2013\u2014]\s|this is (an |a )?emergency\b" + _EMERGENCY_GOODS + r"|"
     r"emergency (situation|requirement|need|purchase|procurement|request|order|buy)\b|"
     r"on (an )?emergency basis)",
