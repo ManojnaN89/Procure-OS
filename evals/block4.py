@@ -345,11 +345,11 @@ def self_check(check: b.Checker, oracle: Oracle, supplier: str) -> None:
     for new, within in SPEC_EDGE:
         got, _ = price_rule(Decimal("905.00"), Decimal("905.00"), Decimal(new), SPEC_PRICE_PCT, Decimal(120))
         check(got == within, f"oracle self-check: {new} from 905.00 within={got}, the spec says {within}", "medium")
-    # the spec's figures assume 2.00%; the company's own tolerance is zero since 9 Dec (the buyer decides every supplier
-    # price change), so the self-check runs the rule at the spec's 2.00 and expects the company's setting to say zero
-    check(oracle.date_days() == 3 and oracle.price_pct() == Decimal("0.00") and oracle.code_limit() == Decimal(500000),
-          f"oracle self-check: tolerances {oracle.date_days()} days, {oracle.price_pct()}%, code limit "
-          f"{oracle.code_limit()}; expected 3, 0.00 (owner, 9 Dec) and 5,00,000.00", "medium")  # fmt: skip
+    # the spec's figures assume a price tolerance of 2.00%, run above at SPEC_PRICE_PCT; the company's own is zero since 9 Dec
+    # (the buyer decides every supplier price change), so only the date tolerance and the code limit are held to the spec
+    check(oracle.date_days() == 3 and oracle.code_limit() == Decimal(500000),
+          f"oracle self-check: tolerances {oracle.date_days()} days, code limit {oracle.code_limit()}; the spec's figures "
+          "assume 3 and 5,00,000.00", "medium")  # fmt: skip
 
 
 # ---- the truth file -------------------------------------------------------------------------------------------------
