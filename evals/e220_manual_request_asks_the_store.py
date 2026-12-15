@@ -35,7 +35,7 @@ def run(ctx: Any) -> Outcome:
     items = {r["code"]: r for r in lib.rows("master", "item") if r.get("stocked") == "true"}
     item = sorted(c for c, r in items.items() if r.get("kind", "goods") != "service")[0]
     people = {r["code"]: r for r in lib.rows("master", "user")}
-    asker = [r for r in lib.rows("master", "user_role") if r["user_code"] in people and r["role"] == "requester"]
+    asker = [r for r in lib.rows("master", "user_role") if r["user_code"] in people and r["role"] in ("requester", "operations")]
     person = people[sorted({r["user_code"] for r in asker})[0]]
     centre = [
         r for r in lib.rows("master", "cost_centre")
@@ -103,7 +103,8 @@ def run(ctx: Any) -> Outcome:
 
         # ---- the storekeeper confirms: the shortfall is bought, and only it --------------------------------------
         check_id = int(db.execute(text("select id from stock_check where mr_no = :m"), {"m": head["no"]}).scalar_one())
-        stock_check.confirm(db, store, check_id, tenant=company.slug)
+        # Operations raised the request and keeps the store: someone else answers the check (the Manager, who may)
+        stock_check.confirm(db, user(company.login("manager")), check_id, tenant=company.slug)
         bought = (
             db.execute(
                 text(
