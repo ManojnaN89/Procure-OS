@@ -392,6 +392,6 @@ def run(ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
             out.find("high", f"the deputy {deputy} did not get {dno} (delegate {got_deputy})")
     finally:
         mail.send_email = previous_send  # type: ignore[assignment]
-        pin_today(None)
+        pin_today(lib.TODAY)  # back to the run's pinned day (env.py), not the machine clock, for the evals after this one
         db.close()
     return out
