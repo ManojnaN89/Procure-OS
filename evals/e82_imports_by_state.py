@@ -233,7 +233,7 @@ def _locks(co: Company, check: Checker, out: Outcome) -> None:
     )
     owner_audit = [
         r for r in co.audit("erp.field_owner")
-        if r.get("entity") == "item.name" and r.get("entity_id") == "name"
+        if r.get("entity") == "field_owner" and r.get("entity_id") == "item.name"  # recorded through the setup history (D60)
     ]
     check(
         any((r.get("after") or {}).get("owner") == "platform" for r in owner_audit),
@@ -243,8 +243,8 @@ def _locks(co: Company, check: Checker, out: Outcome) -> None:
     copy, plant = _planted(co, free[0], "000988000003")
     code, said = co.cli("import", "masters", co.slug, str(copy))
     check(
-        code == 0,
-        f"live: the masters copy with locked changes must load with warnings (exit 0): exit {code}: {said[-300:]}",
+        code == 1,  # rows the locks keep out are left out and listed (exit 1); the rest loads
+        f"live: the masters copy with locked changes must leave the locked rows out and list them (exit 1): exit {code}: {said[-300:]}",
     )
     check(sorted(map(str, co.q("select * from stock_opening"))) == opening, "live: opening stock changed")
     check(_stock(co) == on_hand, "live: on hand changed by a masters import")
