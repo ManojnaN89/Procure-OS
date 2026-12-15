@@ -149,7 +149,7 @@ def _run(ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
         settle_holds(result.pos[0])
         # the order is made on the pinned business day (6 Nov), not the machine's: the last price paid looks at the day
         db.execute(
-            text("update po set created_at = created_at - make_interval(days => (current_date - :d)) where no = :n"),
+            text("update po set created_at = created_at - make_interval(days => ((now() at time zone 'Asia/Kolkata')::date - :d)) where no = :n"),
             {"d": lib.TODAY, "n": result.pos[0]},
         )
         db.commit()
