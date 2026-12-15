@@ -259,6 +259,49 @@ def test_an_altered_irn_is_stopped_before_any_model_and_says_why(ledger: Session
     assert "IRN" in draft["problems"][0] and "altered" in draft["problems"][0]
 
 
+def test_a_code_for_another_invoice_number_than_the_page_prints_is_flagged_for_ap(
+    ledger: Session, outbox: Outbox
+) -> None:  # noqa: F811
+    po_no, _ = _goods(ledger)
+    spec = _spec(po_no)  # the page prints AT/2627/0101
+    other = "AT/2627/0102"
+    code = docs.qr_array(docs.qr_text(spec, doc_no=other, irn=einvoice.irn_of(spec.gstin, spec.on, "INV", other)))
+    gw, provider = _gateway(_says(spec))
+
+    draft = _draft(ledger, _read(ledger, docs.pdf(docs.text_lines(spec), code), gw))
+
+    assert draft["status"] == "needs_person" and draft["path"] != "qr"  # not taken from the code
+    assert f"the invoice number {other} in the QR code is not the one printed" in draft["problems"][0]
+    assert draft["proposal"]["invoice_number"] == spec.number  # the page as printed, not the code's number
+
+
+def test_a_code_with_another_total_date_or_supplier_gstin_than_the_page_is_flagged_without_a_model() -> None:
+    spec = _spec(None)
+    code = einvoice.parse_qr_text(docs.qr_text(spec))
+    assert code is not None
+    page = "\n".join(docs.text_lines(spec))
+
+    assert einvoice.page_mismatches(code, page) == []
+    assert einvoice.page_mismatches(code, page + "\nrubbish " * 3) == []  # extra words change nothing
+    wrong_total = einvoice.parse_qr_text(docs.qr_text(spec, total=D("9999.00")))
+    wrong_date = einvoice.parse_qr_text(docs.qr_text(spec, doc_date=date(2026, 11, 7)))
+    wrong_gstin = einvoice.parse_qr_text(docs.qr_text(spec, seller_gstin="29CCCCC0000C1ZG"))
+    assert wrong_total and wrong_date and wrong_gstin
+    assert "the total 9999.00" in einvoice.page_mismatches(wrong_total, page)[0]
+    assert "the invoice date 07 Nov 2026" in einvoice.page_mismatches(wrong_date, page)[0]
+    assert "supplier GSTIN 29CCCCC0000C1ZG" in einvoice.page_mismatches(wrong_gstin, page)[0]
+    assert einvoice.page_mismatches(wrong_total, "scan") == []  # a page with no text gives nothing to compare
+
+
+def test_the_total_is_found_in_the_ways_invoices_print_it() -> None:
+    qr = einvoice.EInvoice(None, None, None, None, None, None, D("161955.00"), None, None, None, True)
+    for printed in ("1,61,955.00", "161,955.00", "161955.00", "161955"):
+        assert einvoice.page_mismatches(qr, f"Grand total Rs. {printed} only. " + "x" * 40) == [], printed
+    assert einvoice.page_mismatches(
+        qr, "Grand total 11,61,955.00 and 61,955.00 " + "x" * 40
+    )  # not part of a bigger one
+
+
 def test_a_code_that_names_another_suppliers_gstin_is_stopped(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
     po_no, _ = _goods(ledger)
     spec = _spec(po_no, gstin=S2_GSTIN)  # the invoice is Bravo's, the mail came from Alpha

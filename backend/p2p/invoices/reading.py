@@ -916,7 +916,10 @@ def read_document(
         )  # fmt: skip
 
     pool = candidates(db, supplier)
-    draft = draft_from_qr(db, supplier, qr, source_text, pool) if qr else None
+    # A code that agrees with itself may still belong to another invoice: its number, date, GSTIN and total must be on
+    # the printed page. If not, the page is read as printed (never the code's header) and a person is told why.
+    off_page = einvoice.page_mismatches(qr, source_text) if qr else []
+    draft = draft_from_qr(db, supplier, qr, source_text, pool) if qr and not off_page else None
     reading: InvoiceReading | None = None
     model: str | None = None
     confidence: float | None = None
@@ -949,6 +952,8 @@ def read_document(
             draft = draft_from_reading(db, supplier, reading, qr, source_text, pool)
     else:
         confidence = 1.0
+    if off_page:
+        draft.problems[:0] = [*off_page, "the QR code and the printed page do not agree: check which invoice this is"]
     if sender and source == "email" and verdict == "none":
         draft.assumptions.append("the sender could not be authenticated")
     if sender and source == "email" and via == "GSTIN":
