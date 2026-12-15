@@ -532,7 +532,7 @@ const Nav = {
     }
     let heading = "";
     const finance = WorkViews.active() === "finance"; // four items need no heading
-    const shown = this.visible.filter((menu) => menu.inSidebar !== false);
+    const shown = this.headingsTogether(this.visible.filter((menu) => menu.inSidebar !== false), finance);
     // pages under one heading are listed flat; a heading with more than 8 pages keeps a disclosure per area
     const size = new Map();
     for (const menu of shown) {
@@ -559,6 +559,23 @@ const Nav = {
     this.markTab(Router.context?.menu, Router.context?.tab);
     for (const [area, counts] of this.counts) this.setCounts(area, counts);
     this.applyLabels().catch(() => {}); // the company's own words for the pages it renames (Branches, not Locations)
+  },
+
+  /** Menus in their order, except that a menu whose heading was already drawn joins the others under it (one heading once). */
+  headingsTogether(menus, finance) {
+    const blocks = [];
+    const byGroup = new Map();
+    for (const menu of menus) {
+      const group = finance || this.isManager() ? "" : this.groupOf(menu.key);
+      const block = group ? byGroup.get(group) : undefined;
+      if (block) block.push(menu);
+      else {
+        const fresh = [menu];
+        blocks.push(fresh);
+        if (group) byGroup.set(group, fresh);
+      }
+    }
+    return blocks.flat();
   },
 
   /** One work area in the side menu: a link, or a heading that discloses its pages. */
