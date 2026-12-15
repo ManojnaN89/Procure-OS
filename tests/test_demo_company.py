@@ -153,6 +153,9 @@ def test_nothing_is_open_yet_and_the_settings_are_in_place(apex: Apex) -> None:
 
     for table in ("request", "rfq", "po", "invoice", "payment_run", "goods_receipt"):
         assert db.execute(text(f"select count(*) from {table}")).scalar_one() == 0, table  # noqa: S608
+    # the ERP's demand is loaded but waits for the daily run: Autopilot does not plan it while the company is made
+    waiting = set(db.execute(text("select status from autopilot_demand_line")).scalars())
+    assert waiting == {"pending"}
     assert (
         db.execute(text("select value from app_setting where key = 'replenishment_department'")).scalar_one() == "PRD"
     )

@@ -1075,7 +1075,7 @@ def process_planning(
 
 def resume_waiting(db: Session, tenant: str, *, now: datetime) -> list[str]:
     """Plan the demand that waited because Autopilot was off (or not yet set up) and propose its store checks, as an
-    import does. Called when the policy is published as enabled and when a demo company is made."""
+    import does. Called when the policy is published as enabled; a demo company is made with its demand waiting."""
     from p2p.requests import material  # noqa: PLC0415 - the store check invokes this planner
 
     resumed = process_planning(db, tenant, now=now)
