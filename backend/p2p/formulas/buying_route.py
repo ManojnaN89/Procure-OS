@@ -105,6 +105,7 @@ class Facts:
     last_supplier: str | None = None
     last_supplier_problem: str | None = None  # why the last supplier cannot be used now
     days_since_last: int | None = None
+    last_from_history: bool = False  # the last purchase is one of the old system's orders
     on_time: Decimal | None = None  # percent
     price_change: Decimal | None = None  # percent against the last purchase
     single_source_problem: str | None = None  # the item's single source cannot be bought from today: why
@@ -151,12 +152,13 @@ def reorder_checks(facts: Facts, rule: RouteRule) -> list[Check]:
     """The four tests of a safe reorder, each written down whether it passed or not."""
     days, value = facts.days_since_last, facts.window_value
     when = "never bought" if days is None else f"last bought from {facts.last_supplier} {days} days ago"
+    old = ", from the old system's history" if facts.last_from_history else ""
     problem = f", but {facts.last_supplier_problem}" if facts.last_supplier_problem else ""
     return [
         Check(
             "reorder.recent",
             days is not None and days <= rule.reorder_within_days and not facts.last_supplier_problem,
-            f"{when} (within {rule.reorder_within_days}){problem}",
+            f"{when}{old} (within {rule.reorder_within_days}){problem}",
         ),
         Check(
             "reorder.on_time",

@@ -389,7 +389,31 @@ def test_a_company_with_imported_order_history_gets_a_safe_reorder_from_day_one(
     (line,) = _source(db, _ask(db, "R-20", [("RM-06", "100", None)]), dispatch=False).lines
 
     assert line.route == "reorder", line.reason
-    assert "last bought from S2 17 days ago" in line.reason and "on time 100.0%" in line.reason
+    assert "last bought from S2 17 days ago, from the old system's history" in line.reason
+    assert "on time 100.0%" in line.reason
+
+
+def test_an_item_the_platform_bought_itself_does_not_use_the_old_systems_history(db: Session) -> None:
+    _bearing(db)
+    _bought(db, "RM-06", "S2", "38", days_ago=111)  # our own last order is too old for a safe reorder
+    _imported(db, days_ago=60, on_time=1)  # the history alone would make it one
+
+    (line,) = _source(db, _ask(db, "R-23", [("RM-06", "100", None)]), dispatch=False).lines
+
+    assert line.route == "rfq", line.reason
+    assert "last bought from S2 111 days ago (within 90)" in line.reason and "old system" not in line.reason
+
+
+def test_the_old_systems_late_deliveries_of_an_item_we_bought_ourselves_do_not_count_against_its_supplier(
+    db: Session,
+) -> None:
+    _bearing(db)
+    _bought(db, "RM-06", "S2", "38", days_ago=17)  # five on time
+    _imported(db, days_ago=30, on_time=0, late=4)  # four late ones of the same item, in the old system
+
+    (line,) = _source(db, _ask(db, "R-24", [("RM-06", "100", None)]), dispatch=False).lines
+
+    assert line.route == "reorder" and "on time 100.0%" in line.reason, line.reason
 
 
 def test_imported_deliveries_that_were_late_too_often_keep_the_item_on_quotation(db: Session) -> None:

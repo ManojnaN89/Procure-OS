@@ -178,17 +178,18 @@ def mark_single_source(db: Session, actor: Actor, item_code: str, supplier_code:
 # ---- the facts --------------------------------------------------------------------------------
 
 
-# Order lines that count as a purchase of an item (ours, then the old system's loaded as `order_history`), each with
-# its supplier, price and day. `{items}` is the comparison on the item code.
+# Order lines that count as a purchase of an item (ours; the old system's loaded as `order_history` only for an item
+# we have not bought ourselves), each with its supplier, price and day (`old`: from the history). `{items}` is the
+# comparison on the item code.
 _PURCHASES = (
-    "select l.item_code, l.uom, po.supplier_code, l.unit_price, (po.created_at at time zone :tz)::date as on_day, "
-    "po.created_at as at, po.no as po_no from po_line l join po on po.no = l.po_no "
+    "select l.item_code, l.uom, po.supplier_code, l.unit_price, (po.created_at at time zone :tz)::date as on_day, "  # noqa: S608
+    "po.created_at as at, po.no as po_no, false as old from po_line l join po on po.no = l.po_no "
     "where l.item_code {items} and po.status not in ('draft', 'submitted', 'cancelled') and l.status <> 'cancelled' "
     "and (po.created_at at time zone :tz)::date <= :d "
     "union all "
     "select h.item_code, h.uom, h.supplier_code, h.unit_price, h.ordered_on, h.ordered_on::timestamp at time zone :tz, "
-    "h.po_no from order_history h where h.item_code {items} and h.supplier_code is not null "
-    "and h.unit_price is not null and h.ordered_on <= :d"
+    "h.po_no, true from order_history h where h.item_code {items} and h.supplier_code is not null "
+    f"and h.unit_price is not null and h.ordered_on <= :d and {order_history.NO_OWN_PURCHASE}"
 )
 
 
@@ -197,6 +198,7 @@ class Purchase:
     supplier_code: str
     price: Decimal
     on: date
+    old: bool = False  # read from the old system's history, not one of our orders
 
 
 @dataclass
@@ -434,12 +436,12 @@ def load_batch(db: Session, lines: list[dict[str, Any]], as_of: date) -> BatchFa
             batch.contract_max.setdefault(str(r[3]), r[17])
     for r in db.execute(
         text(
-            "select distinct on (item_code, uom) item_code, uom, supplier_code, unit_price, on_day "  # noqa: S608
+            "select distinct on (item_code, uom) item_code, uom, supplier_code, unit_price, on_day, old "  # noqa: S608
             f"from ({_PURCHASES.format(items='= any(:items)')}) x order by item_code, uom, at desc, po_no desc"
         ),
         {"tz": TZ_NAME, "items": items, "d": as_of},
     ):
-        batch.last_purchase[(str(r[0]), r[1])] = Purchase(str(r[2]), Decimal(r[3]), r[4])
+        batch.last_purchase[(str(r[0]), r[1])] = Purchase(str(r[2]), Decimal(r[3]), r[4], r[5])
     for item, supplier in db.execute(
         text("select item_code, supplier_code from item_single_source where item_code = any(:items)"), {"items": items}
     ):
@@ -573,6 +575,7 @@ class Router:
                 last_supplier=last.supplier_code,
                 last_supplier_problem=self.supplier_problem(last.supplier_code),
                 days_since_last=(self.as_of - last.on).days,
+                last_from_history=last.old,
                 on_time=br.on_time_pct(pace.on_time, pace.receipts),
                 price_change=br.change_pct(last_price or last.price, last.price),
             )
@@ -611,13 +614,13 @@ class Router:
             return self.batch.last_purchase.get((item, uom))
         row = self.db.execute(
             text(
-                "select supplier_code, unit_price, on_day "  # noqa: S608
+                "select supplier_code, unit_price, on_day, old "  # noqa: S608
                 f"from ({_PURCHASES.format(items='= :i')}) x where uom is not distinct from :u "
                 "order by at desc, po_no desc limit 1"
             ),
             {"tz": TZ_NAME, "i": item, "u": uom, "d": self.as_of},
         ).first()
-        return Purchase(row[0], Decimal(row[1]), row[2]) if row else None
+        return Purchase(row[0], Decimal(row[1]), row[2], row[3]) if row else None
 
     def price_on_file(
         self, supplier: str, item: str, uom: str | None, qty: Decimal, location: str | None = None
@@ -663,7 +666,7 @@ class Router:
             # the scoring read is remembered and shared)
             self._histories = dict(scoring.histories(self.db, self.as_of))
             for code, (judged, on_time) in order_history.deliveries(
-                self.db, scoring_rules.history_start(self.as_of), self.as_of
+                self.db, scoring_rules.history_start(self.as_of), self.as_of, TZ_NAME
             ).items():
                 h = self._histories.get(code, scoring.History())
                 self._histories[code] = replace(h, receipts=h.receipts + judged, on_time=h.on_time + on_time)

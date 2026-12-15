@@ -21,6 +21,14 @@ from p2p.platform.sod import Actor
 
 NOT_COUNTED = ("draft", "submitted", "cancelled")
 
+# The history fills a gap only: it counts for an item the platform has never bought itself. `h` is the history row; the
+# parameters are `:tz` and `:d` (the platform's order lines on or before that day).
+NO_OWN_PURCHASE = (
+    "not exists (select 1 from po_line l2 join po p2 on p2.no = l2.po_no where l2.item_code = h.item_code "
+    "and p2.status not in ('draft', 'submitted', 'cancelled') and l2.status <> 'cancelled' "
+    "and (p2.created_at at time zone :tz)::date <= :d)"
+)
+
 
 def _rows(path: Path) -> list[dict[str, str]]:
     with path.open(encoding="utf-8", newline="") as f:
@@ -79,17 +87,18 @@ def import_orders(db: Session, dataset: Path, *, actor: Actor = audit.SYSTEM) ->
     return len(kept)
 
 
-def deliveries(db: Session, start: date, end: date) -> dict[str, tuple[int, int]]:
+def deliveries(db: Session, start: date, end: date, tz: str) -> dict[str, tuple[int, int]]:
     """Each supplier's judged deliveries and those on time among the old orders whose goods came in from `start` to
-    `end` (a line is judged when it has both a promised date and a day it came)."""
+    `end` (a line is judged when it has both a promised date and a day it came), for the items the platform has not
+    bought itself."""
     return {
         str(code): (int(judged), int(on_time))
         for code, judged, on_time in db.execute(
             text(
-                "select supplier_code, count(*), count(*) filter (where received_on <= promised_date) "
-                "from order_history where supplier_code is not null and promised_date is not null "
-                "and received_on between :f and :t group by supplier_code"
+                "select supplier_code, count(*), count(*) filter (where received_on <= promised_date) "  # noqa: S608
+                "from order_history h where supplier_code is not null and promised_date is not null "
+                f"and received_on between :f and :d and {NO_OWN_PURCHASE} group by supplier_code"
             ),
-            {"f": start, "t": end},
+            {"f": start, "d": end, "tz": tz},
         )
     }
