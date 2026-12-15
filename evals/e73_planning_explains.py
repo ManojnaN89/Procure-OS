@@ -98,9 +98,11 @@ def gateway(model: Model) -> Any:
 
 def run(ctx: Any) -> Outcome:
     env.forget_tenants(PREFIX)
+    b.DEMO_AUTOPILOT = False  # written for the person-confirmed flow: the Autopilot of the demo company is off
     try:
         return _run(ctx)
     finally:
+        b.DEMO_AUTOPILOT = True
         env.forget_tenants(PREFIX)
 
 
@@ -258,7 +260,7 @@ def _t1(out: Outcome, check: b.Checker, co: s2.Co) -> None:
     r = co.call(store, "POST", "/api/material-requests/MR-NOPE-1/explain", {})
     check(r.status_code == 404, f"an unknown material request answered {r.status_code}, expected 404")
     asked, approved = co.automation("planning.explain", "auto")
-    check(asked.status_code == 202 and approved is not None and approved.status_code == 200, f"switching planning.explain "
+    check(co.took_effect(asked, approved), f"switching planning.explain "
           f"on answered {asked.status_code} / {getattr(approved, 'status_code', None)}")  # fmt: skip
     # a faithful explanation
     snap = co.snapshot2()
@@ -375,7 +377,7 @@ def _t1(out: Outcome, check: b.Checker, co: s2.Co) -> None:
     queued = [j for j in co.queued_jobs("planning_explain") if j[2] == "queued"]
     check(bool(queued), "after a store check with the switch on, no planning_explain job is queued", "medium")
     asked, approved = co.automation("planning.explain", "off")
-    check(asked.status_code == 202 and approved is not None and approved.status_code == 200, "switching off failed")
+    check(co.took_effect(asked, approved), "switching off failed")
     left = [j for j in co.queued_jobs("planning_explain") if j[2] == "queued"]
     check(not left, f"switching off left {len(left)} queued explanation job(s)")
     check(any(c["po_no"] == po and c["closed_at"] is None for c in co.risks()), "switching off closed the late-supply "
@@ -394,7 +396,7 @@ def _t1(out: Outcome, check: b.Checker, co: s2.Co) -> None:
 
 def _s2(check: b.Checker, co: s2.Co) -> None:
     asked, approved = co.planning("RM-03", CKN, safety_stock="20")
-    check(asked.status_code == 202 and approved is not None and approved.status_code == 200, "S2: the safety change "
+    check(co.took_effect(asked, approved), "S2: the safety change "
           "was not applied")  # fmt: skip
     r = co.base_state()
     check(r.status_code == 200, f"S2: Run store check answered {r.status_code}")
@@ -409,7 +411,7 @@ def _s2(check: b.Checker, co: s2.Co) -> None:
     # this eval stops after the store check (no override): compare the key up to that step only
     s2.truth_check(check, co, "S2-impeller-safety", [co.observe2()], None, items={"RM-03"}, upto="after_check")
     asked, approved = co.automation("planning.explain", "auto")
-    check(approved is not None and approved.status_code == 200, "S2: switching planning.explain on failed")
+    check(co.took_effect(asked, approved), "S2: switching planning.explain on failed")
     model = Model()
     model.script(_tools_for(co, "PRO-CKN-2627-00001", ["RM-03"]) + [("stock_position", {"item_code": "RM-03", "location": CKN})],
                  _faithful(co, "PRO-CKN-2627-00001", None, extra={"RM-03"}))  # fmt: skip

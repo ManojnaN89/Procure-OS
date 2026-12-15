@@ -56,9 +56,11 @@ def _hdr(server: str, result: str, domain: str = "punecopper.example") -> str:
 
 def run(ctx: Any) -> Outcome:
     env.forget_tenants(PREFIX)
+    b.DEMO_AUTOPILOT = False  # written for the person-confirmed flow: the Autopilot of the demo company is off
     try:
         return _run(ctx)
     finally:
+        b.DEMO_AUTOPILOT = True
         s.pin(lib.TODAY)
         env.forget_tenants(PREFIX)
 
@@ -218,7 +220,7 @@ def _s5(check: b.Checker, co: s.Co6, rfq: str) -> None:
 def _s3(out: Outcome, check: b.Checker, co: s.Co6, oracle: s.Oracle6, m: k.Mutations, model: aif.Model, rfq: str,
         notes: list[str]) -> None:  # fmt: skip
     asked, done = co.automation("quote.read", "auto")
-    auto = asked.status_code == 202 and done is not None and done.status_code == 200
+    auto = co.took_effect(asked, done)
     check(auto, f"S3: quote.read could not be set to automatic ({asked.status_code} "
           f"{getattr(done, 'status_code', None)}); the case 'never confirmed without a person' is then weaker", "low")  # fmt: skip
     sender = oracle.contact_email("SUP-001")

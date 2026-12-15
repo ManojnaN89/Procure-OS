@@ -43,9 +43,11 @@ NEW_TERMS = "E129 terms of 23 Nov 2026: changed after the order was issued"
 
 def run(ctx: Any) -> Outcome:
     env.forget_tenants(PREFIX)
+    b.DEMO_AUTOPILOT = False  # written for the person-confirmed flow: the Autopilot of the demo company is off
     try:
         return _run(ctx)
     finally:
+        b.DEMO_AUTOPILOT = True
         t.pin(t.TODAY)
         env.forget_tenants(PREFIX)
 

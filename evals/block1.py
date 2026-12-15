@@ -936,6 +936,11 @@ def separated(
 # ======================================================================================================================
 
 
+# The demo companies are made with the Autopilot on (the administrator's published policy, D60). An eval written for the
+# person-confirmed flow sets this to False for its run (and puts it back), so every reset of its companies has it off.
+DEMO_AUTOPILOT = True
+
+
 class Company:
     """A demo company (`demo reset`) in a tenant of its own; its people act through the API with their own logins."""
 
@@ -965,6 +970,9 @@ class Company:
         self.slug = env.slug(self.prefix)
         demo.reset_company(demo.company(self.name), self.dataset, credentials=folder / "credentials", slug=self.slug)
         self.db = Session(routing.engine_for(self.slug))
+        if not DEMO_AUTOPILOT:
+            self.db.execute(text("update autopilot_policy_version set enabled = false"))
+            self.db.commit()
         self.password = demo.DEV_PASSWORD
         self.passwords: dict[str, str] = {}  # the logins the reset wrote ("email password # ..."), else the dev one
         creds = folder / "credentials"

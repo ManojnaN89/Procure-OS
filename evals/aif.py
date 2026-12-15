@@ -412,7 +412,8 @@ def ask_on(
 
 
 def switch_on(co: Any, code: str) -> tuple[Any, Any]:
-    """The first administrator asks with the checks, the second approves."""
+    """An administrator switches it on with the checks. Since D60 it applies at once (no approval, None); a company still
+    asking for a second administrator gets the approval from the other one."""
     maker, checker = admins(co)
     asked = ask_on(co, code, by=maker)
     pid = js(asked).get("proposal_id")
@@ -593,9 +594,9 @@ def at_risk(co: Any, check: Callable[..., bool]) -> None:
 
 
 def planning_on(co: Any, check: Callable[..., bool]) -> None:
-    """The planning agent is off by default (owner decision 8); two administrators switch `planning.explain` on."""
+    """The planning agent is off by default (owner decision 8); an administrator switches `planning.explain` on (at once, D60)."""
     asked, approved = co.automation("planning.explain", "auto")
-    check(asked.status_code == 202 and approved is not None and approved.status_code == 200, "switching "
+    check(co.took_effect(asked, approved), "switching "
           f"planning.explain on answered {asked.status_code} / {getattr(approved, 'status_code', None)}")  # fmt: skip
 
 
