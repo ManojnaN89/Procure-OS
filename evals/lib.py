@@ -161,7 +161,7 @@ class World:
 
         if role not in self.logins:
             own = f"{role.lower()}.{uuid.uuid4().hex[:6]}@eval.example"
-            self.logins[role] = users.create_user(self.slug, own, PASSWORD, f"{role} Person", role)
+            self.logins[role] = users.create_user(self.slug, own, PASSWORD, f"{role} Tester", role)
         return self.headers(role)
 
 
@@ -182,7 +182,7 @@ def build_world(prefix: str = "ev", *, with_stock: bool = True, dataset: Path = 
         assert import_movements(db, dataset).rejected == []
     sfx = uuid.uuid4().hex[:5]
     emails = {r: f"{r.lower()}{sfx}@eval.example" for r in ROLES}
-    logins = {r: users.create_user(name, emails[r], PASSWORD, f"{r} Person", r) for r in ROLES}
+    logins = {r: users.create_user(name, emails[r], PASSWORD, f"{r} Tester", r) for r in ROLES}
     # the organisation's own people with the approver role get a login under their own address
     approver_codes = {  # Apex has a Manager where it had approvers: either decides what a chain asks of an approver
         r["user_code"] for r in rows("master", "user_role", dataset) if r["role"] in ("approver", "manager")

@@ -139,7 +139,7 @@ def person(world: Any, role: str) -> dict[str, str]:
     user_id = world.logins.get(role)
     if user_id is None:
         address = f"{role.lower()}.{uuid.uuid4().hex[:6]}@eval.example"
-        user_id = users.create_user(world.slug, address, lib.PASSWORD, f"{role} Person", role)
+        user_id = users.create_user(world.slug, address, lib.PASSWORD, f"{role} Tester", role)
         world.logins[role] = user_id
         world.emails[role] = address
         world.db.commit()
