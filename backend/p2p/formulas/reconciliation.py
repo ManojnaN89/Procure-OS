@@ -47,19 +47,28 @@ def _oldest_open(events: Sequence[Event], covered: Decimal) -> date | None:
     return None
 
 
+def _after_credit(billed: Decimal, credit: Decimal, received: Decimal) -> Decimal:
+    """What stays invoiced once credit notes (a negative sum) pay back the part billed above what was received."""
+    return billed + max(credit, -max(billed - received, ZERO))
+
+
 def position(receipts: Iterable[Event], invoices: Iterable[Event], as_of: date) -> Position:
     """An order line on a date: the value received against the value invoiced, each counting only what happened by then.
 
     The open value is aged from the oldest receipt (or invoice) it still includes, first in first out.
     """
     got = [e for e in receipts if e.on <= as_of]
-    billed = [e for e in invoices if e.on <= as_of]
+    billed = [e for e in invoices if e.on <= as_of and e.value >= 0]
+    credits = [e for e in invoices if e.on <= as_of and e.value < 0]
     received = sum((e.value for e in got), ZERO)
-    invoiced = sum((e.value for e in billed), ZERO)
+    received_qty = sum((e.qty for e in got), ZERO)
+    # Like the match: a credit note never re-opens what was accepted, it only pays back what was billed above it.
+    invoiced = _after_credit(sum((e.value for e in billed), ZERO), sum((e.value for e in credits), ZERO), received)
+    invoiced_qty = _after_credit(sum((e.qty for e in billed), ZERO), sum((e.qty for e in credits), ZERO), received_qty)
     gap = received - invoiced
     since = _oldest_open(got, invoiced) if gap > 0 else _oldest_open(billed, received) if gap < 0 else None
     return Position(
-        sum((e.qty for e in got), ZERO), sum((e.qty for e in billed), ZERO), received, invoiced,
+        received_qty, invoiced_qty, received, invoiced,
         max(gap, ZERO), max(-gap, ZERO), since, (as_of - since).days if since else None,
     )  # fmt: skip
 
