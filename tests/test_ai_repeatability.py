@@ -2,7 +2,7 @@
 
 import json
 import runpy
-from contextlib import nullcontext
+from contextlib import AbstractContextManager, nullcontext
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -45,8 +45,14 @@ class MemorySession:
         self.responses: dict[str, dict[str, Any]] = {}
         self.outcomes: list[str] = []
 
-    def execute(self, statement: Any, params: dict[str, Any]) -> Any:
+    def begin_nested(self) -> AbstractContextManager[None]:
+        return nullcontext()
+
+    def execute(self, statement: Any, params: dict[str, Any] | None = None) -> Any:
         sql = str(statement)
+        if sql.startswith("select distinct"):  # the company's sensitive values (masking): this one has none
+            return SimpleNamespace(scalars=lambda: iter(()))
+        assert params is not None
         if sql.startswith("select response from model_cache"):
             return SimpleNamespace(scalar=lambda: self.responses.get(params["h"]))
         if sql.startswith("insert into model_cache"):
