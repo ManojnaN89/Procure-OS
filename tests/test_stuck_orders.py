@@ -288,8 +288,21 @@ def test_undoing_an_automatic_order_gives_its_lines_back_to_the_buyer_to_source_
     # then the line is the buyer's again with a way forward: a task, a manual decision and the Source again button
     assert undone["status"] == "undone"
     assert sourcing.declined_lines(shop, request) == [1]
-    (task,) = shop.execute(text("select assignee, payload from task where kind = 'source_again'")).all()
-    assert task[0] == buyer and task[1]["po_no"] == no and task[1]["link"] == f"#/requisitions/{request}"
+    # exactly one open task for the buyer: Source again, carrying which order, who undid it and why
+    mine = shop.execute(
+        text("select id, kind, title, payload from task where assignee = :b and status in ('open', 'overdue')"),
+        {"b": buyer},
+    ).all()
+    assert [t[1] for t in mine] == ["source_again"], mine
+    (task,) = mine
+    assert no in task[2] and "Wrong supplier for this part" in task[2]
+    assert task[3]["po_no"] == no and task[3]["link"] == f"#/requisitions/{request}"
+    assert task[3]["reason"] == "Wrong supplier for this part" and task[3]["undone_by"]
+    assert (
+        shop.execute(text("select task_id from autopilot_po_release where po_no = :n"), {"n": no}).scalar_one()
+        == task[0]
+    )
+    assert shop.execute(text("select count(*) from task where kind = 'autopilot_undo'")).scalar_one() == 0
     method = shop.execute(
         text("select method from sourcing_decision where request_no = :n"), {"n": request}
     ).scalar_one()

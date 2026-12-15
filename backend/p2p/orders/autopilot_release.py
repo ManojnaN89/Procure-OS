@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from p2p.agents import autonomy, autopilot, autopilot_capacity, autopilot_feedback
 from p2p.agents.autopilot_policy import business_date, lock_switch, policy_in_force, require_tenant
 from p2p.approvals import budget, budget_periods, rules
-from p2p.approvals.workflow import org_code_of
+from p2p.approvals.workflow import name_of, org_code_of
 from p2p.erp import freshness
 from p2p.formulas.calendar import IST
 from p2p.formulas.orders import approval_value
@@ -805,41 +805,24 @@ def undo_release(
             tasks.cancel_task(writer, int(row["task_id"]), int(actor.id), reason=reason.strip())
         writer.commit()
     assignee = notifications.login_of(db, tenant, po["buyer"]) or int(actor.id)
+    undone_by = name_of(db, org_code_of(db, int(actor.id)))
+    if handed_back:
+        # one task for the buyer: the lines are theirs again, and it carries who undid the order and why
+        kind, title = "source_again", f"Source again: {po_no} was undone by {undone_by} ({reason.strip()})"
+        payload: dict[str, Any] = {
+            "po_no": po_no, "version": version, "reason": reason.strip(), "undone_by": undone_by,
+            "lines": [[n, ln] for n, ln in handed_back], "rfq_nos": [], "link": f"#/requisitions/{handed_back[0][0]}",
+        }  # fmt: skip
+        case_key = f"source-again:{po_no}"
+    else:  # nothing to source again (the lines are on a quotation request): the buyer reviews the undo
+        kind, title = "autopilot_undo", f"Review undone purchase {po_no}"
+        payload = {"po_no": po_no, "version": version, "reason": reason.strip(), "undone_by": undone_by}
+        case_key = f"autopilot-undo:{po_no}:{version}"
     with Session(db.connection(), join_transaction_mode="create_savepoint") as task_db:
         task = tasks.create_task(
-            task_db,
-            tenant,
-            kind="autopilot_undo",
-            title=f"Review undone purchase {po_no}",
-            assignee=assignee,
-            sla_hours=workflow._sla_hours(db),
-            actor=actor,
-            email=False,
-            payload={"po_no": po_no, "version": version, "reason": reason.strip()},
-            now=now,
-            case_key=f"autopilot-undo:{po_no}:{version}",
-            step="buying",
-        )
-    if handed_back:
-        with Session(db.connection(), join_transaction_mode="create_savepoint") as again_db:
-            tasks.create_task(
-                again_db,
-                tenant,
-                kind="source_again",
-                title=f"Source again: {po_no} was undone ({reason.strip()})"[:200],
-                assignee=assignee,
-                sla_hours=workflow._sla_hours(db),
-                actor=actor,
-                email=False,
-                payload={
-                    "po_no": po_no,
-                    "lines": [[n, ln] for n, ln in handed_back],
-                    "rfq_nos": [],
-                    "link": f"#/requisitions/{handed_back[0][0]}",
-                },
-                now=now,
-                case_key=f"source-again:{po_no}",
-            )
+            task_db, tenant, kind=kind, title=title[:200], assignee=assignee, sla_hours=workflow._sla_hours(db),
+            actor=actor, email=False, payload=payload, now=now, case_key=case_key, step="buying",
+        )  # fmt: skip
     db.execute(
         text("""
         update autopilot_po_release set state = 'undone', undo_actor = :by, undo_reason = :reason,
