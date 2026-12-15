@@ -276,6 +276,21 @@ def test_a_code_for_another_invoice_number_than_the_page_prints_is_flagged_for_a
     assert draft["proposal"]["invoice_number"] == spec.number  # the page as printed, not the code's number
 
 
+def test_a_code_that_disagrees_with_the_page_does_not_put_its_irn_on_the_draft(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
+    po_no, _ = _goods(ledger)
+    spec = _spec(po_no)
+    other_day = date(2026, 11, 7)  # the page prints 06/11/2026; only the date differs, so no other check fires
+    code = docs.qr_array(
+        docs.qr_text(spec, doc_date=other_day, irn=einvoice.irn_of(spec.gstin, other_day, "INV", spec.number))
+    )
+    gw, provider = _gateway(_says(spec))
+
+    draft = _draft(ledger, _read(ledger, docs.pdf(docs.text_lines(spec), code), gw))
+
+    assert draft["status"] == "needs_person" and "the invoice date 07 Nov 2026" in draft["problems"][0]
+    assert draft["proposal"]["irn"] is None  # the code's IRN is another invoice's
+
+
 def test_a_code_with_another_total_date_or_supplier_gstin_than_the_page_is_flagged_without_a_model() -> None:
     spec = _spec(None)
     code = einvoice.parse_qr_text(docs.qr_text(spec))

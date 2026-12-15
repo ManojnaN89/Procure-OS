@@ -721,6 +721,8 @@ def draft_from_reading(
     qr: einvoice.EInvoice | None,
     source: str,
     pool: list[Candidate],
+    *,
+    page_agrees: bool = True,
 ) -> Draft:
     d = Draft(
         supplier_code=supplier,
@@ -749,15 +751,19 @@ def draft_from_reading(
         if amount:
             d.charges.append({"type": kind, "amount": str(amount), "rate": None})
     if qr is not None:
+        disagreed = not page_agrees
         if qr.doc_no and reading.invoice_number and _norm(qr.doc_no) != _norm(reading.invoice_number):
             d.problems.append(
                 f"the invoice number {reading.invoice_number} differs from the one in the QR code, {qr.doc_no}"
             )
+            disagreed = True
         if qr.total is not None and reading.total is not None and abs(qr.total - reading.total) > D("1.00"):
             d.problems.append(f"the total {reading.total} differs from the QR code's {qr.total}")
+            disagreed = True
         if qr.seller_gstin and d.supplier_gstin and qr.seller_gstin != d.supplier_gstin:
             d.problems.append("the supplier GSTIN printed differs from the one in the QR code")
-        if not d.irn and qr.irn:
+            disagreed = True
+        if not d.irn and qr.irn and not disagreed:  # a code that disagrees with the page may be another invoice's
             d.irn = qr.irn
     doc_pos = list(
         dict.fromkeys(
@@ -971,14 +977,14 @@ def read_document(
             reading = answer
             if draft is None:
                 merged, checks = merge_reading(answer, source_text[: step.MAX_SOURCE_CHARS], pool)
-                draft = draft_from_reading(db, supplier, merged, qr, source_text, pool)
+                draft = draft_from_reading(db, supplier, merged, qr, source_text, pool, page_agrees=not off_page)
                 draft.checks, draft.read_by = checks, "model" if answer else "text"
                 path, confidence = ("model" if answer else "none"), answer.confidence if answer else None
             draft.problems[:0] = [_not_reliable(answer, draft, outcome.failures), *draft.checks.values()]
         else:
             reading, path = outcome.value, "model"
             confidence = reading.confidence
-            draft = draft_from_reading(db, supplier, reading, qr, source_text, pool)
+            draft = draft_from_reading(db, supplier, reading, qr, source_text, pool, page_agrees=not off_page)
     else:
         confidence = 1.0
     if off_page:
