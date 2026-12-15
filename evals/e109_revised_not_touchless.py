@@ -34,9 +34,13 @@ REVISION_TEXT = "the order was changed after approval: a person approves it"
 
 def run(ctx: Any) -> Outcome:
     env.forget_tenants(PREFIX)
+    b.DEMO_AUTOPILOT = False  # written for the person-confirmed flow: the Autopilot of the demo company is off
+    b.DEMO_TIERS = True  # it needs a Purchase Manager above the buyer (tiers.py): Apex has one Manager
     try:
         return _run(ctx)
     finally:
+        b.DEMO_AUTOPILOT = True
+        b.DEMO_TIERS = False
         env.forget_tenants(PREFIX)
 
 
