@@ -279,9 +279,7 @@ def test_an_emailed_answer_from_a_sender_the_server_could_not_confirm_is_read_an
     assert quote_no == f"{rfq}-S1-R2"
 
 
-def _held_from_unconfirmed_email(
-    shop: Session, outbox: Outbox
-) -> tuple[str, dict[str, Any]]:
+def _held_from_unconfirmed_email(shop: Session, outbox: Outbox) -> tuple[str, dict[str, Any]]:
     rfq = _opening_quote(shop, outbox)
     offer = _send(shop, rfq)
     mail = _emailed_answer(shop, rfq, "{}")
@@ -291,12 +289,7 @@ def _held_from_unconfirmed_email(
 
 
 def _sender_tasks(shop: Session) -> list[str]:
-    return [
-        r[0]
-        for r in shop.execute(
-            text("select status from task where kind = 'quote_sender_check'")
-        )
-    ]
+    return [r[0] for r in shop.execute(text("select status from task where kind = 'quote_sender_check'"))]
 
 
 def test_a_portal_answer_replaces_an_answer_held_only_because_its_email_sender_was_not_confirmed(
@@ -312,17 +305,11 @@ def test_a_portal_answer_replaces_an_answer_held_only_because_its_email_sender_w
     # Then the portal answer is entered, the held one is set aside (audited) and the buyer's task ends
     assert quote_no == f"{rfq}-S1-R2"
     (done,) = negotiations.history(shop, rfq, TODAY)
-    assert (
-        done["status"] == "revise"
-        and done["response_prices"] == {"1": "170.00"}
-        and done["proposed_terms"] is None
-    )
+    assert done["status"] == "revise" and done["response_prices"] == {"1": "170.00"} and done["proposed_terms"] is None
     assert _sender_tasks(shop) == ["done"]
     assert (
         shop.execute(
-            text(
-                "select count(*) from audit_event where action = 'rfq.counter_offer.unverified_answer_replaced'"
-            )
+            text("select count(*) from audit_event where action = 'rfq.counter_offer.unverified_answer_replaced'")
         ).scalar_one()
         == 1
     )
@@ -349,12 +336,7 @@ def test_a_buyer_rejecting_an_answer_from_an_unconfirmed_sender_leaves_the_offer
 ) -> None:
     rfq, offer = _held_from_unconfirmed_email(shop, outbox)
 
-    assert (
-        negotiation_review.decide(
-            shop, rfq, offer["id"], "reject", "", sod.user(_sender(shop)), NOW
-        )
-        is None
-    )
+    assert negotiation_review.decide(shop, rfq, offer["id"], "reject", "", sod.user(_sender(shop)), NOW) is None
     shop.commit()
 
     (open_offer,) = negotiations.history(shop, rfq, TODAY)
@@ -362,25 +344,17 @@ def test_a_buyer_rejecting_an_answer_from_an_unconfirmed_sender_leaves_the_offer
     assert _sender_tasks(shop) == ["done"]
     assert (
         shop.execute(
-            text(
-                "select count(*) from audit_event where action = 'rfq.counter_offer.terms_reject'"
-            )
+            text("select count(*) from audit_event where action = 'rfq.counter_offer.terms_reject'")
         ).scalar_one()
         == 1
     )
-    assert (
-        _respond(shop, rfq, offer["id"], "accept") == f"{rfq}-S1-R2"
-    )  # the supplier's own answer still goes in
+    assert _respond(shop, rfq, offer["id"], "accept") == f"{rfq}-S1-R2"  # the supplier's own answer still goes in
 
 
-def test_a_price_rise_held_from_a_confirmed_sender_still_uses_up_the_answer(
-    shop: Session, outbox: Outbox
-) -> None:
+def test_a_price_rise_held_from_a_confirmed_sender_still_uses_up_the_answer(shop: Session, outbox: Outbox) -> None:
     rfq = _opening_quote(shop, outbox)
     offer = _send(shop, rfq)
-    assert (
-        _respond(shop, rfq, offer["id"], "revise", price="250.00") is None
-    )  # a rise: held for the buyer
+    assert _respond(shop, rfq, offer["id"], "revise", price="250.00") is None  # a rise: held for the buyer
 
     with pytest.raises(negotiations.NegotiationError, match="already has a response"):
         _respond(shop, rfq, offer["id"], "revise", price="170.00")
