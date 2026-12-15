@@ -9,6 +9,7 @@ from test_mrp_service import (  # noqa: F401 - company and world are the fixture
     LOC,
     ORDER,
     PART_A,
+    PART_B,
     SHARED,
     World,
     _guard_setting,
@@ -57,7 +58,15 @@ def test_the_page_estimates_routes_and_prices_each_buy_line(world: World) -> Non
     values = [D(str(ln["estimate_value"])) for ln in detail["lines"] if "route" in ln]  # type: ignore[attr-defined, union-attr]
     assert len(values) == buying["lines"] == 3  # type: ignore[index]
     assert D(buying["total"]) == sum(values)  # type: ignore[index]
-    assert buying["rfq"]["lines"] == 3 and buying["rfq"]["count"] == 1  # type: ignore[index]
+    # parts A and B were bought on the supplier's order here, and the loaded history of the old system gives that supplier
+    # a delivery record: both are safe direct reorders; only the shared part, with no price paid, goes to quotation
+    assert buying["direct"]["lines"] == 2 and buying["direct"]["value"] == "5200.00"  # type: ignore[index]
+    assert buying["rfq"]["lines"] == 1 and buying["rfq"]["count"] == 1  # type: ignore[index]
+    assert {ln["item_code"]: ln["route"]["kind"] for ln in detail["lines"] if "route" in ln} == {  # type: ignore[index, attr-defined, union-attr]
+        PART_A: "reorder",
+        PART_B: "reorder",
+        SHARED: "rfq",
+    }
     assert buying["rfq"]["basis"] == "one RFQ per category, as sourcing groups them"  # type: ignore[index]
     # the one order carries all three parts and their whole value
     (order,) = detail["run_orders"]  # type: ignore[misc]
