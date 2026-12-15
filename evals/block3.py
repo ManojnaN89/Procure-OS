@@ -1051,7 +1051,7 @@ class Co3(s2.Co):
         body.setdefault("effective_from", AS_OF.isoformat())
         for path in RULE_PATHS:
             asked, done = self.d22(path, body, method="POST")
-            if asked.status_code == 202 and done is not None and done.status_code == 200:
+            if self.took_effect(asked, done):  # applied at once (D60), or asked and approved
                 return "api"
             if asked.status_code not in (404, 405):
                 break
@@ -1160,7 +1160,10 @@ class Co3(s2.Co):
         line is put on CC-MNT as the company's owner before it is submitted (setup, not a rule under test)."""
         from sqlalchemy import text
 
-        asker = next(c for c, u in sorted(self.people.items()) if "production" in (u.get("designation") or "").lower())
+        asker = next(  # the four-role Apex has no production head: Operations asks
+            (c for c, u in sorted(self.people.items()) if "production" in (u.get("designation") or "").lower()),
+            self.holders("requester")[0],
+        )
         price = D(next(r for r in self.rows("master", "item") if r["code"] == "SV-01")["standard_price"])
         with b.on_day(on):
             r = self.call(asker, "POST", "/api/requisitions", {"lines": [{"item_code": "SV-01", "qty": "1"}],
