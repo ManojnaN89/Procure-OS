@@ -132,6 +132,7 @@ from p2p.requests import (
 from p2p.requests import structure as request_structure
 from p2p.sourcing import autopilot_buying, award_approval, line_scope, price_history, quote_sheet, replies, rfq_document
 from p2p.sourcing import documents as supplier_documents
+from p2p.sourcing import jobs as sourcing_jobs
 from p2p.sourcing import prospects as rfq_prospects
 from p2p.sourcing import service as sourcing
 from p2p.suppliers import scoring
@@ -1782,6 +1783,7 @@ def source_requisition(
     except sourcing.SourcingError as exc:
         db.rollback()
         raise HTTPException(409, str(exc)) from None
+    sourcing_jobs.start_daily_jobs(ctx.slug)  # a company where the buyer chooses starts its daily jobs here
     summary = sourcing.summary(result)
     if again:  # lines a supplier declined went to quotation again
         summary["rfqs"] = [*summary["rfqs"], *again]
