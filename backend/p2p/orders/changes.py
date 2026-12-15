@@ -815,6 +815,18 @@ def revise(
     return _after_revision(db, tenant, po, user_id, why, made, approved_change, supplier_asked, change_id, seen_version)
 
 
+def _held_by_autopilot(db: Session, po: dict[str, Any]) -> bool:
+    """A draft Autopilot holds or stopped: a revision makes its release stale, so the new version needs its own."""
+    return po["status"] == "draft" and bool(
+        db.execute(
+            text(
+                "select 1 from autopilot_po_release where po_no = :n and version = :v and state in ('held', 'stopped')"
+            ),
+            {"n": po["no"], "v": po["version"]},
+        ).first()
+    )
+
+
 def _revise(
     db: Session,
     po: dict[str, Any],
@@ -913,7 +925,11 @@ def _revise(
     )
     # a material change goes for approval again; so does any change while approval is under way, so that the approval
     # is of this version and never waits for someone who has just become one of the order's makers (C1)
-    reapprove = not carried and ((bool(material) and po["status"] != "draft") or po["status"] == "submitted")
+    reapprove = not carried and (
+        (bool(material) and po["status"] != "draft")
+        or po["status"] == "submitted"
+        or _held_by_autopilot(db, po)  # its release would go stale: the new version is prepared again
+    )
     db.execute(
         text(
             "insert into po_revision (po_no, version, changed_by, reason, changes, total_before, total_after, reapproval, "

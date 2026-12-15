@@ -2,12 +2,15 @@
 Autopilot-issued order, the too-few-quotes stop after the Manager agreed the award, a declined order's lines sourced
 again, and the undone order that stays on the Autopilot activity page."""
 
-from datetime import datetime, time
+import json
+from datetime import date, datetime, time, timedelta
 
 import pytest
+from confirmation_support import send_p
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.orm import Session
+from supplier_answer_support import answer
 from test_orders import TODAY, _headers, _logins, _quote, _sent_rfq, shop  # noqa: F401 - fixtures
 from test_sourcing import Outbox, db, outbox  # noqa: F401 - fixtures
 
@@ -16,9 +19,89 @@ from p2p.formulas.calendar import IST
 from p2p.main import app
 from p2p.orders import autopilot_release, quotes
 from p2p.orders import service as ordering
+from p2p.platform import outbox as delivery
 from p2p.platform import proposals, sod
 
 client = TestClient(app)
+
+
+def _decide(shop: Session, user: int, change: int) -> dict[str, object]:
+    got = client.post(
+        f"/api/supplier-changes/{change}/decide",
+        json={"accept": True},
+        headers=_headers(shop.info["slug"], user, "Buyer"),
+    )
+    shop.rollback()
+    assert got.status_code == 200, got.text
+    return dict(got.json())
+
+
+def _autopilot_sent(shop: Session, po_no: str) -> None:
+    """The order was issued and sent by Autopilot (as in the overnight run): its release says so."""
+    shop.execute(text("update autopilot_policy_version set enabled = true, autopilot_limit = 500000"))
+    shop.execute(text("insert into gl_account (code, name) values ('AP-GL', 'Materials')"))
+    shop.execute(
+        text("insert into cost_centre (code, name, location_code, active) values ('AP-CC', 'Plant', 'WH-BLR', true)")
+    )
+    for period in ("2026-11", "2026-12"):
+        shop.execute(
+            text(
+                "insert into budget (cost_centre_code, gl_code, period, amount, version, policy) "
+                "values ('AP-CC', 'AP-GL', :p, 10000000, 1, 'block')"
+            ),
+            {"p": period},
+        )
+    shop.execute(text("update request_line set gl_code = 'AP-GL', cost_centre_code = 'AP-CC'"))
+    shop.execute(text("update po_line set est_price = unit_price"))
+    now = datetime.combine(date(2026, 11, 23), time(10), IST)
+    shop.execute(
+        text(
+            "insert into autopilot_po_release (po_no, version, case_keys, basis, policy_revision, drafted_at, "
+            "available_at, state) values (:n, 1, array['request:R-P'], cast(:b as jsonb), 1, :at, :at, 'sent')"
+        ),
+        {
+            "n": po_no,
+            "b": json.dumps({"comparison": [], "selected": [], "override_reason": None, "route": []}),
+            "at": now,
+        },
+    )
+    shop.commit()
+
+
+def test_two_date_changes_accepted_on_an_autopilot_order_end_in_one_live_release_and_a_sent_version(
+    shop: Session,
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    # given an order Autopilot issued, and the supplier asks for later dates on two lines (both material)
+    po_no, logins, token = send_p(shop, outbox)
+    _autopilot_sent(shop, po_no)
+    got = answer(client, outbox.sent, token, {"action": "change", "date_1": "2026-12-16", "date_3": "2026-12-23"})
+    assert got.status_code == 200, got.text
+    shop.rollback()
+    first, third = [int(r[0]) for r in shop.execute(text("select id from po_change order by po_line_no"))]
+
+    # when the buyer accepts both
+    _decide(shop, logins["buyer"], first)
+    _decide(shop, logins["buyer"], third)
+
+    # then the order is not left as a bare draft: its current version has a live release, or a person's approval
+    version, status = shop.execute(text("select version, status from po where no = :n"), {"n": po_no}).one()
+    release = autopilot_release.find(shop, po_no, int(version))
+    assert release is not None and release["state"] in {"held", "awaiting_approval"}, (status, release)
+
+    # and when its undo window has passed Autopilot issues the new version and the supplier gets it
+    assert release is not None and release["state"] == "held" and status == "draft"
+    outbox.sent.clear()
+    later = release["available_at"] + timedelta(minutes=1)
+    shown = autopilot_release.release_due(shop, shop.info["slug"], po_no, int(version), now=later)
+    assert shown.state == "releasing"
+    message = shop.execute(
+        text("select intent_ref from autopilot_buying_intent where channel = 'mail' and po_no = :n"), {"n": po_no}
+    ).scalar_one()
+    shop.rollback()
+    assert delivery.deliver(shop, message, shop.info["slug"], now=later) == "sent"
+    assert [m["to"] for m in outbox.sent] == ["s1@supplier.example"]
+    assert "(version 3)" in outbox.sent[0]["subject"]
 
 
 def _budget(shop: Session) -> None:
