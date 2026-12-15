@@ -367,7 +367,7 @@ def reminders(ctx, world, out: Outcome) -> None:
     if stray:
         out.find("high", f"reminders went to suppliers that replied or declined, or were miscounted: {stray[:2]}")
     mails = [m for m in box.sent if m["subject"].startswith("Reminder")]
-    if any(not m["reply_to"].startswith(f"rfq+{rfq}@") for m in mails):
+    if any(not m["reply_to"].startswith(f"rfq+{rfq}+") for m in mails):
         out.find("high", "a reminder does not carry the RFQ's reply address, so an answer would not be linked")
 
 
