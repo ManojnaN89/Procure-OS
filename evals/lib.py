@@ -217,6 +217,16 @@ def build_world(prefix: str = "ev", *, with_stock: bool = True, dataset: Path = 
     return World(name, db, logins, emails, org_logins, round(time.monotonic() - started, 2))
 
 
+def go_live(world: World) -> World:
+    """Demand files load only at cutover or after go-live (D-04): a bare eval company goes live as a demo company does."""
+    from p2p.platform import audit, company_state
+
+    company_state.move(
+        world.slug, "live", actor=audit.SYSTEM, reason="eval company made from its dataset", path="demo"
+    )
+    return world
+
+
 @contextlib.contextmanager
 def owner_session(slug: str) -> Iterator[Session]:
     """A session on a company's database as its owner (the app never signs in as the owner): for an eval that does what
@@ -237,6 +247,23 @@ def timed(fn: Callable[[], Any]) -> tuple[Any, float]:
 
 def pct(part: float, whole: float) -> float:
     return round(100 * part / whole, 2) if whole else 100.0
+
+
+def _run_code(db: Session, run: str, uid: int) -> str | None:
+    """The one-time code a small company's run needs whatever its value (one finance person signs): asked for, and read
+    from the mail it sends. None when the run needs none."""
+    from p2p.invoices import runs
+
+    if not runs.needs_signoff_code(db, dict(db.execute(text("select * from payment_run where no = :r"), {"r": run}).mappings().one())):
+        return None
+    box, saved = Outbox(), mail.send_email
+    mail.send_email = box.send_email  # type: ignore[assignment]
+    try:
+        runs.send_code(db, run, uid)
+        db.commit()
+    finally:
+        mail.send_email = saved  # type: ignore[assignment]
+    return next((str(m["body"]).split("code is ")[1][:6] for m in reversed(box.sent) if "code is" in str(m.get("body"))), None)
 
 
 def approve_run(world: World, run: str) -> None:
@@ -263,7 +290,7 @@ def approve_run(world: World, run: str) -> None:
             if step is None:
                 break
             uid = world.org_login(str(step["approver"]))
-            runs.approve_step(db, run, uid, None)
+            runs.approve_step(db, run, uid, _run_code(db, run, uid))
             db.commit()
         if db.execute(text("select status from payment_run where no = :r"), {"r": run}).scalar_one() != "approved":
             raise AssertionError(f"{run} was not approved by the people its rule names")

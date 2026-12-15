@@ -74,16 +74,16 @@ def run(ctx) -> Outcome:
     if actuals() != wanted_actuals:
         out.find("high", f"D-10 did not leave one receipt actual at the order price: {actuals()}, expected {wanted_actuals}")
     box = lib.capture_mail()
-    made = client.post("/api/payment-runs", json={"run_date": str(lib.TODAY), "window_days": 365},
+    made = client.post("/api/payment-runs", json={"run_date": str(lib.TODAY), "window_days": 60},
                        headers=b.person(world, "Finance"))
     if made.status_code != 200:
         out.find("high", f"the run could not be proposed: {made.status_code} {made.text[:200]}")
         return out
     run_no = made.json().get("run")
-    client.post(f"/api/payment-runs/{run_no}/code", json={}, headers=b.org_login(world, "U09"))
+    client.post(f"/api/payment-runs/{run_no}/code", json={}, headers=b.org_login(world, "U05"))
     code = next((str(m["body"]).split("code is ")[1][:6] for m in reversed(box.sent) if "code is" in str(m.get("body"))), None)
     approved = client.post(f"/api/payment-runs/{run_no}/approve", json={"code": code},
-                           headers=b.org_login(world, "U09"))
+                           headers=b.org_login(world, "U05"))
     if approved.status_code != 200:
         out.find("high", f"the run could not be approved with its code: {approved.status_code} {approved.text[:200]}")
         return out
@@ -99,7 +99,7 @@ def run(ctx) -> Outcome:
     approver_records = client.post(
         f"/api/payments/{payment}/record",
         data={"utr": "HDFC26122400000101", "value_date": str(lib.TODAY)},
-        headers=b.org_login(world, "U09"),
+        headers=b.org_login(world, "U05"),
     )
     if approver_records.status_code != 403:
         out.find("high", f"the run's approver recorded its payment: {approver_records.status_code}")

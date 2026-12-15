@@ -662,6 +662,9 @@ def receive(
         if ln.get("rejected"):
             row["qty_rejected"] = str(ln["rejected"])
             row["reject_reason"] = ln.get("reason") or "Damaged in transit"
+        if ln.get("refused"):  # delivered above the tolerance and left on the dock, with its reason
+            row["qty_refused"] = str(ln["refused"])
+            row["refused_reason"] = ln.get("refused_reason") or "Above the order and its tolerance"
         if ln.get("rejected_serials"):
             row["rejected_serials"] = list(ln["rejected_serials"])
         if ln.get("serials"):
@@ -688,6 +691,9 @@ def inspect(
         if ln.get("rejected"):
             row["qty_rejected"] = str(ln["rejected"])
             row["reason"] = ln.get("reason") or "Out of specification"
+        if ln.get("refused"):  # delivered above the tolerance and left on the dock, with its reason
+            row["qty_refused"] = str(ln["refused"])
+            row["refused_reason"] = ln.get("refused_reason") or "Above the order and its tolerance"
         if ln.get("rejected_serials"):
             row["rejected_serials"] = list(ln["rejected_serials"])
         body["lines"].append(row)

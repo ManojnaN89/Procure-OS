@@ -11,6 +11,7 @@ once are both live.
 
 import re
 import threading
+from datetime import date
 
 from typing import Any
 
@@ -65,6 +66,7 @@ def run(ctx) -> Outcome:
 
     def bill(number: str, *, on: str = "2026-11-23", type_: str = "invoice", irn: str | None = None,
              supplier_code: str = "SUP-010", ref: str | None = None) -> Any:
+        b.at(b.day(on))  # an invoice cannot be dated after the business day
         body: dict = {
             "kind": "non_po", "supplier_code": supplier_code, "number": number, "date": on,
             "category_code": "UTL", "cost_centre_code": "CC-ADM", "documents": [{"id": copy, "kind": "copy"}],
@@ -138,6 +140,7 @@ def run(ctx) -> Outcome:
     # ---- D2: two entries at once ----
     def race(number: str) -> list[tuple[int, str]]:
         answers: list[tuple[int, str]] = []
+        b.at(date(2026, 11, 24))
 
         def go(tag: str) -> None:
             with TestClient(app) as own:

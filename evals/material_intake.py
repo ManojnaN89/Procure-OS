@@ -173,8 +173,9 @@ def _confirm(
         requests += made
         if done["status"] not in ("confirmed", "corrected"):
             problems.append(f"the store check for {mr_no} is {done['status']}, not confirmed")
-        if len(made) > 1:
-            problems.append(f"confirming {mr_no} raised {made}, more than one shortfall request")
+        new = done.get("created_requests", made)  # a line combined into an earlier request touches it, makes nothing new
+        if len(new) > 1:
+            problems.append(f"confirming {mr_no} raised {new}, more than one shortfall request")
     return requests, problems
 
 
@@ -210,6 +211,9 @@ def submit_drafts(
 
     problems: list[str] = []
     for no in request_nos:
+        status = db.execute(text("select status from request where no = :n"), {"n": no}).scalar()
+        if status not in ("draft", "returned"):  # the system sent it itself (a request it makes needs no approval)
+            continue
         try:
             workflow.submit(db, slug, no, user(actor_user_id))
         except Exception as exc:  # noqa: BLE001 - the eval reports the service's refusal
@@ -236,9 +240,10 @@ def confirm_one(
         problems.append(
             f"the store check for {mr_no} is {done['status']}, not confirmed"
         )
-    if len(requests) > 1:
+    new = done.get("created_requests", requests)  # a line combined into an earlier request makes nothing new
+    if len(new) > 1:
         problems.append(
-            f"confirming {mr_no} raised {requests}, more than one shortfall request"
+            f"confirming {mr_no} raised {new}, more than one shortfall request"
         )
     return requests, problems
 

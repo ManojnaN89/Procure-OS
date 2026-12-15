@@ -85,7 +85,7 @@ def run(ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
     if not (lib.DATASET / "inputs" / "production_order.csv").is_file():
         out.notes.append(f"{lib.DATASET.name} has no production orders: nothing to check")
         return out
-    world = lib.build_world("e47")
+    world = lib.go_live(lib.build_world("e47"))
     db = world.db
     client = TestClient(app)
     store = world.headers("Store")

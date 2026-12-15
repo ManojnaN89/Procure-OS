@@ -320,8 +320,9 @@ class Oracle6(f.Oracle5):
         """(subject, body up to the company name). The company may be named by its legal or short name."""
         contact = self.contacts[supplier]["name"]
         subject = f"Closing date extended: request for quotation {rfq}"
-        body = (f"Dear {contact}, the closing date of our request for quotation {rfq} is now {long_date(new)}. If you "
-                "have not quoted yet, please reply by then. A quote you have sent stands unless you revise it. Regards, "
+        # the fixed words of the product's extension mail (4 Dec): the revised date is in its "Quote by:" line
+        body = (f"Dear {contact}, The closing date of our request for quotation {rfq} has changed. Please use the "
+                "revised deadline below. A quote you have sent stands unless you revise it. Regards, "
                 "Procurement,")  # fmt: skip
         return subject, body
 

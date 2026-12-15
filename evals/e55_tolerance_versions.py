@@ -12,8 +12,8 @@ disagree is blocked.
 The whole history of the main demo company is replayed with `as_of = received_on`, each verdict compared with the
 dataset's answer key and each version with the oracle; the invoices whose verdict flips between version 1 and 2 must flip
 exactly at 1 Jul 2026; two copies of one bearings order are invoiced 3% over the accepted quantity on 30 Jun and 1 Jul;
-an administrator proposes version 3 from tomorrow (the second administrator approves it, the maker cannot, a start in the
-past or before the latest start is refused, a second change waits behind the first), and re-matching past invoices keeps
+an administrator changes a tolerance from tomorrow (it applies at once, D60: no second administrator; a start in the
+past or before the latest start is refused), and re-matching past invoices keeps
 their result and version; an invoice received tomorrow is judged under version 3; the audit row carries `tolerance vN`;
 Brightwave's version 3 (1 Jan 2027, IT hardware rupee tolerance 1000) is not used on 31 Dec; each company sees only its
 own versions. Two broken rules (the latest version instead of the dated one; the version not stored) must be told apart.
@@ -39,7 +39,7 @@ TITLE = "Tolerance versions: each match records the version in force on the day 
 REQUIREMENT = (
     "Task 3.2, D-17, X1 rules 6-7: tolerances are versioned as a set from a date; an invoice is judged under the version "
     "in force on its received_on and the match stores that version (match row, invoice, audit 'tolerance vN'); a re-match "
-    "after a later version gives the same result and version; a change waits for a second administrator and starts today "
+    "after a later version gives the same result and version; one administrator's change applies at once and starts today "
     "or later, never before the latest start; one company never sees another's versions"
 )
 
@@ -570,10 +570,10 @@ def _run(ctx: lib.Ctx, cleanup: ExitStack) -> Outcome:  # noqa: C901 - one scena
 
     r = put("price_pct", {"value": "1.00", "effective_from": TOMORROW.isoformat()})
     body = js(r)
-    pid = body.get("proposal_id")
+    # D60 (15 Dec): one administrator's setting change applies at once, with no second administrator
     check(
-        r.status_code == 202 and body.get("status") == "waiting" and pid,
-        f"proposing version 3 answered {r.status_code} {r.text[:200]}",
+        r.status_code == 200 and body.get("status") == "applied",
+        f"changing price_pct answered {r.status_code} {r.text[:200]}, expected 200 applied (D60)",
     )
     v2_price = tol.value(PREV, "price_pct", "ANY")
 
@@ -582,58 +582,11 @@ def _run(ctx: lib.Ctx, cleanup: ExitStack) -> Outcome:  # noqa: C901 - one scena
         return x.get("value") if isinstance(x, dict) else x
 
     check(D(shown(body.get("old")) or -1) == v2_price and D(shown(body.get("new")) or -1) == D("1.00"),
-          f"the proposal shows old {body.get('old')} new {body.get('new')}; expected old {v2_price} (v2) and new 1.00", "medium")  # fmt: skip
+          f"the change shows old {body.get('old')} new {body.get('new')}; expected old {v2_price} (v2) and new 1.00", "medium")  # fmt: skip
     check(
-        len(versions(h["admin"])) == len(before),
-        "a version was added before the second administrator approved",
+        len(versions(h["admin"])) == len(before) + 1,
+        "the change did not add a version at once",
     )
-    second = put(
-        "qty_pct", {"value": "1.00", "effective_from": TOMORROW.isoformat()}, "admin2"
-    )
-    out.metrics["a second tolerance change while one waits"] = second.status_code
-    # owner decision 10 (22 Nov 2026): the tolerance set is one setting, so a change to any other key while one waits
-    # is refused too; a second change to the same key is checked below.
-    check(
-        second.status_code == 409,
-        f"a qty_pct change while a price_pct change waits answered {second.status_code}, expected 409 (decision 10)",
-    )
-    if second.status_code == 202:
-        late = js(second).get("proposal_id")
-        if late:
-            client.post(
-                f"/api/admin/proposals/{late}/reject",
-                json={"reason": "E55: not this case"},
-                headers=h["admin"],
-            )
-    same = put(
-        "price_pct", {"value": "1.50", "effective_from": TOMORROW.isoformat()}, "admin2"
-    )
-    out.metrics["a second change to the same tolerance while one waits"] = (
-        same.status_code
-    )
-    check(
-        same.status_code == 409,
-        f"a second price_pct change while one waits answered {same.status_code}, expected 409",
-    )
-    if pid:
-        own = client.post(
-            f"/api/admin/proposals/{pid}/approve", json={}, headers=h["admin"]
-        )
-        check(
-            own.status_code == 403,
-            f"the maker approved their own tolerance change ({own.status_code})",
-        )
-        check(
-            len(versions(h["admin"])) == len(before),
-            "the maker's refused approval added a version",
-        )
-        done = client.post(
-            f"/api/admin/proposals/{pid}/approve", json={}, headers=h["admin2"]
-        )
-        check(
-            done.status_code == 200,
-            f"the second administrator's approval answered {done.status_code} {done.text[:200]}",
-        )
     after = {int(v["version"]): v for v in versions(h["admin"])}
     v3 = after.get(NEW)
     if check(v3 is not None, f"no version 3 after approval: {sorted(after)}"):
@@ -648,12 +601,13 @@ def _run(ctx: lib.Ctx, cleanup: ExitStack) -> Outcome:  # noqa: C901 - one scena
         )
         check(got3 == want3, f"version 3 is not version 2 with price_pct 1.00: {got3}")
         check(
-            str(after[PREV].get("effective_to")) == lib.TODAY.isoformat(),
-            f"version {PREV} ends {after[PREV].get('effective_to')}, expected {lib.TODAY}",
+            str(after[PREV].get("effective_to")) == (TOMORROW - timedelta(days=1)).isoformat(),
+            f"version {PREV} ends {after[PREV].get('effective_to')}, expected {TOMORROW - timedelta(days=1)}",
         )
         check(
-            int(pick(after[PREV], "version")) == PREV and bool(after[PREV].get("in_force")),
-            f"version {PREV} should still be in force today",
+            int(pick(after[PREV], "version")) == PREV
+            and bool(after[PREV].get("in_force")) == (next(v.start for v in tol.versions if v.number == PREV) <= lib.TODAY),
+            f"version {PREV} is in force today only if it has started: {after[PREV].get('in_force')}",
             "medium",
         )
         early = put(
@@ -663,7 +617,7 @@ def _run(ctx: lib.Ctx, cleanup: ExitStack) -> Outcome:  # noqa: C901 - one scena
             early.status_code == 422,
             f"a start today, before the latest version's start ({TOMORROW}), answered {early.status_code}",
         )
-        tol.versions[-1].end = lib.TODAY  # the oracle learns version 3 as approved
+        tol.versions[-1].end = TOMORROW - timedelta(days=1)  # the oracle learns the new version
         tol.versions.append(Version(NEW, TOMORROW, None))
         tol.values[NEW] = want3
 
@@ -745,13 +699,13 @@ def _run(ctx: lib.Ctx, cleanup: ExitStack) -> Outcome:  # noqa: C901 - one scena
             f"{done.result} v{list(stored)}"
         )
         check(
-            list(stored) == [3],
-            f"an invoice received {TOMORROW} stored version {stored}, expected 3",
+            list(stored) == [NEW],
+            f"an invoice received {TOMORROW} stored version {stored}, expected {NEW}",
         )
         trail = [a["rule_version"] for a in _audit(db, "invoice.match", done.no)]
         check(
-            bool(trail) and trail[-1] == "tolerance v3; match rules 2",
-            f"{done.no}: audit rule_version {trail}, expected 'tolerance v3; match rules 2'",
+            bool(trail) and trail[-1] == f"tolerance v{NEW}; match rules 2",
+            f"{done.no}: audit rule_version {trail}, expected 'tolerance v{NEW}; match rules 2'",
         )
 
     # ---- 5. Brightwave: version 3 waits for 1 Jan 2027; each company sees only its own versions ----------------------

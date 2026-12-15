@@ -4,10 +4,10 @@ Independence: written from the block 3 spec (sections 4.3, 4.6, 9, 10), the plan
 (`block3.Budgets`) reads `master/budget.csv` and adds the approved adjustments itself: the budget of CC-MNT 5240 from
 April to December 2026 before and after.
 
-Scenario (Apex Pumps, 7 December 2026): setup gives the Director (U09) the Finance role through the setup API (one
-administrator asks, the other approves). Finance (U05) proposes a supplement of Rs 50,000 to CC-MNT 5240 for 2026-12:
+Scenario (Apex Pumps, 7 December 2026): setup gives the Manager (U07) the Finance role through the setup API (one
+administrator's change applies at once, D60). Finance (U05) proposes a supplement of Rs 50,000 to CC-MNT 5240 for 2026-12:
 201 pending, no budget row yet; U05 approving it -> 403, the buyer -> 403, Brightwave's director cannot approve it and
-its finance person does not list it; U09 approves: one `budget` row of kind adjustment, +50,000.00, with the reason and
+its finance person does not list it; the Manager (U07) approves: one `budget` row of kind adjustment, +50,000.00, with the reason and
 the proposal id; the CC-MNT 5240 budget in the variance and in a request's check rises by exactly 50,000; audit
 `budget.adjust`. A transfer of Rs 10,000 from CC-MNT 5240 to CC-MNT 1430 makes two rows that sum to 0. Refusals (422):
 amount 0 or below, no reason, both or neither holder, unknown GL, a locked month. Ends with a tenant check.
@@ -64,7 +64,8 @@ def _run(ctx: Any) -> Outcome:  # one story, told in order
     with b3.day(b3.LOCK_DAY):
         # setup: a second holder of budget.manage
         asked, done = apex.d22(f"/api/setup/people/{apex.user_id(second)}/roles", {"role": "Finance"}, method="POST")
-        check(done is not None and done.status_code == 200, f"setup: giving {second} the Finance role: "
+        # D60 (15 Dec): one administrator's setup change applies at once, so there is no second answer
+        check(apex.took_effect(asked, done), f"setup: giving {second} the Finance role: "
               f"{asked.status_code} {asked.text[:150]} / {getattr(done, 'status_code', None)}", "medium")  # fmt: skip
         apex.relogin(second)
         req = _request(check, apex)
@@ -173,7 +174,7 @@ def _request(check: b.Checker, co: b3.Co3) -> str | None:
     """A submitted SV-01 request on CC-MNT (5240), so a budget check shows the CC-MNT 5240 group."""
     from sqlalchemy import text
 
-    asker = next(c for c, u in sorted(co.people.items()) if "production" in (u.get("designation") or "").lower())
+    asker = next(c for c, u in sorted(co.people.items()) if "operations" in (u.get("designation") or "").lower())
     r = co.call(asker, "POST", "/api/requisitions", {"lines": [{"item_code": "SV-01", "qty": "1"}],
                 "need_by": "2026-12-21", "location": b3.CKN, "reason": "eval: calibration"})  # fmt: skip
     no = js(r).get("id")

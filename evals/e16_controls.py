@@ -7,6 +7,7 @@ from decimal import Decimal
 from fractions import Fraction
 
 import ai_harness as h
+import budget_oracle
 import lib
 import pipeline
 from ai_cases import Item, items_for_cases
@@ -142,7 +143,9 @@ def budget(ctx, world, out: Outcome) -> None:
     lines = rows("master", "budget")
     pairs = sorted({(r["cost_centre_code"], r["gl_code"]) for r in lines if not r["project_code"] and r["cost_centre_code"]})
     rng = random.Random(17)
-    first, last = "2026-04", TODAY.strftime("%Y-%m")
+    # decision 12: a budget counts from 1 April to the end of the company's budget period (the dataset's own setting)
+    basis = next((r["value"] for r in rows("master", "setting") if r["key"] == "budget_period"), "month")
+    first, last = "2026-04", budget_oracle.last_period(basis, TODAY)
     location = rows("master", "location")[0]["code"]
     n_cases = 30 if ctx.quick else 80
     bad: list[str] = []

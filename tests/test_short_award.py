@@ -181,6 +181,22 @@ def test_approving_a_proposal_whose_line_was_awarded_since_closes_it_without_a_5
     assert db_.execute(text("select count(*) from award where rfq_no = :n"), {"n": rfq}).scalar_one() == 1
 
 
+def test_a_lapsed_award_no_longer_holds_its_line_against_a_new_proposal(short: tuple[Session, str]) -> None:
+    db_, rfq = short
+    order_setup(db_)
+    first = _propose(db_, rfq, tenant=db_.info["slug"])
+    payload = dict(db_.execute(text("select payload from proposal where id = :i"), {"i": first}).scalar_one())
+    proposals.approve(db_, first, db_.info["director"])
+    assert "already has a supplier selected" in str(short_award.stale_reason(db_, payload))
+
+    # the quote expired before the order was made: the award lapsed and the RFQ went back out
+    db_.execute(text("update award set lapsed_at = now() where rfq_no = :n"), {"n": rfq})
+    db_.execute(text("update rfq set status = 'sent' where no = :n"), {"n": rfq})
+    db_.commit()
+
+    assert short_award.stale_reason(db_, payload) is None
+
+
 def test_the_inbox_row_names_the_rfq_the_supplier_and_the_amount(short: tuple[Session, str]) -> None:
     db_, rfq = short
     pid = _propose(db_, rfq)

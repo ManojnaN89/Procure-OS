@@ -67,6 +67,8 @@ def run(ctx) -> Outcome:
             "buyer_gstin": b.default_gstin(),
             "lines": [],
             "taxable": "1000.00", "cgst": "90.00", "sgst": "90.00", "total": "1180.00",
+            # an e-invoice supplier's credit note carries its IRN too
+            **({"irn": ("PKCN0001" * 8)} if b.supplier("SUP-004").get("e_invoice_applicable") == "true" else {}),
         },
         headers=b.person(world, "AP"),
     )
@@ -78,7 +80,8 @@ def run(ctx) -> Outcome:
     db.expire_all()
     state = b.one(world, "select status from invoice where no = :n", n=note_no)
     if state not in ("received", "approved"):
-        out.find("high", f"the credit note is {state}")
+        why = b.one(world, "select block_reason from invoice where no = :n", n=note_no)
+        out.find("high", f"the credit note is {state}: {why}")
     if state == "received":
         own = client.post(f"/api/invoices/{note_no}/approve", json={}, headers=b.person(world, "AP"))
         if own.status_code != 403:
@@ -87,7 +90,7 @@ def run(ctx) -> Outcome:
         if approved.status_code != 200:
             out.find("high", f"finance could not approve the note: {approved.status_code} {approved.text[:200]}")
     box = lib.capture_mail()
-    made = client.post("/api/payment-runs", json={"run_date": str(lib.TODAY), "window_days": 365},
+    made = client.post("/api/payment-runs", json={"run_date": str(lib.TODAY), "window_days": 60},
                        headers=b.person(world, "Finance"))
     if made.status_code != 200:
         out.find("high", f"the run could not be proposed: {made.status_code} {made.text[:200]}")

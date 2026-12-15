@@ -70,7 +70,7 @@ def run(ctx) -> Outcome:
 
     def propose() -> None:
         with TestClient(app) as own:
-            resp = own.post("/api/payment-runs", json={"run_date": str(lib.TODAY), "window_days": 365},
+            resp = own.post("/api/payment-runs", json={"run_date": str(lib.TODAY), "window_days": 60},
                             headers=b.person(world, "Finance"))
             answers.append((resp.status_code, resp.text[:160]))
 
@@ -95,10 +95,12 @@ def run(ctx) -> Outcome:
         return out
     run_no = runs[0]
     total_before = D(b.one(world, "select total from payment_run where no = :n", n=run_no))
+    # Apex has no director: the payment_run rows in force on the pinned day (PAY-01, up to 5,00,000) name the finance role,
+    # which is Anil Mehta (U05) there
     rejected = client.post(f"/api/payment-runs/{run_no}/reject", json={"reason": "check the supplier first"},
-                           headers=b.org_login(world, "U09"))
+                           headers=b.org_login(world, "U05"))
     if rejected.status_code != 200:
-        out.find("high", f"the director could not reject the run: {rejected.status_code} {rejected.text[:200]}")
+        out.find("high", f"the run's approver could not reject the run: {rejected.status_code} {rejected.text[:200]}")
     else:
         db.expire_all()
         state = b.one(world, "select status from payment_run where no = :n", n=run_no)
@@ -110,7 +112,7 @@ def run(ctx) -> Outcome:
         payments = b.all_rows(world, "select status from payment where run_no = :r", r=run_no)
         if payments and any(p[0] != "cancelled" for p in payments):
             out.find("high", f"the rejected run's payments are {payments}, not all cancelled")
-        again = client.post("/api/payment-runs", json={"run_date": str(lib.TODAY), "window_days": 365},
+        again = client.post("/api/payment-runs", json={"run_date": str(lib.TODAY), "window_days": 60},
                             headers=b.person(world, "Finance"))
         if again.status_code != 200:
             out.find("high", f"after a rejected run nothing could be proposed again: {again.status_code} {again.text[:160]}")
