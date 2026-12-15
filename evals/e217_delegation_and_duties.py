@@ -41,7 +41,7 @@ def _run(ctx: lib.Ctx) -> Outcome:
     out = Outcome(True)
     check = Checker(out)
     lib.capture_mail()
-    co = Company.make("e217", "apex")
+    co = Company.make("e217", "apex", autopilot=False)
     today = lib.TODAY
     tomorrow, later = (
         today.replace(day=today.day + 1),
@@ -53,10 +53,19 @@ def _run(ctx: lib.Ctx) -> Outcome:
     email = co.email(name)
     uid = users.create_user(co.slug, email, PASSWORD, "Deputy", "Requester")
     users.grant_role(co.slug, uid, "Store", location=SANAND)
-    co.db.execute(text("update org_user set email = :e where code = 'U11'"), {"e": email})
+    # Apex has five people: the login's person (U11) is one more of the organisation, at Chakan like Operations
+    co.db.execute(
+        text(
+            "insert into org_user (code, employee_no, name, designation, email, phone, department_code, location_code, "
+            "manager_code, approval_limit, notify_by, active) select 'U11', 'EMP0011', 'Deputy at Sanand', designation, "
+            ":e, '+91 00000 00011', department_code, location_code, manager_code, 0, notify_by, true "
+            "from org_user where code = 'U01'"
+        ),
+        {"e": email},
+    )
     co.db.commit()
-    store = co.holders("store")[0]
-    requesting = co.holders("requester")
+    store = (co.holders("store") or co.holders("operations"))[0]  # Apex: Operations keeps the store
+    requesting = co.holders("requester") or co.holders("operations")
     requester = next((who for who in requesting if co.people[who]["code"] == "U01"), requesting[0])
 
     def name_deputy(who: str, person: str, start, end, covers) -> object:
@@ -136,7 +145,7 @@ def _run(ctx: lib.Ctx) -> Outcome:
     )
     if done.status_code == 200:
         check(
-            js(done).get("on_behalf_of") == "U02",
+            js(done).get("on_behalf_of") == co.people[store]["code"],
             f"the confirmation does not say whose it was: {js(done)}",
         )
         check(
@@ -145,7 +154,7 @@ def _run(ctx: lib.Ctx) -> Outcome:
         )
         row = co.one("select after from audit_event where action = 'stock_check.confirm' order by id desc limit 1")
         check(
-            isinstance(row, dict) and row.get("on_behalf_of") == "U02",
+            isinstance(row, dict) and row.get("on_behalf_of") == co.people[store]["code"],
             f"the audit row says {row}",
         )
     out.metrics["a deputy's confirmation"] = f"{no}: {done.status_code}"
@@ -209,7 +218,7 @@ def _run(ctx: lib.Ctx) -> Outcome:
         )
         row = co.one("select after from audit_event where action = 'request.withdraw' order by id desc limit 1")
         check(
-            isinstance(row, dict) and row.get("on_behalf_of") == "U01",
+            isinstance(row, dict) and row.get("on_behalf_of") == co.people[requester]["code"],
             f"the audit row says {row}",
         )
         out.metrics["a deputy's withdraw"] = f"{no_req}: {taken.status_code}"
@@ -220,13 +229,15 @@ def _run(ctx: lib.Ctx) -> Outcome:
         "the demo company fails the duties check before anything is planted",
     )
 
+    # Apex lets the match rule approve a clean invoice (clean_match_approver = rule): the rule holds that duty, so the
+    # people who must differ are the four others (requester, approver, receiver and payer)
     def one_holder_of_two() -> None:
-        """As the owner: invoice approval and payment are one person, and nobody else may do either."""
+        """As the owner: receiving and payment are one person, and nobody else may do either."""
         with lib.owner_session(co.slug) as owner:
-            owner.execute(text("delete from role_permission where action in ('invoice.approve', 'payment.approve')"))
+            owner.execute(text("delete from role_permission where action in ('grn.create', 'payment.approve')"))
             owner.execute(
                 text(
-                    "insert into role_permission (role, action) values ('AllFive', 'invoice.approve'), "
+                    "insert into role_permission (role, action) values ('AllFive', 'grn.create'), "
                     "('AllFive', 'payment.approve') on conflict do nothing"
                 )
             )
@@ -237,11 +248,11 @@ def _run(ctx: lib.Ctx) -> Outcome:
             owner.commit()
 
     def a_second_holder() -> None:
-        """As the owner: Finance approves invoices and pays again, so the two duties are two people."""
+        """As the owner: Operations receives and Finance pays again, so the two duties are two people."""
         with lib.owner_session(co.slug) as owner:
             owner.execute(
                 text(
-                    "insert into role_permission (role, action) values ('Finance', 'invoice.approve'), "
+                    "insert into role_permission (role, action) values ('Operations', 'grn.create'), "
                     "('Finance', 'payment.approve') on conflict do nothing"
                 )
             )
@@ -256,7 +267,7 @@ def _run(ctx: lib.Ctx) -> Outcome:
             f"one person holding two duties is not a blocker: {sorted(failed(planted))}",
         )
         check(
-            "no five different people" in " ".join(said),
+            "no four different people" in " ".join(said),
             f"the duties problem is {said}",
         )
         if said:

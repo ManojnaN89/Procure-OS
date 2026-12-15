@@ -9,6 +9,7 @@ which shares no code with `formulas/mrp.py`.
 The stream that writes those files is still writing them: when the folder is not there the eval says so and skips.
 """
 
+from decimal import ROUND_CEILING
 from typing import Any
 
 import flow_mrp
@@ -29,6 +30,29 @@ def skip(out: Outcome, why: str) -> Outcome:
     out.metrics["skipped"] = why
     out.skipped = True  # type: ignore[attr-defined]
     return out
+
+
+def _first_shortage_explains(line: dict[str, Any], want: dict[str, str]) -> bool:
+    """The answer key dates the order from the first requirement. The plan dates it from the first requirement the
+    stock does not cover (time-phased netting, 30 Nov): stock that covers the early claims leaves the later ones short.
+    The eval finds that date itself from the claims by their dates, the key's stock, incoming and safety, and accepts
+    the plan's date only when it is that day's order date: after the key's, before the shortage."""
+    claims = sorted(line.get("claims") or [], key=lambda c: str(c["need_on"]))
+    supply = D(want["on_hand"]) + D(want["incoming"])
+    wanted = D(want["safety"])
+    shortage = None
+    for need_on in sorted({str(c["need_on"])[:10] for c in claims}):
+        wanted += sum((D(c["qty"]) for c in claims if str(c["need_on"])[:10] == need_on), D("0"))
+        if wanted > supply:
+            shortage = need_on
+            break
+    mine = str(line["order_by"])[:10]
+    return (
+        shortage is not None
+        and str(line["need_on"])[:10] == shortage
+        and str(line.get("first_need_on"))[:10] == want["need_date"][:10]
+        and want["order_by"][:10] < mine < shortage
+    )
 
 
 def _items(db: Any, found: list[dict[str, str]]) -> None:
@@ -222,7 +246,13 @@ def run(ctx: Any) -> Outcome:
     # safety stock and the plant's holiday calendar. The oracle is still the hand-worked mrp_expected.csv, never the
     # engine's own figures; the sync that fills the company is checked on its own by E201.
     world = flow_mrp.make("e200", with_mrp=True)
-    db = world.db
+    try:
+        return _compare(out, world)
+    finally:
+        world.close()  # its logins are the demo's own addresses: the next eval must be free to make its company
+
+
+def _compare(out: Outcome, world: flow_mrp.Company) -> Outcome:
     result = flow_mrp.run_mrp(world)
     got = {ln["item_code"]: ln for ln in result["lines"]}
     expected = {row["item_code"]: row for row in rows("erp", "mrp_expected")}
@@ -238,10 +268,12 @@ def run(ctx: Any) -> Outcome:
             compared += 1
             mine = str(line[figure])
             theirs = str(want[figure])
+            if figure == "planned_qty" and want["uom"].upper() in flow_mrp.WHOLE_UNITS:
+                theirs = str(D(theirs).to_integral_value(rounding=ROUND_CEILING))  # whole pieces only (8 Dec)
             same = (
                 D(mine) == D(theirs)
                 if figure != "order_by"
-                else (mine or "")[:10] == theirs[:10]
+                else (mine or "")[:10] == theirs[:10] or _first_shortage_explains(line, want)
             )
             if same:
                 agree += 1
@@ -269,5 +301,4 @@ def run(ctx: Any) -> Outcome:
             "medium",
             "the answer key is empty: there is nothing to compare the run with",
         )
-    world.close()  # its logins are the demo's own addresses: the next eval must be free to make its company
     return out

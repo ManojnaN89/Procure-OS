@@ -7,6 +7,7 @@ Checked through the two endpoints side by side (an independent comparison: neith
 arithmetic of its own counts, a gap planted through the admin API, and what each role may read.
 """
 
+import json
 import uuid
 
 import env
@@ -145,14 +146,20 @@ def _run(ctx: lib.Ctx) -> Outcome:
             f"{area.get('code')}: blocked is {area.get('blocked')}",
         )
 
-    # a gap planted through the admin API shows at once, and clearing it clears the checklist
+    # a gap shows at once, and clearing it clears the checklist. A setting an administrator changes applies at once
+    # (D60), so nothing new waits; what can still wait is a change queued before D60: planted as the row it left.
     open_before = int(db.execute(text("select count(*) from audit_event")).scalar_one())
-    asked = client.put(
-        "/api/setup/policies/combine_window_days",
-        json={"value": "9", "reason": "eval: plant a waiting change"},
-        headers=heads["admin"],
+    waiting = int(
+        db.execute(
+            text(
+                "insert into proposal (action, summary, payload, proposed_by_type, proposed_by_id, risk, "
+                "required_permission) values ('setup.change', 'eval: a change queued before D60', "
+                "cast(:p as jsonb), 'user', '1', 'medium', 'setup.manage') returning id"
+            ),
+            {"p": json.dumps({"area": "policy", "key": "combine_window_days", "value": "9"})},
+        ).scalar_one()
     )
-    check(asked.status_code == 202, f"the policy change answered {asked.status_code}")
+    db.commit()
     planted = next(
         (a for a in checklist().get("areas", []) if a.get("code") == "pending_changes"),
         {},
@@ -165,13 +172,8 @@ def _run(ctx: lib.Ctx) -> Outcome:
         "pending_changes" in [c.get("code") for c in readiness().get("checks", []) if not c.get("ok")],
         "readiness does not see the planted change",
     )
-    if asked.status_code == 202:
-        pid = int(asked.json()["proposal_id"])
-        client.post(
-            f"/api/admin/proposals/{pid}/reject",
-            json={"reason": "eval"},
-            headers=heads["admin2"],
-        )
+    db.execute(text("update proposal set status = 'rejected' where id = :i"), {"i": waiting})
+    db.commit()
     cleared = next(
         (a for a in checklist().get("areas", []) if a.get("code") == "pending_changes"),
         {},

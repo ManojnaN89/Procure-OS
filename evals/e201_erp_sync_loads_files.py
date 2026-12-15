@@ -18,6 +18,8 @@ import lib
 from lib import Outcome
 from sqlalchemy import text
 
+from p2p.formulas.calendar import business_now
+
 ID = "E201"
 TITLE = "An ERP sync loads exactly the dataset's files, and a second sync adds nothing"
 REQUIREMENT = (
@@ -56,7 +58,9 @@ def _run(out: Outcome, company: flow_mrp.Company) -> None:
     stock_rows, pos, plan = files["stock_on_hand"], files["open_pos"], files["production_plan"]
 
     # ---- given: the masters and the history are loaded; the ERP's own data is not ------------------------------
-    for table in ("bom", "bom_line", "erp_connection", "erp_sync_run", "erp_sync_record", "mrp_run", "mrp_line"):
+    # (the demo reset already loads the plant's bills of materials from the same file for its production orders, so
+    # `bom` is not empty; what the ERP's own tables hold is nothing yet)
+    for table in ("erp_connection", "erp_sync_run", "erp_sync_record", "mrp_run", "mrp_line"):
         flow_mrp.check(
             out, _count(db, table) == 0, f"before the sync {table} should be empty, it has {_count(db, table)}"
         )
@@ -64,7 +68,7 @@ def _run(out: Outcome, company: flow_mrp.Company) -> None:
 
     # ---- when: the administrator syncs the simulated ERP ------------------------------------------------------
     admin = company.login("admin")
-    connection = erp_sync.ensure_connection(db, user(admin), dataset=lib.DATASET)
+    connection = erp_sync.ensure_connection(db, user(admin), dataset=lib.DATASET, exported_at=business_now())
     result = erp_sync.sync(db, user(admin), connection_id=connection)
     counts = result["counts"]
 
@@ -255,7 +259,7 @@ def _run(out: Outcome, company: flow_mrp.Company) -> None:
         and again["counts"]["stock"]["updated"] == len(stock_rows)  # "the shelf already agrees" is an update (d086abf)
         and again["counts"]["open_po"]["updated"] == len(pos)
         and again["counts"]["production_plan"]["updated"] == len(plan)
-        and all(c["rejected"] == 0 for c in again["counts"].values()),
+        and all(c["rejected"] == 0 for c in again["counts_by_entity"].values()),
         f"the second sync's counts are not every row reported again: {again['counts']}",
     )
     flow_mrp.check(
@@ -269,8 +273,8 @@ def _run(out: Outcome, company: flow_mrp.Company) -> None:
         "open orders": len(pos),
         "plan orders": len(plan),
         "sync records": sum(wanted.values()),
-        "first sync": {e: f"{c['loaded']}+{c['updated']}" for e, c in counts.items()},
-        "second sync": {e: f"{c['loaded']}+{c['updated']}" for e, c in again["counts"].items()},
+        "first sync": {e: f"{c['loaded']}+{c['updated']}" for e, c in result["counts_by_entity"].items()},
+        "second sync": {e: f"{c['loaded']}+{c['updated']}" for e, c in again["counts_by_entity"].items()},
     }
     out.notes.append(
         "The plain demo reset already imports the dataset's inputs/ demand, so PRO-CKN-2627-00001 and PRO-CKN-2627-00002 are in production_order "

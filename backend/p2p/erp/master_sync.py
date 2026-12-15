@@ -181,7 +181,14 @@ def _identity(db: Session, item: dict[str, Any], key: str, system: str) -> tuple
                 "duplicate"
             )
         return found, None
-    similar = external_ref.similar(db, "item", item["name"], exclude=item["code"])
+    similar = set(external_ref.similar(db, "item", item["name"], exclude=item["code"]))
+    similar.update(  # an item the ERP renamed is known by its name now, not only by the one its key first came with
+        str(code)
+        for code in db.execute(
+            text("select code from item where lower(name) = lower(:n) and code <> :c"),
+            {"n": item["name"].strip(), "c": item["code"]},
+        ).scalars()
+    )
     if similar:
         return item["code"], f"the name matches {', '.join(sorted(similar))}: check they are not the same item"
     return item["code"], None

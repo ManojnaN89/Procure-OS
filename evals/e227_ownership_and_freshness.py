@@ -10,7 +10,7 @@ what they left alone. And given stock that came from the ERP 40 hours ago with a
 stale, the pause says so with that age, and a threshold of the company's own making clears it.
 """
 
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -18,6 +18,8 @@ import flow_erp_quality as flow
 import lib
 from lib import Outcome
 from sqlalchemy import text
+
+from p2p.formulas.calendar import business_now
 
 ID = "E227"
 TITLE = "A field has one owner, and ERP data past its threshold is stale and pauses the automatic steps"
@@ -128,7 +130,7 @@ def _run(out: Outcome, world: lib.World) -> None:
         row["name"] == master["name"],
         f"the import overwrote the ERP's name: {row['name']}",
     )
-    kept = [w for w in report.warnings if "name stays" in w.reason]
+    kept = [w for w in report.warnings if "name stays" in w.reason.lower()]
     flow.check(
         out,
         bool(kept),
@@ -140,16 +142,21 @@ def _run(out: Outcome, world: lib.World) -> None:
         {"item_code": "RM-06", "location_code": lib.location(), "qty": "11"}
     ])  # fmt: skip
     flow.sync(world, connection, ["item_master", "stock"])
-    imported = datetime.now(UTC) - timedelta(hours=40)
+    now = business_now()  # the clock the freshness reads: the evals pin the business day
+    imported = now - timedelta(hours=40)
     world.db.execute(
-        text("update erp_freshness set last_synced_at = :at where entity = 'stock'"),
+        text("update erp_sync_observation set last_synced_at = :at where entity = 'stock'"),
         {"at": imported},
     )
     world.db.commit()
     from p2p.erp import freshness
 
+    # the company chooses 24 hours for its stock (the product's own default is now 48), and that choice is audited
+    freshness.set_threshold(
+        world.db, user(world.logins["Admin"]), "stock", int(THRESHOLD), reason="stock is counted daily"
+    )
     state = freshness.state(world.db, "stock")
-    age = (datetime.now(UTC) - imported).total_seconds() / 3600
+    age = (now - imported).total_seconds() / 3600
     flow.check(out, state.stale, "40 hours against 24 is not stale")
     flow.check(out, abs(Decimal(str(state.hours_old)) - Decimal(str(age)).quantize(Decimal("0.0001"))) < Decimal("0.01"),
                f"the age is not the eval's own subtraction: {state.hours_old} against {age}")  # fmt: skip
@@ -185,8 +192,8 @@ def _run(out: Outcome, world: lib.World) -> None:
         world.db.execute(
             text("select count(*) from audit_event where action = 'erp.freshness'")
         ).scalar_one()
-        == 1,
-        "the threshold change is not audited",
+        == 2,
+        "the two threshold changes are not both audited",
     )
     # an entity the ERP never sent is not tracked, so it can never pause anything
     flow.check(

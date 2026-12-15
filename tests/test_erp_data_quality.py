@@ -124,6 +124,21 @@ def test_the_erps_own_key_is_the_same_item_every_time(shop: Shop) -> None:
     assert shop.db.execute(text("select count(*) from item")).scalar() == 3
 
 
+def test_a_new_key_with_the_name_an_item_was_renamed_to_may_be_the_same_item(shop: Shop) -> None:
+    first = {**ITEMS[2], "external_key": "K-100"}
+    _files(shop.folder, items=[first])
+    shop.sync(entities=["item_master"])
+    renamed = "Bearing 6206, sealed"
+    _files(shop.folder, items=[{**first, "name": renamed}])
+    shop.sync(entities=["item_master"])
+    # the item is called by its new name now: a new key arriving with that name may be the same thing
+    _files(shop.folder, items=[{**ITEMS[2], "name": renamed, "code": "RM-06B", "external_key": "K-200"}])
+    looks_new = shop.sync(entities=["item_master"])
+    assert looks_new["counts"]["item_master"]["loaded"] == 1
+    note = sync.run_detail(shop.db, looks_new["run_id"])["records"][-1]["reason"]
+    assert "the name matches RM-06: check they are not the same item" in note
+
+
 def test_the_erps_number_for_a_document_we_posted_is_our_order(shop: Shop) -> None:
     shop.taxed()
     _files(shop.folder, pos=OPEN_POS)

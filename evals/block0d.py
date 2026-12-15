@@ -260,9 +260,14 @@ class Company:
     people: dict[str, dict[str, str]] = field(default_factory=dict)  # login name -> master user row
 
     @classmethod
-    def make(cls, prefix: str, profile: str = "apex", *, state: str | None = "setup") -> "Company":
+    def make(
+        cls, prefix: str, profile: str = "apex", *, state: str | None = "setup", autopilot: bool = True
+    ) -> "Company":
         """A demo company from its profile. `state="setup"` is the spec's `--state setup` (4.8); None is a plain reset,
-        which the spec says ends live."""
+        which the spec says ends live. `autopilot=False` publishes the Autopilot policy off from the start (the
+        person-confirmed flow, as `block1.Company.reset` does)."""
+        import dataclasses
+
         from fastapi.testclient import TestClient
         from p2p.main import app
         from p2p.platform import demo, routing
@@ -271,10 +276,14 @@ class Company:
         slug = env.slug(prefix)
         folder = Path(tempfile.mkdtemp(prefix=f"{prefix}_"))
         dataset = folder / "dataset"
+        company = demo.company(profile)
+        policy = company.data.get("autopilot_policy")
+        if not autopilot and policy:
+            company = dataclasses.replace(company, data={**company.data, "autopilot_policy": {**policy, "enabled": False}})
         if state is None:
-            demo.reset_company(demo.company(profile), dataset, credentials=None, slug=slug)
+            demo.reset_company(company, dataset, credentials=None, slug=slug)
         else:
-            demo.reset_company(demo.company(profile), dataset, credentials=None, slug=slug, state=state)  # type: ignore[call-arg]
+            demo.reset_company(company, dataset, credentials=None, slug=slug, state=state)  # type: ignore[call-arg]
         people = {u["email"].split("@")[0]: u for u in master(dataset, "user")}
         return cls(slug, profile, dataset, TestClient(app), Session(routing.engine_for(slug)), people)
 

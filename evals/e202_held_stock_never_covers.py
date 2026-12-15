@@ -16,7 +16,7 @@ When MRP runs on the company the demo reset made, then RM-06's line carries exac
 sits in `stock_level` while the other 25 are in `stock_quality_level`.
 """
 
-from decimal import Decimal
+from decimal import ROUND_CEILING, Decimal
 from typing import Any
 
 import flow_mrp
@@ -25,7 +25,7 @@ from lib import Outcome
 from sqlalchemy import text
 
 ID = "E202"
-TITLE = "Quarantine and blocked bearings never cover a need: RM-06 plans 352.6, not 327.6"
+TITLE = "Quarantine and blocked bearings never cover a need: RM-06 needs 352.6 net (353 pieces), not 327.6"
 REQUIREMENT = (
     "ERP -> MRP netting (task 6.4, block 1 spec): usable stock only (quarantine and blocked never cover a need), "
     "safety stock added; RM-06 gross 392.6, usable 60, safety 20 -> planned 352.6"
@@ -108,10 +108,12 @@ def _run(out: Outcome, company: flow_mrp.Company) -> None:
     flow_mrp.check(out, got["gross"] == GROSS, f"{BEARING} gross: platform {line['gross']}, oracle {GROSS}")
     flow_mrp.check(out, got["on_hand"] == USABLE, f"{BEARING} on hand: platform {line['on_hand']}, usable {USABLE}")
     flow_mrp.check(out, got["safety"] == SAFETY, f"{BEARING} safety: platform {line['safety']}, brief {SAFETY}")
+    # bearings are counted in NOS, a whole-piece unit: a planned order is rounded up to whole pieces (8 Dec), the net is not
+    pieces = PLANNED.to_integral_value(rounding=ROUND_CEILING)
     flow_mrp.check(
         out,
-        got["net"] == PLANNED and got["planned_qty"] == PLANNED,
-        f"{BEARING} net/planned: platform {line['net']}/{line['planned_qty']}, oracle {PLANNED}",
+        got["net"] == PLANNED and got["planned_qty"] == pieces,
+        f"{BEARING} net/planned: platform {line['net']}/{line['planned_qty']}, oracle {PLANNED}/{pieces}",
     )
     # the two wrong figures the held stock would produce, stated so a future reader sees what was ruled out
     flow_mrp.check(

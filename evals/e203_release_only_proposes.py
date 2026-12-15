@@ -42,7 +42,7 @@ def run(ctx: Any) -> Outcome:
 def _run(out: Outcome, company: flow_mrp.Company) -> None:
     db = company.db
     expected = {
-        r["item_code"]: (lib.D(r["planned_qty"]), r["need_date"])
+        r["item_code"]: (lib.D(r["planned_qty"]), r["need_date"], r["uom"])
         for r in flow_mrp.erp_rows("mrp_expected")
         if r["make_or_buy"] == "buy" and lib.D(r["planned_qty"]) > 0 and lib.D(r["net"]) > 0
     }
@@ -64,29 +64,35 @@ def _run(out: Outcome, company: flow_mrp.Company) -> None:
     # ---- when the planner releases it -------------------------------------------------------------------------
     released = flow_mrp.release(company, str(run["no"]))
 
-    requirements = {
-        str(r["item_code"]): (str(r["basis"]), Decimal(r["qty"]), r["need_by"].isoformat(), r["mrp_run_id"])
-        for r in db.execute(
-            text(
-                "select item_code, basis, qty, need_by, mrp_run_id from material_requirement "
-                "where id <> all(:old) order by item_code"
-            ),
-            {"old": old_req},
-        ).mappings()
-    }
+    # one requirement per item and production order (each in its own need-by day), so an item has several rows
+    found: dict[str, list[tuple[str, Decimal, str, Any]]] = {}
+    for r in db.execute(
+        text(
+            "select item_code, basis, qty, need_by, mrp_run_id from material_requirement "
+            "where id <> all(:old) order by item_code, need_by"
+        ),
+        {"old": old_req},
+    ).mappings():
+        found.setdefault(str(r["item_code"]), []).append(
+            (str(r["basis"]), Decimal(r["qty"]), r["need_by"].isoformat(), r["mrp_run_id"])
+        )
     flow_mrp.check(
         out,
-        set(requirements) == set(expected) and len(requirements) == len(expected),
-        f"the requirements are for {sorted(requirements)}, the answer key's short bought items are {sorted(expected)}",
+        set(found) == set(expected),
+        f"the requirements are for {sorted(found)}, the answer key's short bought items are {sorted(expected)}",
     )
-    for item, (basis, qty, need, _run_id) in requirements.items():
-        want_qty, want_need = expected.get(item, (Decimal(0), ""))
+    for item, parts in found.items():
+        want_qty, want_need, uom = expected.get(item, (Decimal(0), "", "NOS"))
         flow_mrp.check(
             out,
-            basis == "net" and qty == want_qty and need == want_need,
-            f"{item}: requirement is {basis} {qty} needed {need}; the oracle is net {want_qty} needed {want_need}",
+            all(basis == "net" for basis, *_ in parts)
+            and flow_mrp.key_quantity_ok(want_qty, uom, [qty for _, qty, *_ in parts])
+            and all(need >= want_need for _, _, need, _ in parts),
+            f"{item}: the requirements are {[(basis, str(qty), need) for basis, qty, need, _ in parts]}; the oracle is "
+            f"net {want_qty} ({uom}) needed from {want_need}",
         )
-        flow_mrp.check(out, _run_id is not None, f"{item}: the requirement does not name its MRP run")
+        flow_mrp.check(out, all(run_id is not None for *_, run_id in parts), f"{item}: a requirement does not name its MRP run")
+    requirements = found
 
     # the store has a proposal to look at, not a confirmation
     checks = (
@@ -126,7 +132,9 @@ def _run(out: Outcome, company: flow_mrp.Company) -> None:
         .all()
     )
     flow_mrp.check(
-        out, len(lines) == len(expected), f"the request has {len(lines)} lines, the answer key {len(expected)}"
+        out,
+        len(lines) == sum(len(parts) for parts in requirements.values()),
+        f"the request has {len(lines)} lines, the requirements are {sum(len(p) for p in requirements.values())}",
     )
     for line in lines:
         flow_mrp.check(
@@ -134,11 +142,12 @@ def _run(out: Outcome, company: flow_mrp.Company) -> None:
             Decimal(line["reserved_qty"]) == 0 and Decimal(line["issued_qty"]) == 0,
             f"{line['item_code']}: the release reserved {line['reserved_qty']} or issued {line['issued_qty']}",
         )
-        want_qty = expected.get(str(line["item_code"]), (None,))[0]
+    for item in expected:
+        asked = [Decimal(line["need_qty"]) for line in lines if str(line["item_code"]) == item]
         flow_mrp.check(
             out,
-            Decimal(line["need_qty"]) == want_qty,
-            f"{line['item_code']}: the request asks {line['need_qty']}, the answer key {want_qty}",
+            flow_mrp.key_quantity_ok(expected[item][0], expected[item][2], asked),
+            f"{item}: the request lines ask {[str(q) for q in asked]}, the answer key {expected[item][0]}",
         )
     flow_mrp.check(
         out,
@@ -168,7 +177,7 @@ def _run(out: Outcome, company: flow_mrp.Company) -> None:
 
     out.metrics = {
         "short bought items": len(expected),
-        "requirements": len(requirements),
+        "requirements": sum(len(parts) for parts in requirements.values()),
         "request lines": len(lines),
         "checks": len(checks),
         "check status": str(checks[0]["status"]) if checks else None,

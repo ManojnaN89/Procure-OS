@@ -54,7 +54,16 @@ def _run(ctx: lib.Ctx) -> Outcome:
     uid = users.create_user(co.slug, email, PASSWORD, "Scoped at Chakan", "AP")
     users.grant_role(co.slug, uid, "Store", location=CHAKAN)
     users.grant_role(co.slug, uid, "Requester", location=CHAKAN)
-    co.db.execute(text("update org_user set email = :e where code = 'U11'"), {"e": email})
+    # Apex has five people: the login's person (U11) is one more of the organisation, at Chakan like Operations
+    co.db.execute(
+        text(
+            "insert into org_user (code, employee_no, name, designation, email, phone, department_code, location_code, "
+            "manager_code, approval_limit, notify_by, active) select 'U11', 'EMP0011', 'Scoped at Chakan', designation, "
+            ":e, '+91 00000 00011', department_code, location_code, manager_code, 0, notify_by, true "
+            "from org_user where code = 'U01'"
+        ),
+        {"e": email},
+    )
     co.db.commit()
     co.people[name] = {"code": "U11", "name": "Scoped at Chakan"}
 
@@ -92,7 +101,7 @@ def _run(ctx: lib.Ctx) -> Outcome:
             },
         )
 
-    store = co.holders("store")[0]
+    store = (co.holders("store") or co.holders("operations"))[0]  # Apex: Operations keeps the store
     # the baseline: Sanand is not a store, so even a storekeeper with no limit is refused there - for the place, not the role
     here = issue(store, CHAKAN)
     check(
