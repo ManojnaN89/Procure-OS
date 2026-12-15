@@ -6,7 +6,7 @@ below the reorder point; urgent when nothing usable is free) with the position =
 for stock: an order or request line counts only by the part not bought for a material request; a line with no
 material request counts fully.
 
-Scenario D1 (Apex): T1 (MO-1's request approved and bought: the castings order, bought only for MO-1, is open), then the
+Scenario D1 (Apex): T1 (PRO-CKN-2627-00001's request approved and bought: the castings order, bought only for PRO-CKN-2627-00001, is open), then the
 administrators plan the castings min-max (reorder 20, max 60) through the planning change, then `replenish`: one urgent
 restock request for 60 castings, Rs 39,000, at Chakan (today's code skips it as "already on order"); a second run makes
 nothing; the restock request is then approved and bought, and a third run still makes nothing (a restock order blocks a
@@ -64,12 +64,12 @@ def _run(ctx: Any) -> Outcome:
     bw_before = bw.snapshot2()
     s2.scenario_known(check, co, "D1-restock")
     st, _ = s2.start2(co, check)
-    for no in co.request_of("MO-1"):
+    for no in co.request_of("PRO-CKN-2627-00001"):
         co.approve(no)
     co.source()
     st.mark_buyer(co.with_buyer())
-    found = co.po_of("MO-1", "RM-01")
-    if not check(found is not None, "D1: no castings order for MO-1 after sourcing"):
+    found = co.po_of("PRO-CKN-2627-00001", "RM-01")
+    if not check(found is not None, "D1: no castings order for PRO-CKN-2627-00001 after sourcing"):
         return out
     po = found[0]
     co.advance_po(po)
@@ -77,7 +77,7 @@ def _run(ctx: Any) -> Outcome:
     check(r.status_code == 200, f"D1: the acknowledgement answered {r.status_code}")
     co.confirm_checks()
     asked, approved = co.planning("RM-01", CKN, reorder_policy="minmax", reorder_point="20", max_qty="60")
-    check(asked.status_code == 202 and approved is not None and approved.status_code == 200, f"D1: the planning change "
+    check(co.took_effect(asked, approved), f"D1: the planning change "
           f"answered {asked.status_code} / {getattr(approved, 'status_code', None)}")  # fmt: skip
     plan = co.q("select reorder_policy, reorder_point, max_qty from item_location where item_code = 'RM-01' and "
                 "location_code = :l", l=CKN)  # fmt: skip

@@ -10,7 +10,7 @@ L1), accepted, cut to 100 (not material: mail M2 with L2).
   PDF and of `.../versions/2/pdf` equals M2's; the `document` rows hold the same sha256 (`doc_type` po_version, linked to
   the order); `/versions` gives `document {id, sha256}`; audit `po.version_issued` names the version and sha256; version
   2's text has "version 2", "This version: 23 Nov 2026" and "1,06,790.00".
-When the owner changes `po_terms_template` (the existing two-administrator setting change):
+When the owner changes `po_terms_template` (the existing setting change, applied at once, D60):
 - then both stored PDFs come back unchanged byte for byte and without the new terms; `/pdf` of the issued version 2 is
   the stored one.
 When the buyer moves the need-by to 19 Dec 2026 (material, 5 days from the approved 14 Dec):
@@ -87,13 +87,13 @@ def _run(ctx: Any) -> Outcome:
 
 
 def _set_terms(check: b.Checker, co: t.Co7) -> bool:
-    """The terms template changed by two administrators when the policies API takes the key; otherwise written as the
+    """The terms template changed by an administrator when the policies API takes the key; otherwise written as the
     owner (the capability matrix says the template has no admin screen yet), and the refusal is a low finding: what
     E129 tests is the stored documents, not how the template is changed."""
     import aif
 
     asked, done = co.policy("po_terms_template", NEW_TERMS)
-    if not (asked.status_code == 202 and done is not None and done.status_code == 200):
+    if not co.took_effect(asked, done):  # applied at once for one administrator (D60)
         check(False, f"P2: the policies API does not take po_terms_template ({asked.status_code} {asked.text[:120]}); "
               "the template was written as the owner", "low")  # fmt: skip
         aif.set_org(co, "po_terms_template", NEW_TERMS)

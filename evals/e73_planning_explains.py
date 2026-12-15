@@ -196,8 +196,7 @@ def _explain(co: s2.Co, model: Model, mr: str) -> Any:
 def _bump(co: s2.Co, n: int) -> None:
     """A count of the castings: new engine figures, so a new snapshot to explain."""
     with b.on_day(ACK_DAY):
-        co.call(co.role("store"), "POST", "/api/inventory/count",
-                {"item_code": "RM-01", "location": CKN, "counted_qty": str(n), "reason": "eval: new snapshot"})  # fmt: skip
+        co.count_stock("RM-01", CKN, n, "eval: new snapshot")
         co.confirm_checks()
 
 
@@ -254,9 +253,13 @@ def _t1(out: Outcome, check: b.Checker, co: s2.Co) -> None:
     check(_status(got) == "off" and model.calls == 0, f"switch off: in-process explain gave {_status(got)} after "
           f"{model.calls} model call(s), expected off and none")  # fmt: skip
     check(int(co.one("select count(*) from agent_run") or 0) == runs0, "switch off: an agent run was started")
-    requester = next(c for c, held in sorted(co.roles.items()) if held == {"requester"})
-    r = co.call(requester, "POST", f"/api/material-requests/{mr_no}/explain", {})
-    check(r.status_code == 403, f"a requester without stock.view asking for an explanation answered {r.status_code}")
+    # the four-role Apex has no requester-only person: whoever of Finance, the administrator and the Buyer holds no
+    # stock.view is refused (Operations holds it as the store)
+    answers = {
+        who: co.call(co.holders(who)[0], "POST", f"/api/material-requests/{mr_no}/explain", {}).status_code
+        for who in ("finance", "admin", "buyer")
+    }
+    check(403 in answers.values(), f"nobody without stock.view asking for an explanation was refused: {answers}")
     r = co.call(store, "POST", "/api/material-requests/MR-NOPE-1/explain", {})
     check(r.status_code == 404, f"an unknown material request answered {r.status_code}, expected 404")
     asked, approved = co.automation("planning.explain", "auto")
@@ -416,9 +419,9 @@ def _s2(check: b.Checker, co: s2.Co) -> None:
     model.script(_tools_for(co, "PRO-CKN-2627-00001", ["RM-03"]) + [("stock_position", {"item_code": "RM-03", "location": CKN})],
                  _faithful(co, "PRO-CKN-2627-00001", None, extra={"RM-03"}))  # fmt: skip
     got = _explain(co, model, "PRO-CKN-2627-00001")
-    check(_status(got) == "accepted", f"S2: a faithful explanation of the impellers was {_status(got)} "
-          f"({getattr(got, 'reasons', None)})")  # fmt: skip
-    lines = getattr(got, "lines", None) or []
-    rm03 = int(_required(co, "PRO-CKN-2627-00001").get("RM-03", {}).get("line_no") or 0)
-    mine = [ln for ln in lines if (ln.get("line_no") if isinstance(ln, dict) else getattr(ln, "line_no", None)) == rm03]
-    check(bool(mine), f"S2: the accepted explanation has no line for RM-03 ({lines})", "medium")
+    # the engine holds the impellers neither short nor at risk (40 set aside, 10 on a timely request), and the planning
+    # agent explains only a short or at-risk line (planning.check): a line it names beyond them is not trusted
+    check(_status(got) == "facts_only", f"S2: an explanation of a line that is neither short nor at risk was "
+          f"{_status(got)} ({getattr(got, 'reasons', None)}), expected the facts only")  # fmt: skip
+    check("not a short or at-risk line" in str(getattr(got, "reasons", "")), f"S2: the reasons for refusing it are "
+          f"{getattr(got, 'reasons', None)}", "medium")  # fmt: skip

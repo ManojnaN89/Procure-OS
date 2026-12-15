@@ -55,6 +55,14 @@ CAP = Decimal("0.005")
 EACH = Decimal("0.002000")
 
 
+def _now() -> datetime:
+    """The business moment, as the product dates a call and keys its month (pinned by the evals; the machine's clock is
+    not what the gateway reads)."""
+    from p2p.formulas.calendar import business_now
+
+    return business_now()
+
+
 def run(ctx: Any) -> Outcome:
     env.forget_tenants(PREFIX)
     b.DEMO_AUTOPILOT = False  # written for the person-confirmed flow: the Autopilot of the demo company is off
@@ -89,7 +97,7 @@ def _price_row() -> Iterator[str]:
     os.environ["MODEL_PRICES"] = json.dumps([dict(zip(head, PRICE_ROW.split(","), strict=True))])
     _clear(costs, get_settings)
     try:
-        if costs.price("scripted", "paid-1", datetime.now(UTC).date()) is not None:
+        if costs.price("scripted", "paid-1", _now().date()) is not None:
             yield "MODEL_PRICES"
             return
         # never the reference file itself: the test hook of ai_steps/costs.py (class c, the spec names no other way)
@@ -150,7 +158,7 @@ def _run(ctx: Any) -> Outcome:
 def _prices(check: b.Checker) -> None:
     from p2p.ai_steps import costs
 
-    p = costs.price("scripted", "paid-1", datetime.now(UTC).date())
+    p = costs.price("scripted", "paid-1", _now().date())
     if not check(p is not None, "the eval's price row is not found by costs.price"):
         return
     check(costs.price("scripted", "paid-1", date(2025, 12, 31)) is None, "a price is found before its effective date",
@@ -182,7 +190,7 @@ def _call(db: Any, gw: Any, n: int, *, same: bool = False) -> tuple[str, Any]:
 
 def _month_spend(co: s2.Co) -> Decimal:
     return b.D(co.one("select coalesce(sum(cost_usd), 0) from model_call where outcome in ('ok', 'invalid') and "
-                      "to_char(at at time zone 'UTC', 'YYYY-MM') = :m", m=datetime.now(UTC).strftime("%Y-%m")))  # fmt: skip
+                      "to_char(at at time zone 'UTC', 'YYYY-MM') = :m", m=_now().strftime("%Y-%m")))  # fmt: skip
 
 
 def _brightwave(check: b.Checker, bw: s2.Co, model: aif.Model) -> None:
@@ -255,7 +263,7 @@ def _cap(check: b.Checker, co: s2.Co, model: aif.Model) -> None:
           ", expected one each for the month")  # fmt: skip
     check(all(aif.holds(co, n["user_id"], ("admin",)) for n in notes), "an ai_cost warning went to someone who is "
           "not an administrator", "medium")  # fmt: skip
-    month = datetime.now(UTC).strftime("%Y-%m")
+    month = _now().strftime("%Y-%m")
     check(aif.count(co, "select count(*) from event where type = 'ai_cost.warn' and key = :k", k=month) == 1,
           f"not exactly one ai_cost.warn event keyed {month}", "medium")  # fmt: skip
 
@@ -320,7 +328,7 @@ def _unpriced(check: b.Checker, co: s2.Co, bw: s2.Co, model: aif.Model) -> None:
 
 
 def _card(check: b.Checker, co: s2.Co) -> None:
-    month = datetime.now(UTC).strftime("%Y-%m")
+    month = _now().strftime("%Y-%m")
     r = co.call(aif.admins(co)[0], "GET", f"/api/setup/ai-cost?month={month}")
     if not aif.check_status(check, r, 200, "GET /api/setup/ai-cost"):
         return
@@ -335,6 +343,6 @@ def _card(check: b.Checker, co: s2.Co) -> None:
     check(total == spent, f"the per-capability costs add up to {total}, the month to {spent}", "medium")
     check("free-unknown" in json.dumps(body.get("unpriced_models") or []), "the unpriced model is not listed",
           "medium")  # fmt: skip
-    requester = next(c for c, held in sorted(co.roles.items()) if held == {"requester"})
-    r = co.call(requester, "GET", f"/api/setup/ai-cost?month={month}")
-    aif.check_status(check, r, 403, "a requester reading the cost card")
+    # the four-role Apex has no requester-only person: Finance holds no setup permission either
+    r = co.call(co.holders("finance")[0], "GET", f"/api/setup/ai-cost?month={month}")
+    aif.check_status(check, r, 403, "a person outside setup reading the cost card")
