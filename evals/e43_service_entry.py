@@ -11,6 +11,7 @@ them on that order; rejected ones only go back. A serialised laptop needs one se
 The emailed confirmation link works once and expires. Every change is audited.
 """
 
+import re
 import time
 from collections import defaultdict
 from datetime import date
@@ -226,7 +227,7 @@ def run(ctx) -> Outcome:  # noqa: C901 - one story, told in order
             "amount",
             str(over_by),
         )
-        if r.status_code != 409:
+        if r.status_code not in (409, 422):  # refused: 422 is the answer for a quantity the line cannot take
             out.find(
                 "high",
                 f"an amount a paisa above what may be confirmed was taken: {r.status_code}",
@@ -300,8 +301,19 @@ def run(ctx) -> Outcome:  # noqa: C901 - one story, told in order
         seen = db.execute(text("select count(*) from service_entry where po_no = :p and po_line_no = :l"),
                           {"p": link_line["po_no"], "l": int(link_line["line_no"])}).scalar_one()  # fmt: skip
         token = service_links.make(slug, link_line["po_no"], int(link_line["line_no"]), people[code], seen)
-        first = client.post(f"/confirm-service/{token}", data={"basis": "pct", "value": "10"})
-        second = client.post(f"/confirm-service/{token}", data={"basis": "pct", "value": "10"})
+        from p2p.platform import mail
+
+        saved_send, box = mail.send_email, lib.capture_mail()
+        try:  # the link needs a one-time code, emailed to the person it names (D-07)
+            asked = client.post(f"/confirm-service/{token}/code")
+            mailed = [m for m in box.sent if re.search(r"one-time code is (\d{6})", str(m["body"]))]
+        finally:
+            mail.send_email = saved_send
+        otp = re.search(r"one-time code is (\d{6})", str(mailed[-1]["body"])).group(1) if mailed else ""  # type: ignore[union-attr]
+        if not mailed:
+            out.find("high", f"link: no one-time code was mailed ({asked.status_code})")
+        first = client.post(f"/confirm-service/{token}", data={"basis": "pct", "value": "10", "code": otp})
+        second = client.post(f"/confirm-service/{token}", data={"basis": "pct", "value": "10", "code": otp})
         old = service_links.make(
             slug,
             link_line["po_no"],
