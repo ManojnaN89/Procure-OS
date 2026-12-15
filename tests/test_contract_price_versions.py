@@ -105,6 +105,19 @@ def test_a_new_price_on_an_active_contract_waits_for_someone_else_then_replaces_
     )
 
 
+def test_a_contract_price_added_without_a_unit_takes_the_items_purchase_unit_and_is_found(db: Session) -> None:  # noqa: F811
+    # L1-11: a price with no unit was stored with an empty unit and no request line ever matched it
+    p = _people(db)
+    code = _contract(db, p["buyer"])
+    rid = masters.add_price(db, code, {"item_code": "A", "price": "90"}, p["buyer"])
+    masters.activate(db, code, p["boss"], today=TODAY)
+
+    stored = db.execute(text("select uom from price_record where id = :i"), {"i": rid}).scalar_one()
+    unit = db.execute(text("select coalesce(purchase_uom, base_uom) from item where code = 'A'")).scalar_one()
+    assert stored == unit
+    assert [str(o.price) for o in sourcing.contract_options(db, "A", unit, TODAY)] == ["90.0000"]
+
+
 def test_overlapping_prices_are_refused_and_adjacent_ones_and_quantity_breaks_are_not(db: Session) -> None:  # noqa: F811
     p = _people(db)
     code = _contract(db, p["buyer"])
