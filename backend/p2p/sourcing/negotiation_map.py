@@ -45,7 +45,7 @@ def walk_away_pct(db: Session) -> Decimal:
 
 
 def last_paid_max_days(db: Session) -> int:
-    return figures.last_paid_max_days(setting(db, "negotiation_last_paid_max_days"))
+    return figures.last_paid_max_days(setting(db, "last_price_paid_days"))
 
 
 def _s(value: Decimal | None) -> str | None:

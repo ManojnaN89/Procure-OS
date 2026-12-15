@@ -78,7 +78,7 @@ def test_the_tab_flags_a_last_price_older_than_ninety_days_and_changes_no_price(
 
 
 def test_the_age_limit_follows_the_company_setting(shop: Session, outbox: Outbox) -> None:  # noqa: F811
-    shop.execute(text("update org_setting set value = '30' where key = 'negotiation_last_paid_max_days'"))
+    shop.execute(text("update org_setting set value = '30' where key = 'last_price_paid_days'"))
     item = _aged_world(shop, outbox, 31)
     assert item["last_paid"]["aged"] is True and item["last_paid"]["max_days"] == 30
 

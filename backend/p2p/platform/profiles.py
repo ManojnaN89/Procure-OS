@@ -7,8 +7,14 @@ company *must* finish it (mandatory), is *shown* it as a warning (optional) or d
 What "ready" means stays in `platform/readiness.py`: this module only says which of readiness's own checks a profile
 needs. The checklist (`platform/checklist.py`) shows the two together, so a change to a check never has to be made twice.
 
-No area is hidden today. The three profiles differ in one place: a services and trading company is not held back by the
-stock position, and it is not required to have a place that holds stock. `hidden` is part of the vocabulary for the next
+The profile is also the one switch for how the company runs (`platform/erp_mode.py`): with an ERP (the first two
+profiles) the ERP owns the items and bills of materials and a person does not edit them here; standalone, the Planner does.
+Of the two ERP profiles, the first has the ERP send production orders that this platform nets through its bills (A1: MRP
+runs here), the second has the ERP send its own MRP results or requisitions and this platform only buys (A2: MRP does not
+run here). A services and trading company makes nothing, so it has no MRP and no bills of materials.
+
+No area is hidden today. The profiles differ in one place: a services and trading company is not held back by the stock
+position, and it is not required to have a place that holds stock. `hidden` is part of the vocabulary for the next
 profile (a company that buys only services).
 
 Adding a profile means a row in `PROFILES` and a column in `MATRIX` for every area; a test reads the catalogue and fails
@@ -18,6 +24,7 @@ if one is missing.
 from dataclasses import dataclass
 from typing import Any
 
+MANUFACTURING_ERP_ORDERS = "manufacturing_erp_orders"
 MANUFACTURING_ERP = "manufacturing_erp"
 MANUFACTURING_STANDALONE = "manufacturing_standalone"
 SERVICES_TRADING = "services_trading"
@@ -35,9 +42,14 @@ class Profile:
 
 PROFILES: tuple[Profile, ...] = (
     Profile(
+        MANUFACTURING_ERP_ORDERS,
+        "Manufacturing, with an ERP that sends production orders",
+        "The ERP owns items and bills and sends production orders: MRP runs here and nets them through its bills.",
+    ),
+    Profile(
         MANUFACTURING_ERP,
         "Manufacturing, planned in an ERP",
-        "An ERP plans production and MRP: the platform loads its items, bills, demand and opening stock.",
+        "An ERP plans production and MRP: the platform loads its items, bills, demand and opening stock, and only buys.",
     ),
     Profile(
         MANUFACTURING_STANDALONE,
@@ -96,6 +108,23 @@ AREAS: tuple[Area, ...] = (
 
 # mandatory / optional / hidden per profile and area
 MATRIX: dict[str, dict[str, str]] = {
+    MANUFACTURING_ERP_ORDERS: {
+        "masters": MANDATORY,
+        "admins": MANDATORY,
+        "approval_bands": MANDATORY,
+        "approvers": MANDATORY,
+        "non_po_rules": MANDATORY,
+        "separation": MANDATORY,
+        "duties": MANDATORY,
+        "pending_changes": MANDATORY,
+        "company_bank": MANDATORY,
+        "supplier_bank": MANDATORY,
+        "payment_payers": MANDATORY,
+        "holidays": MANDATORY,
+        "close_ready": MANDATORY,
+        "cutover_import": MANDATORY,
+        "stock_position": MANDATORY,
+    },
     MANUFACTURING_ERP: {
         "masters": MANDATORY,
         "admins": MANDATORY,
@@ -154,7 +183,22 @@ DEFAULT = MANUFACTURING_STANDALONE
 
 def of(code: str | None) -> Profile:
     """The profile by its code (the default when it is empty or unknown: a company made before profiles existed)."""
-    return next((p for p in PROFILES if p.code == code), PROFILES[1])
+    return next((p for p in PROFILES if p.code == code), next(p for p in PROFILES if p.code == DEFAULT))
+
+
+def has_erp(profile: str | None) -> bool:
+    """Whether an ERP owns the items and bills of materials: they are read only here and kept by its import."""
+    return of(profile).code in (MANUFACTURING_ERP_ORDERS, MANUFACTURING_ERP)
+
+
+def manufactures(profile: str | None) -> bool:
+    """Whether the company makes anything: a services and trading company has no MRP and no bills of materials."""
+    return of(profile).code != SERVICES_TRADING
+
+
+def mrp_mode(profile: str | None) -> str:
+    """Who runs MRP: the ERP (it sends its own results) or this platform (`local`, from the ERP's orders or its own)."""
+    return "erp" if of(profile).code == MANUFACTURING_ERP else "local"
 
 
 def applies(profile: str | None, area: str) -> str:
@@ -172,7 +216,9 @@ def view(profile: str | None) -> dict[str, Any]:
     found = of(profile)
     return {
         "profile": {"code": found.code, "name": found.name, "description": found.description},
-        "profiles": [{"code": p.code, "name": p.name, "description": p.description} for p in PROFILES],
+        "profiles": [
+            {"code": p.code, "name": p.name, "description": p.description, "has_erp": has_erp(p.code)} for p in PROFILES
+        ],
         "areas": [
             {"code": a.code, "title": a.title, "help": a.help, "applicability": applies(found.code, a.code)}
             for a in AREAS

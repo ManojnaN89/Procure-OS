@@ -59,6 +59,15 @@ const Auth = {
     return res;
   },
 
+  /** The company's way of running (an ERP or standalone, MRP from the ERP) changed: read it again and redraw the menu. */
+  async refreshCompany() {
+    const res = await this.fetch("/api/auth/me");
+    if (!res.ok || !this.me) return;
+    const fresh = await res.json();
+    for (const key of ["has_erp", "manufactures", "mrp_from_erp"]) this.me[key] = fresh[key];
+    if (typeof Nav !== "undefined") Nav.build();
+  },
+
   /** Resolves once somebody is signed in. Shows the login screen first when nobody is. */
   async ensure() {
     if (window.location.hash.split("?")[0] === "#/invite") return this.openInvitation();

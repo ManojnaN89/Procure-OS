@@ -38,7 +38,7 @@ class SuggestionError(Exception):
 
 
 def aged_days(db: Session) -> int:
-    return int(settings.number(db, "cost_recipe_aged_days", AGED_DAYS_DEFAULT))
+    return int(settings.number(db, "last_price_paid_days", AGED_DAYS_DEFAULT))
 
 
 def is_aged(db: Session, last_paid_date: date, today: date) -> bool:

@@ -4,6 +4,8 @@ Start on **Dashboard** for shortages and stock checks. Use **Planning** for prod
 
 ## Run MRP
 
+If the company's ERP sends its own MRP results, **MRP** shows them and does not offer **Run MRP**.
+
 1. In **Demand imports**, open **Load from the ERP**. Choose the file kind, check the file, fix any rows left out and load it. **Import history** shows the orders and changes. Stores can also load files. An ERP requisition is made by the system, so it needs no approval at any value.
 2. Open **MRP** and choose **Run MRP**. The dialog starts at your place. Choose a place to plan its open orders together, or choose one production order. A new run saves the figures it used and supersedes overlapping unreleased runs at that place.
 3. Open the run from **MRP runs** to check demand, stock, safety stock and order dates. Expand Make items to see their components. MRP rounds planned quantities up for items counted in whole units. Lengths and weights keep their decimals.
@@ -15,4 +17,4 @@ NOS, SET and EA use whole quantities by default. An item master can override thi
 
 - **Shortages** shows what the store cannot cover. Check **Production orders** to follow the line through the stock check, purchase request and quotation.
 - Use **Planning exceptions** for changes in demand and supply that will arrive too late. Ask the storekeeper to confirm a stock check if it is waiting.
-- Open **Master Data** to read **Items**, **Bills of material** and **Locations**. If an ERP value is wrong, ask the administrator to arrange the correction.
+- Open **Master Data** for **Items**, **Bills of material** and **Locations**. In a company with an ERP they are read only here: if a value is wrong, have it corrected in the ERP. In a standalone company use **Upload items** or **Upload bills of material**: check the file, read what it would change, then load it. A company that makes nothing has no bills of material and no MRP.

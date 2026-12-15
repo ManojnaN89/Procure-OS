@@ -7,7 +7,7 @@ tenant: apex
 production_order_prefix: PRO
 supplier_portal: true
 hold_out_suppliers: [SUP-005]  # kept back from tuning the document readers (splits.json, used by generator/documents.py)
-operating_profile: manufacturing_standalone  # ProcureOS runs MRP from the ERP's production orders
+operating_profile: manufacturing_erp_orders  # the ERP owns items and bills and sends production orders; ProcureOS runs MRP from them (A1)
 
 # The demo's own ERP: what the ERP connection screen shows. A real connection is named by whoever makes it; no company's
 # name ever sits in the product's own defaults.

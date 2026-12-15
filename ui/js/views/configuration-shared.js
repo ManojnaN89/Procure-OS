@@ -42,7 +42,28 @@ const ConfigUI = {
     const breadcrumb = Router.context?.workArea && Router.context.menu?.label === context;
     return `<header class="page-header page-header-row control-header"><div>
       ${context && !breadcrumb ? `<p class="control-context">${escapeHtml(context)}</p>` : ""}
-      <h1>${escapeHtml(title)}</h1></div>${UI.pageActions(actions)}</header>`;
+      <h1>${escapeHtml(title)}</h1></div>${UI.pageActions(actions)}</header>${this.strip()}`;
+  },
+
+  /** The pages that share one Admin menu item (Company setup; Rules and settings), as links under the title. A page the
+   * person may not open is not drawn. */
+  strip() {
+    const here = Router.context?.tab?.key;
+    const area = Router.context?.menu?.key;
+    const rules = ["approvals", "buying-rules", "policies", "automation", "ai-models", "email"];
+    const group = rules.includes(here) && area === "configuration"
+      ? { label: "Rules and settings", pages: rules.map((key) => ["configuration", key]) }
+      : (area === "company-setup" || (area === "configuration" && ["company", "go-live"].includes(here)))
+        ? { label: "Company setup", pages: [["company-setup", "company-setup"], ["configuration", "company"], ["configuration", "go-live"]] }
+        : null;
+    if (!group || typeof Nav === "undefined") return "";
+    const links = group.pages.flatMap(([menuKey, tabKey]) => {
+      const menu = Nav.visible?.find((entry) => entry.key === menuKey);
+      const tab = menu?.tabs.find((entry) => entry.key === tabKey);
+      return tab ? [`<a class="tab${tabKey === here ? " active" : ""}"${tabKey === here ? ' aria-current="page"' : ""}
+        href="${escapeHtml(Nav.href(menuKey, tab))}">${escapeHtml(tab.label)}</a>`] : [];
+    });
+    return links.length > 1 ? `<nav class="tabs" aria-label="${escapeHtml(group.label)}">${links.join("")}</nav>` : "";
   },
 
   modelName(id) {

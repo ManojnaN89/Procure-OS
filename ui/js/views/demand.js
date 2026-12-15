@@ -634,7 +634,7 @@ const DemandView = {
 
   // after production orders load, the next step is planning them: one click to MRP
   mrpNext(r) {
-    if (r.dry_run || this.kind?.kind !== "production_order" || !Auth.can("mrp.run")) return "";
+    if (r.dry_run || this.kind?.kind !== "production_order" || !Auth.can("mrp.run") || (typeof Nav !== "undefined" && Nav.company().mrpFromErp)) return "";
     if (r.loaded || r.changed) {
       return UI.callout("info", "Next: plan these orders",
         `MRP works out the parts to make and buy for ${plural(r.loaded + r.changed, "new or changed order")}.

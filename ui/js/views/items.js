@@ -286,6 +286,7 @@ const ItemsView = {
     const { search, category, location, stocked, below_reorder } = this.filters;
     container.innerHTML = `
       <div class="page-header page-header-row"><h1>Items</h1>
+        ${MasterLoad.note("item")}
         <button class="btn btn-sm" type="button" id="itemExport" disabled>Export</button>
       </div>
       <form class="filter-bar items-filters" aria-label="Item filters">
@@ -308,6 +309,7 @@ const ItemsView = {
       return this.load(container);
     } });
     container.querySelector("#itemExport").onclick = () => this.exportPage(container);
+    MasterLoad.bind(container, "item", () => this.load(container));
     return this.load(container);
   },
 
@@ -579,5 +581,71 @@ const ItemsView = {
         orders: item.production_orders.filter((order) => order.product_code === parent.item_code)
           .map((order) => this.doc(order.material_request, "material-requests", order.order_no)).join(", ") || "—",
       } })));
+  },
+};
+
+/**
+ * Who changes the items and the bills of material. With an ERP they are the ERP's: read only here, kept up to date by
+ * its import. Standalone, the Planner loads them from a file here, checked first and loaded only on the person's say.
+ */
+const MasterLoad = {
+  KINDS: { item: "items", bom: "bills of material" },
+
+  note(kind) {
+    if (typeof Nav === "undefined") return "";
+    if (Nav.company().hasErp) {
+      return `<span class="cell-muted" data-master-note>Kept by the ERP: read only here, updated when its import runs</span>`;
+    }
+    if (!Auth.can("master.edit")) return "";
+    return `<button type="button" class="btn btn-sm" data-master-load="${kind}">Upload ${this.KINDS[kind]}</button>`;
+  },
+
+  bind(root, kind, reload) {
+    const opener = root.querySelector(`[data-master-load="${kind}"]`);
+    if (!opener) return;
+    opener.addEventListener("click", () => {
+      if (root.querySelector("[data-master-load-form]")) return;
+      const form = document.createElement("form");
+      form.dataset.masterLoadForm = "";
+      form.className = "card u-stack-sm";
+      form.innerHTML = `<label class="field">File (CSV or Excel, in the template's columns)
+          <input name="file" type="file" accept=".csv,.xlsx" required></label>
+        ${UI.formActions({
+          primary: '<button type="submit" class="btn btn-primary btn-sm">Check</button>',
+          secondary: '<button type="button" class="btn btn-sm" data-master-load-go hidden>Load</button>',
+        })}
+        <div class="field-error" data-master-load-error role="alert"></div><div data-master-load-result role="status"></div>`;
+      opener.closest(".page-header").after(form);
+      this.wire(form, kind, reload);
+    });
+  },
+
+  wire(form, kind, reload) {
+    const error = form.querySelector("[data-master-load-error]");
+    const result = form.querySelector("[data-master-load-result]");
+    const go = form.querySelector("[data-master-load-go]");
+    const send = async (dryRun) => {
+      error.textContent = "";
+      const path = `/api/masters/imports/${encodeURIComponent(kind)}${dryRun ? "?dry_run=true" : ""}`;
+      const { ok, data } = await UploadColumns.send(path, form.elements.file.files[0], { inputs: [form.elements.file], buttons: [go] });
+      if (!ok) {
+        error.textContent = UploadColumns.error(data) || "The file could not be uploaded.";
+        return;
+      }
+      if (data.column_matching?.status === "confirmation_required") {
+        error.textContent = "Some columns could not be matched. Use the template's column names and check again.";
+        return;
+      }
+      go.hidden = !dryRun || !data.loaded;
+      result.innerHTML = `<p>${escapeHtml(plural(data.loaded, "row"))} ${dryRun ? "checked" : "loaded"} · ${escapeHtml(plural(data.rejected.length, "row"))} left out</p>` +
+        (data.rejected.length ? `<ul class="u-list">${data.rejected.map((r) => `<li>Line ${escapeHtml(r.line)}: ${escapeHtml(r.reason)}</li>`).join("")}</ul>` : "") +
+        (data.warnings.length ? `<ul class="u-list">${data.warnings.map((w) => `<li>${escapeHtml(w)}</li>`).join("")}</ul>` : "");
+      if (!dryRun) {
+        UI.toast(`${plural(data.added + data.changed, "row")} saved`, "success");
+        reload();
+      }
+    };
+    form.addEventListener("submit", (event) => { event.preventDefault(); void send(true); });
+    go.addEventListener("click", () => send(false));
   },
 };

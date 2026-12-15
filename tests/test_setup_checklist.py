@@ -63,9 +63,9 @@ def _h(slug: str, login: str) -> dict[str, str]:
 
 def test_the_demo_company_declares_its_operating_profile(apex: str) -> None:
     with Session(routing.engine_for(apex)) as db:
-        assert db.execute(text("select operating_profile from company")).scalar() == profiles.MANUFACTURING_STANDALONE
-        # it runs its own planning from the ERP's orders, so it answers for its stock position as a blocker
-        assert readiness.check(db, apex).profile == profiles.MANUFACTURING_STANDALONE
+        assert db.execute(text("select operating_profile from company")).scalar() == profiles.MANUFACTURING_ERP_ORDERS
+        # the ERP sends its production orders and MRP nets them here, so it answers for its stock position as a blocker
+        assert readiness.check(db, apex).profile == profiles.MANUFACTURING_ERP_ORDERS
 
 
 def test_a_company_that_has_not_loaded_its_stock_is_not_ready_to_go_live(
@@ -128,7 +128,7 @@ def test_the_checklist_shows_every_readiness_check_in_the_order_the_company_sets
     shown = [(area["code"], check["code"]) for area in found["areas"] for check in area["checks"]]
     assert [code for code, _ in shown] == [c.code for c in report.checks]
     assert {area["code"] for area in found["areas"]} == set(readiness.CODES)
-    assert found["profile"]["code"] == profiles.MANUFACTURING_STANDALONE
+    assert found["profile"]["code"] == profiles.MANUFACTURING_ERP_ORDERS
     assert found["state"] == "setup" and found["ready"] is False  # the open documents are not loaded yet
     for area in found["areas"]:
         mine = [c for c in report.checks if c.code == area["code"]]
@@ -191,7 +191,7 @@ def test_only_the_setup_people_and_auditors_read_the_checklist(apex: str) -> Non
     named = client.get("/api/setup/profiles", headers=admin)
     assert named.status_code == 200
     assert {p["code"] for p in named.json()["profiles"]} == {p.code for p in profiles.PROFILES}
-    assert named.json()["profile"]["code"] == profiles.MANUFACTURING_STANDALONE
+    assert named.json()["profile"]["code"] == profiles.MANUFACTURING_ERP_ORDERS  # Apex: the ERP sends production orders
 
 
 def test_changing_the_profile_applies_at_once(apex: str) -> None:
@@ -228,7 +228,7 @@ def test_changing_the_profile_applies_at_once(apex: str) -> None:
     # put it back for the tests that follow
     back = client.put(
         "/api/setup/operating-profile",
-        json={"profile": "manufacturing_standalone", "reason": "eval done"},
+        json={"profile": "manufacturing_erp_orders", "reason": "eval done"},
         headers=admin,
     )
     assert back.status_code == 200

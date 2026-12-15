@@ -595,7 +595,7 @@ const ErpView = {
     const state = Nav.currentCompanyState();
     let body = "<p>Company state is unavailable.</p>";
     if (Nav.inOnboarding()) {
-      body = '<p>During onboarding, import from <a href="#/company-setup">Company onboarding</a></p>';
+      body = '<p>During onboarding, import from <a href="#/company-setup">Company setup</a></p>';
     } else if (state === "live") {
       body = `<div data-erp-master-bulk></div>${UI.formSection("Upload one file", this.masterImportForm())}`;
     } else if (state === "suspended") {

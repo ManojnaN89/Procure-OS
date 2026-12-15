@@ -18,13 +18,27 @@ def test_every_profile_says_what_it_does_about_every_area() -> None:
             )
 
 
-def test_the_three_profiles_are_the_ones_the_company_can_choose() -> None:
+def test_the_four_profiles_are_the_ones_the_company_can_choose() -> None:
     assert [p.code for p in profiles.PROFILES] == [
+        profiles.MANUFACTURING_ERP_ORDERS,
         profiles.MANUFACTURING_ERP,
         profiles.MANUFACTURING_STANDALONE,
         profiles.SERVICES_TRADING,
     ]
     assert profiles.DEFAULT == profiles.MANUFACTURING_STANDALONE
+
+
+def test_an_erp_profile_makes_the_items_the_erps_and_only_one_of_them_leaves_mrp_to_the_erp() -> None:
+    """A1: the ERP sends production orders and MRP nets them here. A2: the ERP sends its own MRP results. B: neither."""
+    assert [profiles.has_erp(p.code) for p in profiles.PROFILES] == [True, True, False, False]
+    assert profiles.mrp_mode(profiles.MANUFACTURING_ERP_ORDERS) == "local"
+    assert profiles.mrp_mode(profiles.MANUFACTURING_ERP) == "erp"
+    assert profiles.mrp_mode(profiles.MANUFACTURING_STANDALONE) == "local"
+    assert profiles.mrp_mode(None) == "local"
+    assert not profiles.manufactures(profiles.SERVICES_TRADING)
+    assert profiles.manufactures(profiles.MANUFACTURING_ERP_ORDERS) and profiles.manufactures(None)
+    shown = {p["code"]: p["has_erp"] for p in profiles.view(None)["profiles"]}
+    assert shown == {p.code: profiles.has_erp(p.code) for p in profiles.PROFILES}
 
 
 def test_an_unknown_or_empty_profile_answers_as_the_default() -> None:
@@ -70,7 +84,9 @@ def test_an_area_is_named_after_the_readiness_check_that_proves_it() -> None:
     assert all(a.help and a.title for a in profiles.AREAS)
 
 
-@pytest.mark.parametrize("profile", [profiles.MANUFACTURING_ERP, profiles.SERVICES_TRADING])
+@pytest.mark.parametrize(
+    "profile", [profiles.MANUFACTURING_ERP_ORDERS, profiles.MANUFACTURING_ERP, profiles.SERVICES_TRADING]
+)
 def test_the_areas_are_ordered_the_way_a_company_sets_itself_up(profile: str) -> None:
     order = [a["code"] for a in profiles.view(profile)["areas"]]
     assert order.index("masters") < order.index("admins") < order.index("approval_bands")

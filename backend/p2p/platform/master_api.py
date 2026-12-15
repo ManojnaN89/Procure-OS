@@ -23,7 +23,7 @@ from p2p.masters import bulk, categories, item_inventory, prospects, supplier_st
 from p2p.masters import documents_and_contracts as masters
 from p2p.masters.importer import UPLOAD_TABLES
 from p2p.masters.schema import upload_title
-from p2p.platform import audit, files, ratelimit, routing
+from p2p.platform import audit, erp_mode, files, ratelimit, routing
 from p2p.platform.demand_api import confirmed_columns, uploaded_table
 from p2p.platform.permissions import PermissionDenied, can, can_anywhere, reads, require, require_any
 from p2p.platform.rows import rows as read_rows
@@ -34,11 +34,31 @@ from p2p.suppliers import portal_details
 router = APIRouter(prefix="/api", tags=["masters"])
 Db = Annotated[Session, Depends(routing.tenant_session)]
 MasterImporter = Annotated[routing.TenantContext, Depends(require("admin.erp"))]
+# the Planner of a company with no ERP adds and changes items and bills of materials by file (the Admin loads them all)
+MasterFileUploader = Annotated[
+    routing.TenantContext, Depends(require_any("admin.erp", "master.edit", what="load master data files"))
+]
+PLANNER_KINDS = ("item", "bom")
+
+
+def _planner_only(db: Session, ctx: routing.TenantContext) -> bool:
+    return not can(db, ctx.user_id, "admin.erp")
 
 
 @router.get("/masters/imports/kinds")
-def master_import_kinds(ctx: MasterImporter) -> list[dict[str, str]]:
-    return [{"kind": s.name, "title": upload_title(s.name)} for s in UPLOAD_TABLES.values()]
+def master_import_kinds(db: Db, ctx: MasterFileUploader) -> list[dict[str, str]]:
+    kinds = [s for s in UPLOAD_TABLES.values() if not _planner_only(db, ctx) or s.name in PLANNER_KINDS]
+    return [{"kind": s.name, "title": upload_title(s.name)} for s in kinds]
+
+
+def _may_load_kind(db: Db, ctx: routing.TenantContext, kind: str) -> None:
+    """The Planner loads items and bills only, and only where no ERP owns them: with an ERP they are read only here."""
+    if not _planner_only(db, ctx):
+        return
+    if kind not in PLANNER_KINDS:
+        raise HTTPException(403, "You may load items and bills of material only.")
+    if erp_mode.has_erp(db):
+        raise HTTPException(409, "Items and bills of material come from the ERP: change them there, not here.")
 
 
 _BULK_SELECTIONS = TypeAdapter(dict[int, bulk.Selection])
@@ -71,7 +91,7 @@ async def upload_master_batch(request: Request, db: Db, ctx: MasterImporter, dry
                 )
             except bulk.BulkError as exc:
                 raise HTTPException(exc.status, str(exc)) from None
-    return {"dry_run": dry_run, "files": plan, "tables": master_import_kinds(ctx)}
+    return {"dry_run": dry_run, "files": plan, "tables": master_import_kinds(db, ctx)}
 
 
 @router.post("/masters/imports/{kind}", dependencies=[ratelimit.limited("upload")])
@@ -79,12 +99,13 @@ async def upload_master_file(
     kind: str,
     file: UploadFile,
     db: Db,
-    ctx: MasterImporter,
+    ctx: MasterFileUploader,
     dry_run: bool = False,
     columns: Annotated[str | None, Form()] = None,
 ) -> dict[str, Any]:
     if (spec := UPLOAD_TABLES.get(kind)) is None:
         raise HTTPException(404, "Choose a master table from the list.")
+    _may_load_kind(db, ctx, kind)
     confirmed = confirmed_columns(columns, dry_run=dry_run)
     async with uploaded_table(file) as (path, uploaded):
         try:

@@ -38,6 +38,7 @@ const CompanyConfiguration = {
       <div class="control-full u-stack">${organisationCards}</div>`;
 
     content.querySelectorAll(".suite-table-scroll").forEach((table) => UI.bindTable(table));
+    this.bindErpToggle(content.querySelector('[data-company-form="profile"]'), profile.value?.profiles || []);
     for (const form of content.querySelectorAll("[data-company-form]")) {
       const key = form.dataset.companyForm;
       const edit = changes.get(key);
@@ -208,11 +209,13 @@ const CompanyConfiguration = {
     if (mayChange) changes.set("profile", {
       title: "Change operating profile",
       route: "/api/setup/operating-profile",
-      fields: this.select("Profile", "profile", data.profiles, data.profile.code),
+      fields: this.erpToggle(data) + this.select("Profile", "profile", data.profiles, data.profile.code),
       success: "Operating profile saved",
+      afterSave: () => Auth.refreshCompany?.(),
     });
     return UI.card({
-      title: "Operating profile",
+      title: "How the company runs",
+      sub: data.profile.description,
       body: mayChange ? this.inlineForm("profile", "Operating profile", changes.get("profile").fields) :
         this.readOnlyFields([["In force", data.profile.name]]),
     });
@@ -281,6 +284,32 @@ const CompanyConfiguration = {
         body: UI.dataTable({ label: title, columns, rows, minWidth: 290 + extras.length * 96 }),
       });
     }).join("");
+  },
+
+  /** Has ERP or Standalone: one choice that decides who owns the items and bills and whether MRP runs here. */
+  erpToggle(data) {
+    const has = data.profiles.find(({ code }) => code === data.profile.code)?.has_erp ?? false;
+    return `<fieldset class="field" data-erp-toggle><legend>The company</legend>
+      ${[[true, "Has an ERP", "The ERP owns items and bills of material; they are read only here"],
+        [false, "Standalone", "The Planner adds and changes items and bills here; MRP runs here"]].map(([value, label, hint]) =>
+        `<label><input type="radio" name="mode" value="${value ? "erp" : "standalone"}"${value === has ? " checked" : ""}>
+          <span>${escapeHtml(label)}<span class="cell-muted"> · ${escapeHtml(hint)}</span></span></label>`).join("")}</fieldset>`;
+  },
+
+  /** Only the profiles of the chosen side are on offer in the list under the toggle. */
+  bindErpToggle(form, profiles) {
+    const select = form?.elements.profile;
+    if (!select || !form.querySelector("[data-erp-toggle]")) return;
+    const apply = () => {
+      const hasErp = form.elements.mode.value === "erp";
+      for (const option of select.options) {
+        const profile = profiles.find(({ code }) => code === option.value);
+        option.hidden = option.disabled = !!profile && profile.has_erp !== hasErp;
+      }
+      if (select.selectedOptions[0]?.disabled) select.value = [...select.options].find((option) => !option.disabled)?.value ?? "";
+    };
+    form.querySelectorAll('[name="mode"]').forEach((radio) => radio.addEventListener("change", apply));
+    apply();
   },
 
   select(label, name, options, current) {

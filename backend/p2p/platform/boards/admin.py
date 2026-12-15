@@ -162,7 +162,7 @@ def recommendations(view: dict[str, Any], rows: list[dict[str, Any]]) -> list[di
     if open_areas:
         nxt = open_areas[0]
         out.append(rec("Onboarding", f"{counts['done']} of {counts['areas']} areas done", f"Next: {nxt['title']}.",
-                       "Open Company onboarding", "#/company-setup"))  # fmt: skip
+                       "Open Company setup", "#/company-setup"))  # fmt: skip
     if rows:
         out.append(rec("Master data", f"{count(len(rows), 'import')} to review",
                        f"{rows[0]['title']} needs a look: rows were left out or the run failed.", "Open the import log",

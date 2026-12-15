@@ -214,7 +214,7 @@ def test_login_rejects_a_wrong_password_and_accepts_the_right_one(company: Compa
     page.locator("#loginButton").click()
     expect(page.locator("#loginOverlay")).to_be_hidden()
     expect(page.locator(".user-badge .who")).to_have_text("Admin Person")
-    expect(page.get_by_role("heading", name="Company", exact=True, level=1)).to_be_visible()
+    expect(page.get_by_role("heading", name="Users and roles", exact=True, level=1)).to_be_visible()
     expect(page.get_by_text("Demo Engineering Pvt Ltd", exact=True).first).to_be_visible()
     assert page.errors == []  # type: ignore[attr-defined]
 
@@ -234,9 +234,12 @@ def test_the_menu_follows_the_role(company: Company, browser: Any) -> None:
 
     admin = open_page(browser, LAPTOP)
     sign_in(admin, company.emails["Admin"])
-    # 7-8 Dec menu redesign (nav.js): pages list flat under a heading, so Master Data's first page carries its route and the big Administration areas are disclosure buttons, not links. The Admin also reviews the Manager's small decisions each month (Monthly review).
-    expect(_nav(admin)).to_have_text(
-        ["Dashboard", "Items", "Monthly review", "Exceptions", "Company onboarding", "Integrations"]
+    # 15 Dec: the Admin's menu is Dashboard, Company setup, Users and roles, Rules and settings, Integrations, Audit and jobs.
+    # Items and bills of material are the Planner's, the business Exceptions and the Monthly review the Manager's. Audit and
+    # jobs holds six pages, so it is a disclosure button, not a link; Rules and settings is a second link of the same area.
+    expect(_nav(admin)).to_have_text(["Dashboard", "Company setup", "Users and roles", "Integrations"])
+    expect(admin.locator('#navGroups a[data-nav-area="configuration"]')).to_have_text(
+        ["Users and roles", "Rules and settings"]
     )
     shot(admin, "laptop_home_admin")
 
@@ -404,9 +407,9 @@ def test_on_a_phone_the_menu_opens_from_a_button(company: Company, browser: Any)
     expect(menu).to_have_attribute("aria-expanded", "false")
     menu.click()
     expect(menu).to_have_attribute("aria-expanded", "true")
-    # Administration has more than 8 pages, so its areas keep disclosure buttons named by the area (nav.js), not "Configuration pages".
-    page.get_by_role("button", name="Configuration", exact=True).click()
-    page.locator("#nav-configuration").get_by_role("link", name="Users and roles", exact=True).click()
+    page.get_by_role("navigation", name="Main menu", exact=True).get_by_role(
+        "link", name="Users and roles", exact=True
+    ).click()
 
     expect(page).to_have_url(f"{URL}/#/configuration/people-roles")
     expect(page.get_by_role("heading", name="Users and roles", exact=True, level=1)).to_be_visible()
@@ -442,38 +445,38 @@ def test_company_setup_explains_immediate_changes_and_omits_the_second_approval_
 def test_company_setup_opens_every_tab_for_the_admin(company: Company, browser: Any) -> None:
     page = open_page(browser, LAPTOP)
     sign_in(page, company.emails["Admin"])
-    _open(page, "configuration", "Company")
-    submenu = page.locator("#nav-configuration")
-    expect(submenu.locator("a > span:first-child")).to_have_text(
-        [
-            "Company",
-            "Users and roles",
-            "Approval rules",
-            "Buying rules",
-            "Policies",
-            "Automation",
-            "AI models",
-            "Email",
-            "Go-live",
-        ]
-    )
+    _open(page, "configuration", "Users and roles")  # the first page of the Configuration area
+    menu = page.get_by_role("navigation", name="Main menu", exact=True)
+    expect(menu.get_by_role("link", name="Rules and settings", exact=True)).to_be_visible()
+    expect(page.get_by_role("button", name="Add person", exact=True).first).to_be_visible()
 
+    # the pages of Rules and settings are a strip under each title
+    menu.get_by_role("link", name="Rules and settings", exact=True).click()
+    rules = page.get_by_role("navigation", name="Rules and settings", exact=True)
+    expect(rules.get_by_role("link")).to_have_text(
+        ["Approval rules", "Buying rules", "Policies", "Automation", "AI models", "Email"]
+    )
     for name, probe in (
-        ("Users and roles", "Add person"),
         ("Approval rules", "Add rule"),
         ("Buying rules", "New version"),
         ("Policies", "Tolerance history"),
         ("Automation", "Stop automation"),
         ("AI models", "Test connection"),
         ("Email", "Edit wording"),
-        ("Go-live", "Check again"),
     ):
-        link = submenu.get_by_role("link", name=name, exact=True)
+        link = page.get_by_role("navigation", name="Rules and settings", exact=True).get_by_role(
+            "link", name=name, exact=True
+        )
         link.click()
         expect(link).to_have_attribute("aria-current", "page")
         expect(page.get_by_role("button", name=probe, exact=True).first).to_be_visible()
 
-    _open(page, "company-setup", "Company onboarding")
+    # Company setup: the onboarding steps, the company page and the go-live checklist, one click from each other
+    _open(page, "company-setup", "Company setup")
+    expect(page.get_by_role("button", name="Check again", exact=True).first).to_be_visible()
+    setup = page.get_by_role("navigation", name="Company setup", exact=True)
+    expect(setup.get_by_role("link")).to_have_text(["Company setup", "Company", "Go-live"])
+    setup.get_by_role("link", name="Go-live", exact=True).click()
     expect(page.get_by_role("button", name="Check again", exact=True).first).to_be_visible()
 
     _open(page, "configuration/people-roles", "Users and roles")

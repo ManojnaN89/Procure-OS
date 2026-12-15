@@ -1,7 +1,10 @@
 /** The sidebar follows one order. Groups disclose their pages without navigating. */
+/** `makes: true` marks a page only a company that makes things has: Brightwave (an IT services company) has no MRP and no bills. */
 const MASTER_TABS = [
-  ["items", "Items"], ["boms", "Bills of material"], ["locations", "Locations", "locations", { term: "location" }],
+  ["items", "Items"], ["boms", "Bills of material", "boms", { makes: true }],
+  ["locations", "Locations", "locations", { term: "location" }],
 ];
+const RULES = { entry: "rules", entryLabel: "Rules and settings", icon: "adjustments" };
 const MOVED_NAV_TABS = {
   "material-requests": { demand: "material-planning", shortages: "material-planning" },
   integrations: { items: "master-data", boms: "master-data", locations: "master-data" },
@@ -46,10 +49,10 @@ const Nav = {
     ] },
     { key: "material-planning", label: "Planning", icon: "sitemap", roles: ["planner"], disclosure: true, tabs: [
       ["plan-tracker", "Production orders"],
-      ["runs", "MRP runs", "mrp"],
-      ["requirements", "MRP runs", "mrp", { inSidebar: false }],
+      ["runs", "MRP runs", "mrp", { makes: true }],
+      ["requirements", "MRP runs", "mrp", { inSidebar: false, makes: true }],
       ["exceptions", "Planning exceptions", "exceptions", { inSidebar: false, kinds: ["demand", "late_supply", "po_late", "plan_changed", "need_at_risk"] }],
-      ["forecast", "Demand Forecast", "demand-forecast", { needs: "mrp.run", inSidebar: false }],
+      ["forecast", "Demand Forecast", "demand-forecast", { needs: "mrp.run", inSidebar: false, makes: true }],
       ["shortages", "Shortages"],
       ["demand", "Demand imports"],
     ] },
@@ -70,7 +73,7 @@ const Nav = {
       ["holds", "On hold", "returns", { needs: "stock.view", section: "holds" }],
       ["history", "Inspection history", "receiving", { needs: "grn.inspect" }],
     ] },
-    { key: "master-data", label: "Master Data", icon: "database", roles: ["planner", "storekeeper", "quality", "admin"], disclosure: true, tabs: MASTER_TABS },
+    { key: "master-data", label: "Master Data", icon: "database", roles: ["planner", "storekeeper", "quality"], disclosure: true, tabs: MASTER_TABS },
     { key: "purchasing-workbench", label: "Purchasing Workbench", icon: "briefcase", roles: ["buyer"], disclosure: true, tabs: [
       ["requisitions", "Purchase requests", "requisitions", { navLabel: "Requisitions", icon: "file-text" }],
       ["rfqs", "RFQs & Quotations", "rfqs", { navLabel: "Sourcing (RFQs)", icon: "scale" }],
@@ -103,7 +106,7 @@ const Nav = {
     { key: "monthly-review", label: "Monthly review", icon: "calendar-check", tabs: [
       ["monthly-review", "Monthly review", "monthly-review", { needs: "sod.review sod.review_manager" }],
     ] },
-    { key: "exceptions", label: "Exceptions", icon: "alert-circle", roles: ["manager", "admin"], tabs: [["exceptions", "Exceptions"]] },
+    { key: "exceptions", label: "Exceptions", icon: "alert-circle", roles: ["manager"], tabs: [["exceptions", "Exceptions"]] },
     { key: "procurement-overview", label: "Procurement Overview", icon: "radar-2", roles: ["plant_head", "director"], tabs: [
       ["procurement-overview", "Procurement Overview"],
       ["stock", "Plant Stock", "plant-stock", { roles: ["plant_head"], needs: "plant_operations.view" }],
@@ -145,26 +148,29 @@ const Nav = {
       ["order-closure", "Order closure", "close", { section: "orders" }],
       ["commitments", "Open PO Commitments", "po-commitments", { needs: "commitments.view" }],
     ] },
-    { key: "configuration", label: "Configuration", icon: "settings", disclosure: true, tabs: [
-      ["company", "Company", "configuration-company"],
-      ["people-roles", "Users and roles", "configuration-people"],
-      ["approvals", "Approval rules", "configuration-approvals"],
-      ["buying-rules", "Buying rules", "configuration-buying"],
-      ["policies", "Policies", "configuration-policies"],
-      ["automation", "Automation", "configuration-automation"],
-      ["ai-models", "AI models", "configuration-ai-models"],
-      ["email", "Email", "configuration-email", { needs: "admin.settings" }],
-      ["go-live", "Go-live", "configuration-go-live"],
+    { key: "company-setup", label: "Company setup", icon: "list-check", tabs: [
+      ["company-setup", "Company setup"],
     ] },
-    { key: "company-setup", label: "Company onboarding", icon: "list-check", tabs: [
-      ["company-setup", "Company onboarding"],
+    // The Admin's menu (owner, 15 Dec): Dashboard, Company setup, Users and roles, Rules and settings, Integrations, Audit and
+    // jobs. The pages behind each keep their addresses; the ones that are not menu items are one click from their page
+    // (the strip under its title, `ConfigUI.strip`). The tabs of one `entry` are one menu item: the first the person may open.
+    { key: "configuration", label: "Configuration", icon: "settings", disclosure: true, tabs: [
+      ["company", "Company", "configuration-company", { inSidebar: false }],
+      ["people-roles", "Users and roles", "configuration-people", { icon: "users" }],
+      ["approvals", "Approval rules", "configuration-approvals", RULES],
+      ["buying-rules", "Buying rules", "configuration-buying", RULES],
+      ["policies", "Policies", "configuration-policies", RULES],
+      ["automation", "Automation", "configuration-automation", RULES],
+      ["ai-models", "AI models", "configuration-ai-models", RULES],
+      ["email", "Email", "configuration-email", { ...RULES, needs: "admin.settings" }],
+      ["go-live", "Go-live", "configuration-go-live", { inSidebar: false }],
     ] },
     { key: "integrations", label: "Integrations", icon: "plug", roles: ["admin"], tabs: [
       ["erp", "ERP", "erp", { section: "onboarding", sections: [
         ["onboarding", "Onboarding"], ["integrations", "Integrations"], ["master-data", "ERP master data"],
       ] }],
     ] },
-    { key: "audit-jobs", label: "Audit & Jobs", icon: "history", disclosure: true, tabs: [
+    { key: "audit-jobs", label: "Audit and jobs", icon: "history", disclosure: true, tabs: [
       ["audit", "Audit log", "audit", { needs: "audit.view" }],
       ["failed-jobs", "Background jobs", "exceptions", { needs: "audit.view", kinds: ["job_failed"] }],
       ["trail", "AI activity", "trail", { needs: "audit.view" }],
@@ -200,6 +206,12 @@ const Nav = {
   /** True when this person's menu has that page; a link to a page they cannot open should not be drawn. */
   canOpen(menuKey, tabKey) {
     return !!this.visible?.some((area) => area.key === menuKey && area.tabs.some((tab) => tab.key === tabKey));
+  },
+
+  /** What the company is, as `/api/me` says it: an ERP that owns items and bills, whether it makes anything, MRP from the ERP. */
+  company() {
+    const me = Auth.me || {};
+    return { hasErp: !!me.has_erp, manufactures: me.manufactures !== false, mrpFromErp: !!me.mrp_from_erp };
   },
 
   permits(needs) {
@@ -302,7 +314,7 @@ const Nav = {
     // The state chip has room for the whole word even when the company name is long.
     document.querySelector("#companyName small")?.remove();
     document.getElementById("companyName").title = name;
-    const message = admin ? `Company onboarding · ${name}`
+    const message = admin ? `Company setup · ${name}`
       : `${name} is being set up. Purchasing opens at go-live.`;
     const summary = notice.querySelector("[data-setup-message]");
     if (summary.textContent !== message) summary.textContent = message;
@@ -378,7 +390,7 @@ const Nav = {
     const destinations = new Set();
     const financeView = WorkViews.active() === "finance";
     return this.menus.flatMap((menu) => {
-      if (this.configurationOnly() && !["dashboard", "exceptions", "monthly-review", "configuration", "company-setup", "integrations", "master-data", "audit-jobs"].includes(menu.key)) return [];
+      if (this.configurationOnly() && !["dashboard", "configuration", "company-setup", "integrations", "audit-jobs"].includes(menu.key)) return [];
       if (menu.key === "company-setup" && !this.setupAdmin()) return [];
       if (menu.key === "service-confirmations" && !this.openServices) return [];
       if (menu.key === "reports" && !holdsRole(menu.roles)) return [];
@@ -403,13 +415,14 @@ const Nav = {
           (menu.key === "approvals" && tab.key === "decisions" && inboxPermission) ||
           (menu.key === "budgets-period-close" && tab.key === "prices" && this.permits(tab.needs))) &&
         (holdsRole(tab.roles) || (customRole && menu.key !== "procurement-overview" && this.permits(tab.needs))) &&
-        this.permits(tab.needs)
+        this.permits(tab.needs) && (!tab.makes || this.company().manufactures)
       ));
       if (menu.key === "approvals" && !this.permits(menuGrant.approvals)) {
         const inbox = inboxPermission && allowed.find((tab) => tab.key === "decisions");
         return inbox ? [{ ...menu, tabs: [inbox] }] : [];
       }
       const goLiveOnly = menu.key === "configuration" && allowed.length === 1 && allowed[0].key === "go-live";
+      const entries = new Set();
       const inSidebar = menu.inSidebar !== false && (!goLiveOnly || (this.inOnboarding() && Auth.can("company.cutover"))) &&
         !(menu.key === "purchase-requisitions" && roles.includes("buyer"));
       const tabs = allowed.map((tab) => {
@@ -419,13 +432,16 @@ const Nav = {
         const otherSupplierRole = menu.key === "supplier-management" &&
           (tab.key === "onboarding" && (roles.includes("purchase_manager") || roles.includes("buyer")) ||
             tab.key === "documents" && roles.includes("buyer") && !roles.includes("purchase_manager"));
-        if (tab.inSidebar === false || destinations.has(destination) ||
+        // the tabs of one entry are one menu item, drawn once (the first this person may open) under the entry's name
+        const repeated = tab.entry && entries.has(tab.entry);
+        if (tab.entry) entries.add(tab.entry);
+        if ((tab.inSidebar === false && !(goLiveOnly && tab.key === "go-live")) || repeated || destinations.has(destination) ||
           otherSupplierRole ||
           (menu.key === "payments" && tab.key === "bank-verification") ||
           // hidden until market prices update themselves from real sources (owner, 4 Dec)
           ["market-prices", "forward-buys"].includes(tab.key)) return { ...tab, inSidebar: false };
         destinations.add(destination);
-        return tab;
+        return tab.entry ? { ...tab, navLabel: tab.entryLabel } : tab;
       });
       if (menu.key === "budgets-period-close") {
         const close = tabs.find((tab) => tab.key === "period-close");
@@ -496,7 +512,7 @@ const Nav = {
     this.renderSetupNotice();
     if (this.inOnboarding() && this.setupAdmin() && !this.companySession.checklistRequest) {
       this.setupChecklist().catch(() => {
-        if (this.inOnboarding()) document.querySelector("[data-setup-checklist]").innerHTML = '<li>Open Company onboarding to check progress.</li>';
+        if (this.inOnboarding()) document.querySelector("[data-setup-checklist]").innerHTML = '<li>Open Company setup to check progress.</li>';
       });
     }
     this.hideFlyout();
@@ -525,7 +541,8 @@ const Nav = {
     }
     host.replaceChildren(...shown.flatMap((menu) => {
       const group = finance || this.isManager() ? "" : this.groupOf(menu.key);
-      const entries = this.areaItem(menu, !group || size.get(group) <= 8);
+      // Users and roles and Rules and settings are two menu items of their own, not pages inside a Configuration heading
+      const entries = this.areaItem(menu, !group || size.get(group) <= 8 || menu.key === "configuration");
       if (!group || group === heading) return entries;
       heading = group;
       const label = document.createElement("div");

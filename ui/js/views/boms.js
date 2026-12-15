@@ -20,10 +20,12 @@ const BomsView = {
             <div id="bomSource"></div>
           </div>
         </div>
+        ${wanted ? "" : MasterLoad.note("bom")}
       </div>
       <div id="bomBody">${UI.loadingState(4, "Loading the bills of material.")}</div>
     `;
     const mine = ++this.seq;
+    MasterLoad.bind(container, "bom", () => this.render(container, params));
     let payload;
     try {
       payload = await API.getJSON("/api/bom");

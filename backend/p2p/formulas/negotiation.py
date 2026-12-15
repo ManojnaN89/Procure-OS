@@ -184,7 +184,7 @@ def walk_away_pct(value: str | None, default: Decimal = Decimal(5)) -> Decimal:
 
 
 def last_paid_max_days(value: str | None, default: int = 90) -> int:
-    """How old the last price paid may be before the tab warns of it (the setting `negotiation_last_paid_max_days`)."""
+    """How old the last price paid may be before the tab warns of it (the setting `last_price_paid_days`)."""
     try:
         got = int(str(value)) if value not in (None, "") else default
     except ValueError:
