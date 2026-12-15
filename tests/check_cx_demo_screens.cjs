@@ -83,6 +83,7 @@ test("the Autopilot log has a summary on top and one row per action, with Undo o
       statStrip: (items) => items.map((item) => `${item.label}=${item.value}`).join(";"),
       displayText: String,
       pill: (text) => `[${text}]`,
+      autopilotNote: () => "",
     },
   });
   const at = "2026-12-04T09:12:00+05:30";
