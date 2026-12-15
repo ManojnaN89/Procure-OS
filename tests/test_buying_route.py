@@ -1,8 +1,9 @@
 """The buying route of a request line (D37): contract, single source, emergency, safe reorder, else quotation; the value
 counted over thirty days; stricter category rows; a buyer tightening or loosening a route."""
 
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -14,9 +15,10 @@ from test_sourcing import PASSWORD, TODAY, _headers, _price, _source, db  # noqa
 from p2p.formulas import buying_route as br
 from p2p.formulas.calendar import IST
 from p2p.main import app
+from p2p.masters import supplier_status
 from p2p.orders import service as orders
 from p2p.platform import permissions, proposals, sod, users
-from p2p.sourcing import route, service
+from p2p.sourcing import order_history, route, service
 
 D = Decimal
 client = TestClient(app)
@@ -354,6 +356,88 @@ def test_a_supplier_late_too_often_is_not_reordered_from(db: Session) -> None:
     assert line.route == "rfq" and "on time 75.0% (at least 80%)" in line.reason
 
 
+def _imported(db: Session, *, days_ago: int, late: int = 0, on_time: int = 4, received: bool = True) -> None:
+    """The old system's orders of the bearing from Bravo (S2), loaded as history: some delivered on time, some late."""
+    for n in range(on_time + late):
+        ordered = TODAY - timedelta(days=days_ago + n)
+        promised = ordered + timedelta(days=2)
+        came = promised + timedelta(days=3 if n >= on_time else 0)
+        db.execute(
+            text(
+                "insert into order_history (po_no, line_no, item_code, location_code, ordered_on, qty, uom, unit_price, "
+                "supplier_code, promised_date, received_on) values (:po, 1, 'RM-06', 'WH-BLR', :o, 100, 'NOS', 38, 'S2', "
+                ":p, :c)"
+            ),
+            {"po": f"OLD-{n}", "o": ordered, "p": promised, "c": came if received else None},
+        )
+    db.commit()
+
+
+def _bearing(db: Session) -> None:
+    db.execute(
+        text(
+            "insert into item (code, name, category_code, purchase_uom, active, standard_price) values ('RM-06', 'Bearing', 'C1', 'NOS', true, 38)"
+        )
+    )
+    db.commit()
+
+
+def test_a_company_with_imported_order_history_gets_a_safe_reorder_from_day_one(db: Session) -> None:
+    _bearing(db)
+    _imported(db, days_ago=17)
+
+    (line,) = _source(db, _ask(db, "R-20", [("RM-06", "100", None)]), dispatch=False).lines
+
+    assert line.route == "reorder", line.reason
+    assert "last bought from S2 17 days ago" in line.reason and "on time 100.0%" in line.reason
+
+
+def test_imported_deliveries_that_were_late_too_often_keep_the_item_on_quotation(db: Session) -> None:
+    _bearing(db)
+    _imported(db, days_ago=17, on_time=3, late=1)  # 75%
+
+    (line,) = _source(db, _ask(db, "R-21", [("RM-06", "100", None)]), dispatch=False).lines
+
+    assert line.route == "rfq" and "on time 75.0% (at least 80%)" in line.reason
+
+
+def test_imported_orders_with_no_receipt_dates_do_not_make_a_supplier_look_punctual(db: Session) -> None:
+    _bearing(db)
+    _imported(db, days_ago=17, received=False)
+
+    (line,) = _source(db, _ask(db, "R-22", [("RM-06", "100", None)]), dispatch=False).lines
+
+    assert line.route == "rfq" and "on time unknown (at least 80%)" in line.reason
+    assert next(
+        c for c in line.checks if c.test == "reorder.recent"
+    ).passed  # the history is seen, only the record is not
+
+
+def test_the_import_keeps_the_supplier_the_promised_date_and_the_day_the_goods_came(
+    db: Session, tmp_path: Path
+) -> None:
+    _bearing(db)
+    history = tmp_path / "ds" / "history"
+    history.mkdir(parents=True)
+    (history / "po.csv").write_text(
+        "no,supplier_code,ship_to_location,created_at,status\nOLD-1,S2,WH-BLR,2026-10-01T10:00:00+05:30,closed\n",
+        encoding="utf-8",
+    )
+    (history / "po_line.csv").write_text(
+        "po_no,line_no,item_code,qty,uom,unit_price,promised_date,status\nOLD-1,1,RM-06,10,NOS,38,2026-10-05,received\n",
+        encoding="utf-8",
+    )
+    (history / "goods_receipt.csv").write_text(
+        "no,gate_entry_at\nGRN-2,2026-10-07T10:00:00+05:30\nGRN-1,2026-10-04T10:00:00+05:30\n", encoding="utf-8"
+    )
+    (history / "gr_line.csv").write_text("gr_no,po_no,po_line_no\nGRN-2,OLD-1,1\nGRN-1,OLD-1,1\n", encoding="utf-8")
+
+    assert order_history.import_orders(db, tmp_path / "ds") == 1
+
+    row = db.execute(text("select supplier_code, promised_date, received_on from order_history")).one()
+    assert tuple(row) == ("S2", date(2026, 10, 5), date(2026, 10, 4))  # the first receipt counts
+
+
 def test_a_price_on_file_more_than_two_percent_above_the_last_is_quoted(apex: Session) -> None:
     _price(apex, "S2", "RM-06", "38.77", contract=None)  # 2.03% above the last order's 38
 
@@ -444,6 +528,81 @@ def test_a_single_source_item_is_bought_from_its_supplier_and_above_the_threshol
     assert (
         shop.execute(text("select count(*) from audit_event where action = 'sourcing.direct_agreed'")).scalar_one() == 1
     )
+
+
+def test_a_single_source_item_whose_supplier_is_blocked_goes_to_quotation_with_the_reason(shop: Session) -> None:
+    _logins(shop)
+    route.mark_single_source(shop, ADMIN, "A", "S2", "Only Bravo makes this bearing")
+    _price(shop, "S2", "A", "100", contract=None)
+    shop.execute(text("update supplier set status = 'blocked' where code = 'S2'"))
+    shop.commit()
+
+    result = _source(shop, _ask(shop, "R-30", [("A", "251", None)]), dispatch=False)
+
+    (line,) = result.lines
+    assert line.route == "rfq" and result.proposals == [], line.reason
+    assert "single-source item, but S2 is blocked" in line.reason
+
+
+def test_a_direct_buy_agreed_after_its_supplier_was_blocked_makes_no_order(shop: Session) -> None:
+    people = _logins(shop)
+    route.mark_single_source(shop, ADMIN, "A", "S2", "Only Bravo makes this bearing")
+    _price(shop, "S2", "A", "100", contract=None)
+    big = _ask(shop, "R-31", [("A", "251", None)])
+    (pid,) = _source(shop, big, dispatch=False).proposals
+    shop.execute(text("update supplier set status = 'blocked' where code = 'S2'"))  # blocked while it waited
+    shop.commit()
+
+    with pytest.raises(proposals.StaleError, match="S2 is blocked"):
+        proposals.approve(shop, pid, people["procurement"])
+
+    shop.rollback()
+    assert shop.execute(text("select status from proposal where id = :i"), {"i": pid}).scalar_one() == "pending"
+    assert orders.ready_lines(shop, big, TODAY)[0] == []
+    assert (
+        shop.execute(text("select count(*) from audit_event where action = 'sourcing.direct_agreed'")).scalar_one() == 0
+    )
+
+
+def test_blocking_a_supplier_closes_its_pending_direct_buy_and_hands_the_line_back_to_the_buyer(
+    shop: Session,
+) -> None:
+    people = _logins(shop)
+    route.mark_single_source(shop, ADMIN, "A", "S2", "Only Bravo makes this bearing")
+    _price(shop, "S2", "A", "100", contract=None)
+    big = _ask(shop, "R-32", [("A", "251", None)])
+    (pid,) = _source(shop, big, dispatch=False).proposals
+    payload = {"request_no": big, "line_no": 1}
+
+    got = supplier_status._apply(shop, {"supplier": "S2", "to": "blocked", "reason": "fraud alert"}, ADMIN)
+
+    assert got["closed_proposals"] == [pid]
+    status = shop.execute(text("select status from proposal where id = :i"), {"i": pid}).scalar_one()
+    assert status != "pending"  # closed through the proposals helper, which audits it
+    assert shop.execute(text("select count(*) from audit_event where entity = 'proposal' and entity_id = :i "
+                             "and action like 'proposal.%'"), {"i": str(pid)}).scalar_one() >= 1  # fmt: skip
+    assert (
+        shop.execute(text("select method from sourcing_decision where request_no = :n"), {"n": big}).scalar_one()
+        == "manual"
+    )
+    tasks_ = shop.execute(text("select assignee, payload from task where kind = 'source_again'")).all()
+    assert len(tasks_) == 1 and tasks_[0][0] == people["buyer"] and tasks_[0][1]["lines"] == [[big, 1]]
+    with pytest.raises(proposals.StaleError, match="S2 is blocked"):  # asked again directly, the guard says stale
+        proposals.GUARDS["sourcing.agree_direct"](shop, payload, ADMIN)
+
+
+def test_blocking_a_supplier_lists_its_open_orders_in_a_task_for_the_buyer(shop: Session) -> None:
+    people = _logins(shop)
+    _bought(shop, "A", "S2", "38", days_ago=3, po="PO-OPEN-1")
+    shop.execute(text("update po set status = 'sent' where no = 'PO-OPEN-1'"))  # the other one stays received
+    _bought(shop, "A", "S2", "38", days_ago=40, po="PO-DONE-1")
+    shop.commit()
+
+    got = supplier_status._apply(shop, {"supplier": "S2", "to": "blocked", "reason": "fraud alert"}, ADMIN)
+
+    assert got["open_orders"] == ["PO-OPEN-1"]
+    task = shop.execute(text("select title, assignee, payload from task where kind = 'blocked_supplier_orders'")).one()
+    assert "PO-OPEN-1" in task[0] and task[1] == people["buyer"] and task[2]["orders"] == ["PO-OPEN-1"]
 
 
 def test_an_emergency_is_bought_directly_from_the_last_supplier_once_the_purchase_manager_agrees(apex: Session) -> None:

@@ -107,6 +107,7 @@ class Facts:
     days_since_last: int | None = None
     on_time: Decimal | None = None  # percent
     price_change: Decimal | None = None  # percent against the last purchase
+    single_source_problem: str | None = None  # the item's single source cannot be bought from today: why
 
 
 @dataclass(frozen=True)
@@ -190,7 +191,10 @@ def choose(facts: Facts, rule: RouteRule) -> Choice:
             else ""
         )
         return Choice("single_source", (*checks, Check("single_source", True, detail)), agree, 0)
-    checks.append(Check("single_source", False, "not a single-source item"))
+    if facts.single_source_problem:
+        checks.append(Check("single_source", False, f"single-source item, but {facts.single_source_problem}"))
+    else:
+        checks.append(Check("single_source", False, "not a single-source item"))
     if facts.emergency:
         detail = "emergency request: direct buy with the approver?s agreement"
         return Choice("emergency", (*checks, Check("emergency", True, detail)), True, 0)

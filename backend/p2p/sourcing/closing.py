@@ -16,7 +16,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.formulas.words import count
-from p2p.platform import audit, emails, notifications, permissions, reference, tasks, users
+from p2p.platform import audit, emails, notifications, permissions, reference, tasks, users, worker
 from p2p.platform.sod import Actor
 
 ACTOR = Actor("service", "rfq-closing")
@@ -67,7 +67,8 @@ def extend(db: Session, rfq_no: str, user_id: int, new_date: date, reason: str, 
     if not (reason or "").strip():
         raise ClosingError("a reason is needed to extend the closing date")
     from p2p.orders import autopilot_release
-    from p2p.sourcing import autopilot_buying, rfq_document
+    from p2p.platform.outbox import tenant_of
+    from p2p.sourcing import autopilot_buying, replies, rfq_document
 
     autopilot_release.lock_cases(db, autopilot_release.rfq_cases(db, rfq_no))
     rfq = (
@@ -98,17 +99,18 @@ def extend(db: Session, rfq_no: str, user_id: int, new_date: date, reason: str, 
     updated = {**rfq, "due_date": new_date, "revision": rfq_document.revision(db, rfq_no) + 1}
     mailed = _tell_suppliers(db, updated, today)
     actor = Actor("user", str(user_id))
+    to_read = replies.release_late(db, rfq_no, new_date, actor)
     audit.record(
         db, actor, "rfq.extend", "rfq", rfq_no, before={"due_date": old_date},
         after={"from": old_date, "to": new_date, "due_date": new_date, "mailed": mailed}, reason=reason.strip(),
     )  # fmt: skip
     emails.commit_and_send(db)
+    for email_id in to_read:  # after the commit, so the reading finds the refused draft gone
+        worker.enqueue(tenant_of(db), "read_supplier_reply", {"email_id": email_id}, key=f"email:{email_id}")
     if rfq["autopilot_policy_revision"] is not None:
-        from p2p.platform.outbox import tenant_of
-
         autopilot_buying.schedule_close(tenant_of(db), {"no": rfq_no, "due_date": new_date})
     settle(db, rfq_no, "the closing date was extended")
-    return {"due_date": new_date.isoformat(), "mailed": mailed}
+    return {"due_date": new_date.isoformat(), "mailed": mailed, **({"reread": len(to_read)} if to_read else {})}
 
 
 def resend(db: Session, rfq_no: str, user_id: int, *, today: date) -> dict[str, Any]:

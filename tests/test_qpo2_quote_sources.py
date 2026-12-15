@@ -321,3 +321,29 @@ def test_an_oversized_commercial_page_is_flagged_as_partly_read():
         "Part of page 2 of offer.pdf was not read. Check the payment, validity and deviation terms.",
         "Page 1 of offer.pdf was not read. Check the payment, validity and deviation terms.",
     ]
+
+
+def test_a_form_with_only_some_lines_priced_is_a_partial_quote_and_the_blank_lines_are_not_quoted(monkeypatch):
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet.append(quote_sheet.HEADERS)
+    sheet.append([1, "Bearing", "10", "NOS", "", "119.75", "", "18"])
+    sheet.append([2, "Seal", "10", "NOS", "", "", "", "18"])
+    data = io.BytesIO()
+    workbook.save(data)
+    db, draft, _, _ = _reply_session(monkeypatch, {1: ("quote.xlsx", data.getvalue())}, body="We cannot offer seals.")
+    seal = RfqLine(2, "S-001", "Seal", Decimal(10), Decimal(18))
+    monkeypatch.setattr(replies, "_rfq_lines", lambda *_: [LINE, seal])
+    monkeypatch.setattr(replies.input_policy, "gst_rates", lambda *_: [Decimal(18)])
+    monkeypatch.setattr(
+        replies,
+        "run_step",
+        lambda *_a, **_k: StepResult("ok", QuoteReading(intent="quote", confidence=1, lines=[]), False, []),
+    )
+
+    assert replies.read_reply(db, "synthetic", 7, Mock(), as_of=TODAY) == 51
+
+    assert draft["st"] == "pending", draft["pb"]
+    assert [line["rfq_line_no"] for line in json.loads(draft["pr"])["lines"]] == [1]
+    assert json.loads(draft["a"]) == ["Not quoted (left blank on the form): line 2"]
+    assert json.loads(draft["pb"]) == []

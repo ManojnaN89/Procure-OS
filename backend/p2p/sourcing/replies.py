@@ -512,6 +512,30 @@ def _fill_from_reply(
     )
 
 
+LATE_NOT_READ = "a late quote is not read"
+
+
+def release_late(db: Session, rfq_no: str, new_due: date, actor: Actor) -> list[int]:
+    """The closing date moved: the mails of this RFQ that were refused only for arriving late and now arrive in time
+    lose their refused draft (audited) and are returned, so the caller reads each again once this is committed."""
+    rows = db.execute(
+        text(
+            "select d.id, d.email_id, d.supplier_code from quote_draft d join email_message m on m.id = d.email_id "
+            "where d.rfq_no = :r and d.status = 'needs_person' and d.problems::text like :late "
+            "and coalesce(m.received_on, current_date) <= :due order by d.id"
+        ),
+        {"r": rfq_no, "late": f"%{LATE_NOT_READ}%", "due": new_due},
+    ).all()
+    for draft_id, email_id, supplier in rows:
+        db.execute(text("delete from quote_draft where id = :i"), {"i": draft_id})
+        audit.record(
+            db, actor, "quote_draft.reread", "quote_draft", draft_id,
+            before={"status": "needs_person", "email_id": email_id, "supplier": supplier},
+            reason=f"the closing date of {rfq_no} moved to {new_due:%d %b %Y}: the late mail is read again",
+        )  # fmt: skip
+    return [int(r[1]) for r in rows]
+
+
 def read_reply(db: Session, tenant: str, email_id: int, gateway: Gateway | None, *, as_of: date) -> int | None:
     """Read one incoming email about an RFQ into a draft. Returns the draft's id, or None if there is nothing to do."""
     mail = (
@@ -555,7 +579,7 @@ def read_reply(db: Session, tenant: str, email_id: int, gateway: Gateway | None,
     if is_late(received_on, rfq[1]) and not quotes.quoted_on_time(db, rfq_no, supplier, rfq[1]):
         return _not_read(
             db, tenant, rfq_no, email_id, supplier,
-            f"arrived on {received_on:%d %b %Y}, after {rfq_no} closed on {rfq[1]:%d %b %Y}: a late quote is not read",
+            f"arrived on {received_on:%d %b %Y}, after {rfq_no} closed on {rfq[1]:%d %b %Y}: {LATE_NOT_READ}",
         )  # fmt: skip
 
     notes: list[str] = []
@@ -610,9 +634,16 @@ def read_reply(db: Session, tenant: str, email_id: int, gateway: Gateway | None,
             notes.extend(outcome.failures)
 
     line_numbers = None
+    left_blank: list[int] = []
     if cells is not None:
         if reading is not None:
             _fill_from_reply(cells, reading, lines, notes)
+        # a partial quote is normal: a line left unpriced on the form is a line the supplier did not quote
+        left_blank = sorted(n for n, line in cells.lines.items() if line.unit_price is None)
+        if len(left_blank) < len(cells.lines):
+            cells.lines = {n: line for n, line in cells.lines.items() if n not in left_blank}
+        else:
+            left_blank = []  # nothing priced at all: the lines below ask for the prices
         workbook = context.workbooks[0]
         # Keep a buyer preview of the cells separately from the text sent to the model.
         preview = _quote_table(workbook.rows)[:MAX_ATTACHMENT_CHARS]
@@ -656,6 +687,10 @@ def read_reply(db: Session, tenant: str, email_id: int, gateway: Gateway | None,
         reading, lines, received_on=received_on, calendar=calendar, line_numbers=line_numbers, source=source
     )
     proposal.problems.extend(notes)
+    if left_blank:
+        proposal.assumptions.append(
+            "Not quoted (left blank on the form): " + ", ".join(f"line {n}" for n in left_blank)
+        )
     if proposal.payment_days is not None:
         if _payment_code(db, proposal.payment_days):
             proposal.assumptions.append(f"Quoted payment credit: {proposal.payment_days} days")

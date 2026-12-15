@@ -16,9 +16,9 @@ from test_sourcing import Outbox, db, outbox  # noqa: F401 - fixtures
 from p2p.agents import autonomy
 from p2p.config import get_settings
 from p2p.formulas.calendar import pin_today
-from p2p.platform import emails, sod
+from p2p.platform import emails, sod, tenants, users
 from p2p.platform.mailbox import IncomingMail
-from p2p.sourcing import replies
+from p2p.sourcing import closing, replies
 
 D = Decimal
 OURS = "mx.cbc.example"
@@ -195,6 +195,42 @@ def test_a_late_mail_is_not_read_unless_the_sender_quoted_on_time(shop: Session,
         as_of=TODAY,
     )
     assert _draft(shop, revision)["status"] == "pending" and provider.calls == ["cheap"]
+
+
+def test_extending_the_closing_date_reads_again_a_mail_that_was_refused_only_for_being_late(
+    shop: Session,  # noqa: F811
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    _, rfq = _sent_rfq(shop, outbox)
+    pin_today(date(2026, 11, 16))
+    gw, provider = _gateway(_as_json(_seal()))
+    email_id = _mail(shop, rfq, "s1@supplier.example")
+    late = replies.read_reply(shop, shop.info["slug"], email_id, gw, as_of=TODAY)
+    assert _draft(shop, late)["status"] == "needs_person" and provider.calls == []
+    buyer = users.create_user(
+        shop.info["slug"], f"ext{shop.info['sfx']}@x.example", "correct horse battery", "B", "Buyer"
+    )
+
+    got = closing.extend(shop, rfq, buyer, date(2026, 11, 20), "S1 asked for more time", today=date(2026, 11, 16))
+
+    assert got["reread"] == 1
+    assert shop.execute(text("select count(*) from quote_draft where email_id = :i"), {"i": email_id}).scalar_one() == 0
+    assert (
+        shop.execute(
+            text("select reason from audit_event where action = 'quote_draft.reread' and entity_id = :d"),
+            {"d": str(late)},
+        )
+        .scalar_one()
+        .startswith(f"the closing date of {rfq} moved to 20 Nov 2026")
+    )
+    with tenants.control_engine().connect() as c:  # the worker reads the mail again
+        queued = c.execute(
+            text("select count(*) from job where kind = 'read_supplier_reply' and payload->>'email_id' = :i"),
+            {"i": str(email_id)},
+        ).scalar_one()
+    assert queued == 1
+    again = replies.read_reply(shop, shop.info["slug"], email_id, gw, as_of=TODAY)  # what that job does
+    assert _draft(shop, again)["status"] == "pending" and provider.calls == ["cheap"]
 
 
 def test_an_emailed_quote_is_received_the_day_the_mail_was_stored_not_the_day_it_is_confirmed(

@@ -1660,23 +1660,13 @@ def _accept_decline(db: Session, tenant: str, ch: dict[str, Any], user_id: int, 
         raise ConfirmationError(str(exc)) from None
     supplier_code = _order(db, po_no)["supplier_code"]
     declined = _lapse_declined_awards(db, user_id, po_no, supplier_code, lines, why)
-    for (
-        request_no,
-        line_no,
-    ) in lines:  # the buyer sources the line again: nothing orders it from the same supplier by itself
-        if (request_no, line_no) in declined:  # its quotation request is out again: the buyer selects another quote
-            continue
-        db.execute(
-            text(
-                "update sourcing_decision set method = 'manual', route = null, rfq_no = null, needs_agreement = false, "
-                "reason = :r where request_no = :n and line_no = :l"
-            ),
-            {"r": f"{why} ({po_no} was cancelled): a buyer sources it again", "n": request_no, "l": line_no},
-        )
-        db.execute(
-            text("update request_line set status = 'open' where request_no = :n and line_no = :l"),
-            {"n": request_no, "l": line_no},
-        )
+    # the buyer sources the lines again (nothing orders them from the same supplier by itself); a line whose quotation
+    # request is out again waits for the buyer to select another quote
+    changes.hand_back(
+        db,
+        [(n, ln) for n, ln in lines if (n, ln) not in declined],
+        f"{why} ({po_no} was cancelled): a buyer sources it again",
+    )
     db.execute(
         text("update po_change set status = 'withdrawn' where po_no = :p and status = 'proposed' and id <> :i"),
         {"p": po_no, "i": ch["id"]},

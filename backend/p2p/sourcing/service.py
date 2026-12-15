@@ -1060,6 +1060,19 @@ def _propose_direct(db: Session, tenant: str, request_no: str, outcome: LineOutc
     return pid
 
 
+@proposals.guard("sourcing.agree_direct")
+def _direct_supplier_usable(db: Session, payload: dict[str, Any], actor: Actor) -> None:
+    """The supplier may have been blocked (or its papers lapsed) since the line was proposed: the agreement is refused
+    and the line stays with the buyer, instead of an order that the last approval would stop."""
+    supplier = db.execute(
+        text("select supplier_code from sourcing_decision where request_no = :n and line_no = :l"),
+        {"n": payload["request_no"], "l": int(payload["line_no"])},
+    ).scalar()
+    if supplier and (problem := route.Router(db, business_today()).supplier_problem(str(supplier))):
+        # stale, not a plain refusal: the proposal stays in the lists and approving it is refused
+        raise proposals.StaleError(f"{problem}: the line cannot be bought directly; the buyer sources it another way")
+
+
 @proposals.executor("sourcing.agree_direct")
 def _direct_agreed(db: Session, payload: dict[str, Any], actor: Actor) -> dict[str, Any]:
     request_no, line_no = str(payload["request_no"]), int(payload["line_no"])

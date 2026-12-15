@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from p2p.approvals import rules as approval_rules
 from p2p.formulas.calendar import business_now
 from p2p.formulas.suppliers import LABELS
+from p2p.formulas.words import count
 from p2p.platform import audit, notifications, permissions, proposals, settings
 from p2p.platform.sod import Actor
 from p2p.sourcing import documents
@@ -367,10 +368,93 @@ def _apply(db: Session, payload: dict[str, Any], actor: Actor) -> dict[str, Any]
         raise SupplierStatusError("use direct activation by the configured role")
     _check_move(db, code, current, to, business_today())
     _write(db, code, current, to, reason, actor)
+    open_orders, closed = _tell_open_orders(db, code) if to == "blocked" else ([], [])
     db.commit()
     if to == "active" and payload.get("tenant"):
         _order_waiting_awards(db, str(payload["tenant"]), code)
-    return {"supplier": code, "status": to}
+    return {
+        "supplier": code,
+        "status": to,
+        **({"open_orders": open_orders} if open_orders else {}),
+        **({"closed_proposals": closed} if closed else {}),
+    }
+
+
+OPEN_ORDER_STATUSES = ("submitted", "approved", "sent", "acknowledged", "part_received")
+BLOCKED_ORDERS_TASK = "blocked_supplier_orders"
+
+
+def open_orders(db: Session, code: str) -> list[str]:
+    """The orders to a supplier that are still to be supplied (not yet received in full, closed or cancelled)."""
+    return [
+        str(no)
+        for no in db.execute(
+            text("select no from po where supplier_code = :c and status = any(:s) order by no"),
+            {"c": code, "s": list(OPEN_ORDER_STATUSES)},
+        ).scalars()
+    ]
+
+
+def _close_direct_buys(db: Session, code: str) -> list[int]:
+    """The supplier was blocked: every pending agreement to buy from it directly is closed (stale, audited) and its
+    lines go back to the buyer, who gets one Source again task for each request."""
+    from p2p.orders import changes  # noqa: PLC0415 - orders build on the masters
+    from p2p.platform import outbox, tasks, users  # noqa: PLC0415
+
+    rows = db.execute(
+        text(
+            "select p.id, d.request_no, d.line_no from proposal p join sourcing_decision d "
+            "on d.request_no = p.payload->>'request_no' and d.line_no = (p.payload->>'line_no')::int "
+            "where p.action = 'sourcing.agree_direct' and p.status = 'pending' and d.supplier_code = :c "
+            "order by p.id"
+        ),
+        {"c": code},
+    ).all()
+    why = f"{code} was blocked"
+    by_request: dict[str, list[int]] = {}
+    for pid, request_no, line_no in rows:
+        proposals.withdraw(db, int(pid), None, f"{why}: the direct buy is no longer possible", commit=False, stale=True)
+        by_request.setdefault(str(request_no), []).append(int(line_no))
+    for request_no, line_nos in by_request.items():
+        changes.hand_back(db, [(request_no, n) for n in line_nos], f"{why}: a buyer sources it again")
+        tasks.create_task(
+            db, outbox.tenant_of(db), kind="source_again",
+            title=f"Source again: {why}, so the direct buy for {request_no} cannot go ahead"[:200],
+            assignee=users.first_with_role(db, "Buyer"), sla_hours=24, email=False,
+            payload={
+                "supplier": code, "lines": [[request_no, n] for n in line_nos], "rfq_nos": [],
+                "link": f"#/requisitions/{request_no}",
+            },
+            case_key=f"source-again:{code}:{request_no}",
+        )  # fmt: skip
+    return [int(r[0]) for r in rows]
+
+
+def _tell_open_orders(db: Session, code: str) -> tuple[list[str], list[int]]:
+    """A supplier was blocked: its pending direct-buy agreements are closed and handed back to the buyer, and its orders
+    that are still open are listed in one task for the buyer, who decides on each (nothing is cancelled or moved by
+    itself). Returns the open orders and the closed proposals."""
+    from p2p.platform import outbox, tasks, users  # noqa: PLC0415 - the platform builds on the masters
+
+    closed = _close_direct_buys(db, code)
+    orders = open_orders(db, code)
+    if not orders:
+        return [], closed
+    name = _supplier(db, code)[1]
+    shown = f"{count(len(orders), 'open order')} to decide ({', '.join(orders)})"
+    if closed:
+        shown += f"; {count(len(closed), 'direct-buy proposal')} closed ({', '.join(f'#{n}' for n in closed)})"
+    tasks.create_task(
+        db, outbox.tenant_of(db), kind=BLOCKED_ORDERS_TASK, title=f"{name} is blocked: {shown}"[:200],
+        assignee=users.first_with_role(db, "Buyer"), sla_hours=24,
+        payload={
+            "ref": code, "supplier": code, "orders": orders, "closed_proposals": closed, "link": "#/orders",
+            "next": "Decide for each open order: keep it with the supplier's agreement, move the line to another "
+            "supplier, or cancel it",
+        },
+        email=False,
+    )  # fmt: skip
+    return orders, closed
 
 
 def _order_waiting_awards(db: Session, tenant: str, code: str) -> None:

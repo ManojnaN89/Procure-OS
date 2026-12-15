@@ -23,6 +23,7 @@ from p2p.orders import autopilot_release, confirmation, dispatch, quotes, workfl
 from p2p.orders import service as ordering
 from p2p.platform import exceptions, proposals, sod
 from p2p.platform import outbox as delivery
+from p2p.sourcing import service as sourcing
 
 client = TestClient(app)
 
@@ -270,6 +271,45 @@ def test_create_rfq_on_a_request_whose_supplier_declined_its_contract_order_asks
     assert shop.execute(text("select count(*) from rfq")).scalar_one() == len(made.json()["rfqs"])
     again = client.get("/api/requisitions/R-P", headers=headers).json()
     assert again["approval"]["can_source"] is False
+
+
+def test_undoing_an_automatic_order_gives_its_lines_back_to_the_buyer_to_source_again(
+    shop: Session,
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    # given an order Autopilot issued from a request, and a buyer who undid it inside the window
+    buyer = _logins(shop)["buyer"]
+    no = _draft(shop)
+    request = shop.execute(text("select request_no from po_line where po_no = :n"), {"n": no}).scalar_one()
+    undone = autopilot_release.undo_release(
+        shop, shop.info["slug"], no, 1, sod.user(buyer), "Wrong supplier for this part", now=NOW + timedelta(minutes=5)
+    )
+
+    # then the line is the buyer's again with a way forward: a task, a manual decision and the Source again button
+    assert undone["status"] == "undone"
+    assert sourcing.declined_lines(shop, request) == [1]
+    # exactly one open task for the buyer: Source again, carrying which order, who undid it and why
+    mine = shop.execute(
+        text("select id, kind, title, payload from task where assignee = :b and status in ('open', 'overdue')"),
+        {"b": buyer},
+    ).all()
+    assert [t[1] for t in mine] == ["source_again"], mine
+    (task,) = mine
+    assert no in task[2] and "Wrong supplier for this part" in task[2]
+    assert task[3]["po_no"] == no and task[3]["link"] == f"#/requisitions/{request}"
+    assert task[3]["reason"] == "Wrong supplier for this part" and task[3]["undone_by"]
+    assert (
+        shop.execute(text("select task_id from autopilot_po_release where po_no = :n"), {"n": no}).scalar_one()
+        == task[0]
+    )
+    assert shop.execute(text("select count(*) from task where kind = 'autopilot_undo'")).scalar_one() == 0
+    method = shop.execute(
+        text("select method from sourcing_decision where request_no = :n"), {"n": request}
+    ).scalar_one()
+    assert method == "manual"  # nothing orders it from the same supplier by itself
+    assert [s.kind for s in exceptions.collect(shop, TODAY, BusinessCalendar.of([])) if s.kind == "source_again"] == [
+        "source_again"
+    ]
 
 
 def test_an_order_a_person_undid_stays_on_the_autopilot_activity_page_with_who_and_why(

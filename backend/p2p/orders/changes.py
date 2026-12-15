@@ -18,6 +18,7 @@ All of it is a person's decision with a reason; every change writes an audit row
 
 import json
 import logging
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -275,6 +276,23 @@ def cancel(
     )
     _check_again(db, tenant, po_no, f"{po_no} was cancelled")
     return {"status": "cancelled", "supplier_told": told}
+
+
+def hand_back(db: Session, lines: Iterable[tuple[str, int]], reason: str) -> None:
+    """The lines of a cancelled order are the buyer's again: nothing orders them from the same supplier by itself, and
+    the buyer's "source again" (sourcing/service.py `declined_lines`) asks for quotations for them."""
+    for request_no, line_no in lines:
+        db.execute(
+            text(
+                "update sourcing_decision set method = 'manual', route = null, rfq_no = null, needs_agreement = false, "
+                "reason = :r where request_no = :n and line_no = :l"
+            ),
+            {"r": reason, "n": request_no, "l": line_no},
+        )
+        db.execute(
+            text("update request_line set status = 'open' where request_no = :n and line_no = :l"),
+            {"n": request_no, "l": line_no},
+        )
 
 
 def _code(db: Session, user_id: int) -> str | None:
