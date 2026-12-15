@@ -103,6 +103,10 @@ def _ordered(check: b.Checker, co: s2.Co, mr: str, item: str) -> tuple[s2.Stock,
     for no in co.request_of(mr):
         status = co.approve(no)
         check(status == "approved", f"{co.name}: {mr}'s request {no} is {status} after its approvers acted")
+    # the answer key's base state presses the button with the requests submitted: the plant's other shortfall requests
+    # are the company's own (they need no approval) and go to the buyer as well
+    for (no,) in co.q("select no from request where status = 'draft' order by no"):
+        co.approve(str(no))
     co.source()
     st.mark_buyer(co.with_buyer())
     found = co.po_of(mr, item)
@@ -259,8 +263,7 @@ def _t1_t2(out: Outcome, check: b.Checker, co: s2.Co, other: s2.Co) -> None:
     check(len(_cases_for(co, po)) == 1, "T1: a re-evaluation opened a second case")
     # T2: twenty castings found by a count
     with b.on_day(ACK_DAY):
-        r = co.call(co.role("store"), "POST", "/api/inventory/count",
-                    {"item_code": "RM-01", "location": CKN, "counted_qty": "20", "reason": "Found in bay 4"})  # fmt: skip
+        r = co.count_stock("RM-01", CKN, 20, "Found in bay 4")
     check(r.status_code == 200, f"T2: the count answered {r.status_code}: {r.text[:200]}")
     co.confirm_checks()
     blind = s2.copy_state(st, s2.Wrong(date_blind=True))
@@ -284,14 +287,16 @@ def _t1_t2(out: Outcome, check: b.Checker, co: s2.Co, other: s2.Co) -> None:
     co.confirm_checks()
     obs = st.observe2()
     check(obs[("PRO-CKN-2627-00001", "RM-01")]["reserved"] == 50 and (obs[(b.MRP_CKN, "RM-01")]["reserved"],
-          obs[(b.MRP_CKN, "RM-01")]["requested"]) == (20, 100), "T2: the oracle does not give PRO-CKN-2627-00001 50, MRP 20 / 100 "
-          "(self-check)", "medium")  # fmt: skip
+          obs[(b.MRP_CKN, "RM-01")]["requested"]) == (0, 120), "T2: the oracle does not give PRO-CKN-2627-00001 50, MRP 0 / 120 "
+          "(self-check; the plan's request is with the buyer, so the lot's extra 20 is not set aside for it, owner 9 Dec)",
+          "medium")  # fmt: skip
     with b.on_day(arrive):
         s2.agree2(check, "T2 after the arrival", st, co, fields=("need", "reserved", "issued"))
         states.append(co.observe2())
     mrp = co.request_of(b.MRP_CKN)
     got = sum((co.request(n).get("total", b.Z) for n in mrp), b.Z)
-    check(b.money(got) == Decimal("356490"), f"T2: the MRP plan's request is worth {got}, expected 3,56,490")
+    check(b.money(got) == Decimal("369490"), f"T2: the MRP plan's request is worth {got}, expected 3,69,490 (not cut: "
+          "it is with the buyer)")
     # "a later evaluation" resolves the case: a receipt is not in the spec's list of events, so the daily job runs
     if _cases_for(co, po):
         co.run_job(arrive)
@@ -322,7 +327,7 @@ def _t1b_t3(out: Outcome, check: b.Checker, co: s2.Co) -> None:
     tasks = len(co.risks())
     with b.on_day(ACK_DAY):
         asked, approved = co.policy("receiving_buffer_days", "1")
-    check(asked.status_code == 202 and approved is not None and approved.status_code == 200, f"T3: the buffer change "
+    check(co.took_effect(asked, approved), f"T3: the buffer change "
           f"answered {asked.status_code} / {getattr(approved, 'status_code', None)}")  # fmt: skip
     co.confirm_checks()
     st.buffer = 1
@@ -335,7 +340,10 @@ def _t1b_t3(out: Outcome, check: b.Checker, co: s2.Co) -> None:
         got = co.api_lines().get(("PRO-CKN-2627-00001", "RM-01"), {})
     check(b.day(got.get("latest_arrival")) == date(2026, 12, 4), f"T3: latest_arrival {got.get('latest_arrival')}, "
           "expected 2026-12-04")  # fmt: skip
-    check(len(co.risks()) == tasks + 1, "T3: the buffer change applied did not open exactly one case (event)")
+    # the other requests of the plant are approved by themselves (system requests need no approval) and bought on the
+    # contract too, so their own orders can come late under the new buffer as well: the case counted is this order's
+    check(len([c for c in co.risks() if c["po_no"] == po]) == 1 and len(co.risks()) >= tasks + 1,
+          "T3: the buffer change applied did not open exactly one case on the order (event)")
     c = _case(
         check, co, "T3", po, "PRO-CKN-2627-00001", {"RM-01": Decimal(50)}, date(2026, 12, 5), date(2026, 12, 4), 1
     )
@@ -441,7 +449,7 @@ def _bt2(out: Outcome, check: b.Checker, co: s2.Co) -> None:
     check(not _cases_for(co, po), "BT2: a Saturday promise before a Tuesday need opened a case with buffer 0")
     with b.on_day(ACK_DAY):
         asked, approved = co.policy("receiving_buffer_days", "2")
-    check(asked.status_code == 202 and approved is not None and approved.status_code == 200, f"BT2: the buffer change "
+    check(co.took_effect(asked, approved), f"BT2: the buffer change "
           f"answered {asked.status_code} / {getattr(approved, 'status_code', None)}")  # fmt: skip
     co.confirm_checks()
     cal = s2.copy_state(st, s2.Wrong(calendar_buffer=True))
