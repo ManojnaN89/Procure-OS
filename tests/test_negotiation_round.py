@@ -1353,9 +1353,12 @@ def test_the_buyer_accepts_a_higher_price_only_with_a_reason_and_then_it_replace
     quote_no = _decide(shop, rfq, offer["id"], "accept", "Copper moved this week; still the best on offer")
 
     assert quote_no == f"{rfq}-S1-R2"
-    assert shop.execute(text("select unit_price from quote_line where quote_no = :q"), {"q": quote_no}).scalar_one() == D("230.00")
+    assert shop.execute(
+        text("select unit_price from quote_line where quote_no = :q"), {"q": quote_no}
+    ).scalar_one() == D("230.00")
     reason = shop.execute(
-        text("select reason from audit_event where entity_id = :n and action = 'rfq.counter_offer.terms_accept'"), {"n": rfq}
+        text("select reason from audit_event where entity_id = :n and action = 'rfq.counter_offer.terms_accept'"),
+        {"n": rfq},
     ).scalar_one()
     assert reason == "Copper moved this week; still the best on offer"
 
@@ -1387,7 +1390,8 @@ def test_a_higher_price_the_buyer_types_in_needs_a_note_and_then_enters_at_once(
     rfq = _opening_quote(shop, outbox)
     offer = _send(shop, rfq, final_round=True)
     shop.execute(
-        text("update rfq_counter_offer set reply_by = :d where id = :i"), {"d": TODAY - timedelta(days=1), "i": offer["id"]}
+        text("update rfq_counter_offer set reply_by = :d where id = :i"),
+        {"d": TODAY - timedelta(days=1), "i": offer["id"]},
     )
     shop.commit()
     with pytest.raises(negotiations.NegotiationError, match="Say why the higher price is taken"):

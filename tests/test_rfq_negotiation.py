@@ -272,7 +272,9 @@ def test_an_emailed_answer_from_a_sender_the_server_could_not_confirm_is_read_an
     assert held["proposed_terms"]["unverified"] is True and held["proposed_terms"]["prices"] == {"1": "179.99"}
     assert shop.execute(text("select count(*) from quote where rfq_no = :n"), {"n": rfq}).scalar_one() == 1
     assert shop.execute(text("select count(*) from task where kind = 'quote_sender_check'")).scalar_one() == 1
-    assert negotiation_review.terms_words(held["proposed_terms"]) == "prices item 1 179.99 (email, sender not confirmed)"
+    assert (
+        negotiation_review.terms_words(held["proposed_terms"]) == "prices item 1 179.99 (email, sender not confirmed)"
+    )
     quote_no = negotiation_review.decide(shop, rfq, offer["id"], "accept", "", sod.user(_sender(shop)), NOW)
     assert quote_no == f"{rfq}-S1-R2"
 
@@ -285,7 +287,9 @@ def test_an_emailed_answer_whose_sender_check_failed_is_still_refused(shop: Sess
     draft = replies.read_reply(shop, shop.info["slug"], mail, None, as_of=TODAY)
 
     assert draft is not None
-    assert shop.execute(text("select status from quote_draft where id = :i"), {"i": draft}).scalar_one() == "needs_person"
+    assert (
+        shop.execute(text("select status from quote_draft where id = :i"), {"i": draft}).scalar_one() == "needs_person"
+    )
     (offer,) = negotiations.history(shop, rfq, TODAY)
     assert offer["status"] == "pending"
 

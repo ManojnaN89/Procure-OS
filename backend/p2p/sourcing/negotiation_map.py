@@ -133,7 +133,13 @@ def _by_round(answers: list[dict[str, Any]], line_no: int) -> dict[str, Any]:
             if row["status"] == "review" and price is not None:
                 held = {"round": row["round"], "price": price}
             continue
-        price = (row["response_prices"] if row["response_quote_no"] else row["base_prices"] if row["status"] == "decline" else {}).get(key)
+        price = (
+            row["response_prices"]
+            if row["response_quote_no"]
+            else row["base_prices"]
+            if row["status"] == "decline"
+            else {}
+        ).get(key)
         if price is not None:
             rounds[str(row["round"])] = price
     return {"by_round": rounds, "held": held}

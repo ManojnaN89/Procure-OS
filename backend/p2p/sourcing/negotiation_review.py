@@ -63,7 +63,9 @@ def decide(
         raise negotiations.NegotiationError(f"This change was already {offer['terms_decision']}.")
     quote_no = None
     if decision == "accept" and held.get("rises") and not note.strip():
-        raise negotiations.NegotiationError("Say why the higher price is accepted: it replaces the supplier's quote.", 422)
+        raise negotiations.NegotiationError(
+            "Say why the higher price is accepted: it replaces the supplier's quote.", 422
+        )
     if decision == "accept" and held.get("action") != "decline":
         negotiations.not_awarded(db, no, offer["targets"])
         base = negotiations.base_quote(db, no, offer["supplier_code"])

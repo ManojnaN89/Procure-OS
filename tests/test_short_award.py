@@ -115,7 +115,9 @@ def test_the_award_answer_says_the_real_reason_it_waits_for_the_manager(short: t
     buyer = _headers(db_.info["slug"], db_.info["buyer"], "Buyer")
 
     # too few counting quotes: that is the reason said
-    few = client.post(f"/api/rfqs/{rfq}/award", json={"choices": {"1": "S1"}, "reason": "only one replied"}, headers=buyer)
+    few = client.post(
+        f"/api/rfqs/{rfq}/award", json={"choices": {"1": "S1"}, "reason": "only one replied"}, headers=buyer
+    )
     assert few.status_code == 200 and few.json()["status"] == "waiting"
     assert few.json()["message"].startswith("Waiting for the Manager: too few counting quotes (line 1: only 1 quote")
     assert client.post(f"/api/rfqs/{rfq}/award/withdraw", json={}, headers=buyer).status_code == 200

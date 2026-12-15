@@ -456,7 +456,9 @@ def respond(
     asked_terms = _terms_asked(db, base, dict(offer), answer)
     rises = {} if answer.action == "decline" else _rises(db, base, prices)
     if entry is not None and rises and not entry.note.strip():
-        raise NegotiationError("Say why the higher price is taken: a supplier's price rise needs the buyer's reason.", 422)
+        raise NegotiationError(
+            "Say why the higher price is taken: a supplier's price rise needs the buyer's reason.", 422
+        )
     if entry is None and (asked_terms is not None or rises or unverified):
         # the buyer decides before anything enters the comparison; the supplier's earlier quote stays the standing one
         _hold(db, no, dict(offer), answer, prices, asked_terms, rises, unverified, actor, now, email_id)
@@ -481,7 +483,8 @@ def respond(
         "rfq",
         no,
         reason=f"Entered by the buyer{' after the deadline' if late else ''} ({entry.how}): {entry.note}".strip()
-        if entry else None,
+        if entry
+        else None,
         after={"id": offer_id, "round": offer["round"], "supplier": supplier, "quote": quote_no, "email": email_id}
         | ({"entered_by_buyer": True, "after_deadline": late, "how": entry.how, "note": entry.note} if entry else {}),
     )
@@ -506,8 +509,12 @@ def _terms_asked(
 
 def _rises(db: Session, base: dict[str, Any], prices: dict[int, Decimal]) -> dict[int, tuple[Decimal, Decimal]]:
     """The items the answer prices above the standing quote: line to (the quoted net price, the answered one)."""
-    standing = {row["rfq_line_no"]: net_unit_price(row["unit_price"], row["discount_pct"]) for row in _lines(db, base["no"])}
-    return {line: (standing[line], price) for line, price in prices.items() if line in standing and price > standing[line]}
+    standing = {
+        row["rfq_line_no"]: net_unit_price(row["unit_price"], row["discount_pct"]) for row in _lines(db, base["no"])
+    }
+    return {
+        line: (standing[line], price) for line, price in prices.items() if line in standing and price > standing[line]
+    }
 
 
 def _hold(
