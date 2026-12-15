@@ -160,6 +160,24 @@ _LINKED_PRICE = re.compile(
 _RANGE_PREFIX = re.compile(r"\d+\s*(?:[-–—]|to)\s*$", re.IGNORECASE)
 
 
+def _column_term(source: str, start: int) -> str | None:
+    """The term a table column is headed with, for a number in a row written as `a | b | c`: the cell of the first row
+    of the table that sits in the same column."""
+    line_start = source.rfind("\n", 0, start) + 1
+    line_end = source.find("\n", start)
+    if "|" not in source[line_start : line_end if line_end >= 0 else len(source)]:
+        return None
+    header = None
+    for line in reversed(source[:line_start].splitlines()):
+        if "|" not in line:
+            break
+        header = line
+    cells = header.split("|") if header else []
+    column = source.count("|", line_start, start)
+    found = _TERM.search(cells[column]) if column < len(cells) else None
+    return found.lastgroup if found else None
+
+
 def _term_at(source: str, start: int, end: int) -> str | None:
     before = re.split(r"[\n;!?|]|\.\s", source[max(0, start - 80) : start])[-1]
     after = re.split(r"[\n;!?|,]|\.\s", source[end : end + 45])[0]
@@ -169,7 +187,7 @@ def _term_at(source: str, start: int, end: int) -> str | None:
     suffix = _TERM.search(after)
     if suffix and after[: suffix.start()].strip(" ()-").lower() in {"", "from"}:
         return suffix.lastgroup
-    return None
+    return _column_term(source, start)
 
 
 def _delivery_evidence(
