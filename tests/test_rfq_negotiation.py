@@ -328,6 +328,22 @@ def test_a_portal_answer_replaces_an_answer_held_only_because_its_email_sender_w
     )
 
 
+def test_a_confirmed_email_replaces_an_answer_held_only_because_an_earlier_email_was_not_confirmed(
+    shop: Session, outbox: Outbox
+) -> None:
+    # Given an emailed answer from an unconfirmed sender, held for the buyer
+    rfq, _ = _held_from_unconfirmed_email(shop, outbox)
+
+    # When the supplier's mail server confirms a second email
+    mail = _emailed_answer(shop, rfq, '{"verdict": "pass"}', "Revise 1=170.00")
+    assert replies.read_reply(shop, shop.info["slug"], mail, None, as_of=TODAY) is None
+
+    # Then that answer is entered, the held one is set aside, and the buyer has no task left about it
+    (done,) = negotiations.history(shop, rfq, TODAY)
+    assert done["status"] == "revise" and done["response_prices"] == {"1": "170.00"} and done["proposed_terms"] is None
+    assert _sender_tasks(shop) == ["done"]
+
+
 def test_a_buyer_rejecting_an_answer_from_an_unconfirmed_sender_leaves_the_offer_open_for_the_supplier(
     shop: Session, outbox: Outbox
 ) -> None:
