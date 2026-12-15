@@ -853,6 +853,8 @@ const VendorsView = {
         <div class="form-actions">${profile.can_edit ? `<button type="button" class="btn" id="openBankChange" aria-expanded="false" aria-controls="bankChangeWrap">${supplier.status === "draft" ? "Set a bank account" : "Ask to change the account"}</button>` : ""}</div>
         <div id="bankChangeWrap" hidden>
           ${profile.can_edit ? `<form id="bankChangeForm" class="form-grid">
+            <label style="grid-column: 1 / -1;">Read from cheque or bank letter<input type="file" name="bankDocument" accept=".pdf,.png,.jpg,.jpeg"></label>
+            <div style="grid-column: 1 / -1;" data-bank-draft role="status"></div>
             <label>New account number<input name="account_no" autocomplete="off" required></label>
             <label>IFSC<input name="ifsc" autocomplete="off" required></label>
             ${supplier.status !== "draft" ? '<label>Reason for the change<input name="reason" required></label>' : ""}
@@ -881,6 +883,7 @@ const VendorsView = {
       if (box.isConnected) refresh(feedback);
     });
     const change = box.querySelector("#bankChangeForm");
+    if (change) change.elements.bankDocument.addEventListener("change", () => this.readBankDocument(change, id));
     if (change) change.addEventListener("submit", async (event) => {
       event.preventDefault();
       const note = (text) => this.showNote(box, "bankChangeNote", text);
@@ -897,6 +900,33 @@ const VendorsView = {
       } catch { note("The server could not be reached. Nothing was changed."); }
       finally { change.querySelector("button").disabled = false; }
     });
+  },
+
+  /** What a cheque or bank letter says, as a draft for the person to check: nothing is saved until the form is sent. */
+  bankDraftHtml(draft) {
+    const verdict = FinKit.nameVerdict(draft.name_check);
+    const holder = [["Account holder", this.esc(draft.holder_name || "")], ["Bank", this.esc([draft.bank_name, draft.branch].filter(Boolean).join(", "))],
+      ["Compared with", this.esc(verdict.against)]];
+    const doubts = [...Object.values(draft.problems || {}), ...(draft.notes || [])]; // problems: field -> sentence
+    return UI.callout(verdict.tone, verdict.words, UI.facets(holder))
+      + (doubts.length ? UI.callout("warning", "Check before sending", `<ul class="u-plain-list">${doubts.map((doubt) => `<li>${this.esc(doubt)}</li>`).join("")}</ul>`) : "");
+  },
+
+  async readBankDocument(form, id) {
+    const input = form.elements.bankDocument;
+    const out = form.querySelector("[data-bank-draft]");
+    const file = input.files[0];
+    out.innerHTML = "";
+    if (!file) return;
+    const data = new FormData();
+    data.append("file", file, file.name);
+    const result = await API.upload(`/api/suppliers/${encodeURIComponent(id)}/bank-document`, data, { inputs: [input], success: false });
+    if (!form.isConnected) return;
+    if (!result.ok) { out.innerHTML = UI.callout("danger", "The document was not read", `<p>${this.esc(FinKit.errorText(result, "Try another file, or type the details."))}</p>`); return; }
+    const draft = result.data;
+    if (draft.account_no) form.elements.account_no.value = draft.account_no;
+    if (draft.ifsc) form.elements.ifsc.value = draft.ifsc;
+    out.innerHTML = this.bankDraftHtml(draft);
   },
 
   documents(box, id, supplier, profile, refresh = (result) => this.detail(document.getElementById("appContent"), id, result, true)) {
