@@ -1055,6 +1055,58 @@ def test_the_api_lets_the_buyer_decide_on_held_terms_and_record_a_late_reply_and
     assert row["can_decide"] is False and row["can_record_late"] is False
 
 
+def test_the_supplier_is_emailed_when_the_buyer_rejects_its_held_terms(
+    shop: Session,
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    # Given a supplier's revise with changed delivery terms, held for the buyer, and a second one on another offer
+    slug = shop.info["slug"]
+    buyer = _headers(slug, _sender(shop), "Buyer")
+    rfq = _opening_quote(shop, outbox)
+    held = _send(shop, rfq)
+    _reply(shop, rfq, held["id"], action="revise", prices={1: "170"}, delivery_days=21)
+    path = f"/api/rfqs/{rfq}/negotiation/offers/{held['id']}/terms"
+    before = len(outbox.sent)
+
+    # When the buyer rejects the change
+    done = client.post(path, json={"decision": "reject", "note": "Our plant needs it in 14 days"}, headers=buyer)
+
+    # Then the supplier's registered address is told, in plain words, and not the buyer's private note
+    assert done.status_code == 200
+    (told,) = outbox.sent[before:]
+    assert (
+        told["to"]
+        == shop.execute(
+            text("select email from rfq_supplier where rfq_no = :n and supplier_code = 'S1'"), {"n": rfq}
+        ).scalar_one()
+    )
+    assert rfq in told["subject"] and "cannot accept" in told["body"] and "delivery 21 days" in told["body"]
+    assert "plant needs it" not in told["body"]
+    assert told["subject"].startswith("[Counter-offer round 1]")
+
+
+def test_the_supplier_is_emailed_when_the_buyer_accepts_its_held_terms(
+    shop: Session,
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    slug = shop.info["slug"]
+    buyer = _headers(slug, _sender(shop), "Buyer")
+    rfq = _opening_quote(shop, outbox)
+    held = _send(shop, rfq)
+    _reply(shop, rfq, held["id"], action="revise", prices={1: "170"}, delivery_days=21)
+    before = len(outbox.sent)
+
+    done = client.post(
+        f"/api/rfqs/{rfq}/negotiation/offers/{held['id']}/terms",
+        json={"decision": "accept", "note": "ok"},
+        headers=buyer,
+    )
+
+    assert done.status_code == 200
+    (told,) = outbox.sent[before:]
+    assert "were accepted" in told["subject"] and f"{rfq}-S1-R2" in told["body"] and "delivery 21 days" in told["body"]
+
+
 def test_the_api_records_a_reply_and_the_tab_offers_it_before_and_after_the_deadline(
     shop: Session,
     outbox: Outbox,  # noqa: F811

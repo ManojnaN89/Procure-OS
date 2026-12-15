@@ -122,7 +122,7 @@ def decide_terms(no: str, offer_id: int, payload: TermsDecision, db: Db, ctx: Se
     except quotes.QuoteError as exc:
         db.rollback()
         raise HTTPException(409, str(exc)) from None
-    db.commit()
+    emails.commit_and_send(db)  # the decision and the supplier's mail together
     if quote_no:
         quotes.after_portal_quote(db, no)
     return {"quote_no": quote_no, "decision": payload.decision}
