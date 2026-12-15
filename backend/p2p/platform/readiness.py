@@ -435,6 +435,8 @@ def _payment_coverage(db: Session, people: People, on: date) -> list[str]:
 
 # the run controls a small team's one finance person may hold together (setting payment_run_single_signer)
 SINGLE_SIGNER_RULES = {"SEP-14", "SEP-15", "SEP-18", "SEP-19"}
+# the inspection a store may do on what it received (setting receiver_may_inspect; the audit row says so, goods.inspect)
+RECEIVER_INSPECTS_RULES = {"SEP-16"}
 
 
 def _single_signer(db: Session) -> bool:
@@ -446,8 +448,11 @@ def _single_signer(db: Session) -> bool:
 def _separation(db: Session, people: People, on: date) -> list[str]:
     problems: list[str] = []
     single = _single_signer(db)
+    receiver_inspects = settings.value(db, "receiver_may_inspect", "false").strip().lower() == "true"
     for rule in SEPARATION:
         if single and rule.code in SINGLE_SIGNER_RULES:
+            continue
+        if receiver_inspects and rule.code in RECEIVER_INSPECTS_RULES:
             continue
         makers = _holders(db, people, rule.makers, on)
         if not makers:
