@@ -132,10 +132,19 @@ STEP = AiStep(
 )
 
 _URGENT = re.compile(r"\b(urgent|urgently|asap|immediately|on priority|at the earliest)\b", re.I)
-# a stopped line is an emergency: the buying route takes the emergency route (D37) and the buyer is told at once
+# a stopped line is an emergency: the buying route takes the emergency route (D37) and the buyer is told at once.
+# Only a situation counts, never a good ("emergency stop buttons", "cost breakdown sheet" are normal requests).
+_PLANT = r"(machine|machinery|pump|equipment|compressor|motor|boiler|furnace|press|conveyor|line|plant)"
+_EMERGENCY_GOODS = r"(?!\s+(stop|button|light|lights|lamp|lamps|exit|kit|kits|shower|showers|torch|signs?|lighting)\b)"
 _EMERGENCY = re.compile(
-    r"\b(emergency|(line|production|plant)( is| has)?( been)? (stopped|down|halted)|"
-    r"(machine|pump|equipment)( is| has)?( gone)? (down|stopped|broken down)|breakdown|broke down)\b",
+    r"\b((line|production|plant)( is| has)?( been)? (stopped|down|halted)|"
+    r"(machine|pump|equipment)( is| has)?( gone)? (down|stopped|broken down)|"
+    + _PLANT
+    + r"( has| had)? (broke down|broken down)|"
+    r"(?<!cost )(?<!price )(?<!rate )(?<!budget )breakdown of (the |our |a |an )?(\w+ ){0,2}" + _PLANT + r"\b|"
+    r"emergency\s*:|emergency\s+[-\u2013\u2014]\s|this is (an |a )?emergency\b" + _EMERGENCY_GOODS + r"|"
+    r"emergency (situation|requirement|need|purchase|procurement|request|order|buy)\b|"
+    r"on (an )?emergency basis)",
     re.I,
 )
 PRIORITIES = ("normal", "urgent", "emergency")
