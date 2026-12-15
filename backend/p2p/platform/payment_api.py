@@ -628,7 +628,7 @@ def reverse(
         raise HTTPException(422, "a reason is needed")
     evidence = _proof(proof, need=bank_line_id is None)
     return _call(lambda: settlement.reversed(
-        db, no, ctx.user_id, reason=reason, bank_line_id=bank_line_id, evidence=evidence,
+        db, no, ctx.user_id, reason=reason, bank_line_id=bank_line_id, evidence=evidence, tenant=ctx.slug,
     ))  # fmt: skip
 
 
