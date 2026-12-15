@@ -71,6 +71,11 @@ def run(ctx) -> Outcome:
         return out
     if not b.block10_data(out, world):
         return out
+    # NPO-02 names the Manager (U07) for a fee above 50,000, and he owns CC-ADM: he would authorise each fee himself and
+    # be left out of its chain. The eval makes Operations' head (U01) the owner of CC-ADM, as the owner (planted, as data).
+    with lib.owner_session(world.slug) as owner:
+        owner.execute(text("update cost_centre set owner_user = 'U01' where code = 'CC-ADM'"))
+        owner.commit()
     if not b.table_exists(db, "budget_use"):
         out.find("high", "the budget_use view is missing")
         return out
@@ -101,21 +106,21 @@ def run(ctx) -> Outcome:
         return out
     if held(world) != before:
         out.find("high", "the bill is held in the budget before anyone authorised it")
-    client.post(f"/api/invoices/{first}/authorise", json={}, headers=b.org_login(world, "U07"))
-    client.post(f"/api/invoices/{first}/approve", json={}, headers=b.org_login(world, "U05"))
+    client.post(f"/api/invoices/{first}/authorise", json={}, headers=b.org_login(world, "U01"))
+    client.post(f"/api/invoices/{first}/approve", json={}, headers=b.org_login(world, "U07"))
     if held(world) - before != values[0]:
         out.find("high", f"after the authorisation the fees hold {held(world) - before}; 75,000.00 is due")
 
     for amount, number in (("80000.00", "MG/2627/115"), ("85000.00", "MG/2627/116")):
         no = fee(amount, number)
-        client.post(f"/api/invoices/{no}/authorise", json={}, headers=b.org_login(world, "U07"))
-        client.post(f"/api/invoices/{no}/approve", json={}, headers=b.org_login(world, "U05"))
+        client.post(f"/api/invoices/{no}/authorise", json={}, headers=b.org_login(world, "U01"))
+        client.post(f"/api/invoices/{no}/approve", json={}, headers=b.org_login(world, "U07"))
     if held(world) - before != D("240000.00"):
         out.find("high", f"after three fees the budget holds {held(world) - before}, not 2,40,000.00 (66.67% of the budget)")
 
     last = fee("130000.00", "MG/2627/117")
-    client.post(f"/api/invoices/{last}/authorise", json={}, headers=b.org_login(world, "U07"))
-    over = client.post(f"/api/invoices/{last}/approve", json={}, headers=b.org_login(world, "U05"))
+    client.post(f"/api/invoices/{last}/authorise", json={}, headers=b.org_login(world, "U01"))
+    over = client.post(f"/api/invoices/{last}/approve", json={}, headers=b.org_login(world, "U07"))
     if over.status_code != 409:
         out.find("high", f"a bill taking the budget to 102.78% was approved without a reason: {over.status_code}")
     elif "10,000" not in over.text and "10000" not in over.text:
@@ -123,7 +128,7 @@ def run(ctx) -> Outcome:
     with_reason = client.post(
         f"/api/invoices/{last}/approve",
         json={"over_budget_reason": "the audit fee was agreed in the engagement letter"},
-        headers=b.org_login(world, "U05"),
+        headers=b.org_login(world, "U07"),
     )
     if with_reason.status_code != 200:
         out.find("high", f"a bill over the budget could not be approved with a reason: {with_reason.status_code} {with_reason.text[:200]}")
