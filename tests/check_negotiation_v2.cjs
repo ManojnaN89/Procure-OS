@@ -21,7 +21,7 @@ const UI = load("ui-kit.js", "UI", {
 });
 UI.panelHasActions = () => true;
 const source = ui("js/views/rfq-negotiation-v2.js").replace(/^export /gm, "");
-const names = "html render defaultTicks askFor round2Messages planPreview validatePlanChange liveFigures buildFigures toViewModel draftPanelHtml awardPanelHtml changePanelHtml changeSummaryHtml awardBody liveActions lateReplyPanelHtml walkAwayPanelHtml";
+const names = "html render defaultTicks askFor round2Messages planPreview validatePlanChange liveFigures buildFigures toViewModel draftPanelHtml awardPanelHtml changePanelHtml changeSummaryHtml awardBody liveActions lateReplyPanelHtml walkAwayPanelHtml acceptRisePanelHtml";
 const calls = [];
 let reply = () => ({});
 // the app's API.postJSON answers { ok, data } and never throws; a reply that is an Error is a refusal with its sentence
@@ -522,4 +522,43 @@ test("terms, a late reply, a walk-away and an approval go to their routes", asyn
     "/api/rfqs/RFQ-1/negotiation/walk-away", "/api/rfqs/RFQ-1/negotiation/approval/7/approve"]);
   same(calls[0][1], { decision: "accept" });
   same(calls[2][1], { line: 1, price: "905.00", reason: "Budget holder agreed" });
+});
+
+// ---- the round columns follow the rounds sent; a higher price waits for the buyer
+
+test("each round column shows the supplier's price after that round, and a higher price waiting for the buyer is marked", () => {
+  const model = v2.toViewModel(apiData([apiItem({ lanes: [
+    lane({ is_ask: true, now: "900.00", first: "927.00", by_round: { 1: "900.00" }, held: { round: 2, price: "930.00" } }),
+    lane({ supplier: "S2", name: "Pune Copper", short: "Pune", now: "941.50", first: "950.00", by_round: { 1: "941.50", 2: "935.00" }, held: null }),
+    lane({ supplier: "S4", name: "Nagar Wire", short: "Nagar", now: "960.00", by_round: {}, held: null })] })],
+    { rounds: { limit: 2, next_round: 2, can_send: false, steps: [{ label: "Round 1", state: "done", detail: "" }, { label: "Round 2", state: "now", detail: "" }], rows: [] } }));
+  const [shree, pune, nagar] = model.items[0].rows;
+  same([shree.first, shree.round1, shree.round2, shree.held], ["927.00", "900.00", null, { round: 2, price: "930.00" }]);
+  same([pune.round1, pune.round2], ["941.50", "935.00"]);
+  same([nagar.round1, nagar.round2], [null, null], "a supplier not asked has no round price");
+  const markup = v2.html(model);
+  assert.match(markup, /data-neg2-held="2">930\.00<span class="nb-note">to decide</);
+});
+
+test("a higher price offers Accept price, which asks for the buyer's reason, and the note goes with the decision", async () => {
+  const data = roundsData();
+  data.rounds[0].terms = { words: "price 930.00 (was 900.00) on item 1", decision: "", needsReason: true };
+  assert.match(v2.html(data).split("data-neg2-rounds")[1], /data-neg2-terms="accept" data-offer="11"[^>]*>Accept price</);
+  const panel = v2.acceptRisePanelHtml(data, data.rounds[0]);
+  assert.ok(panel.includes("Accept the higher price of Shree Wires") && panel.includes('name="note"') && panel.includes("price 930.00 (was 900.00) on item 1"));
+  const actions = v2.liveActions(data);
+  calls.length = 0;
+  reply = () => ({});
+  const done = await actions.decideTerms("11", "accept", "Copper moved this week");
+  assert.match(done.message, /Higher price accepted/);
+  same(calls[0][1], { decision: "accept", note: "Copper moved this week" });
+});
+
+test("the buyer can key in an answer while the supplier may still answer, and the panel does not call it late", () => {
+  const data = roundsData();
+  data.rounds[1].status = "pending";
+  const markup = v2.html(data).split("data-neg2-rounds")[1];
+  assert.match(markup, /data-neg2-late="12"[^>]*title="Key in what the supplier told you by phone or email"[^>]*>Record reply</);
+  const panel = v2.lateReplyPanelHtml(data, data.rounds[1]);
+  assert.ok(panel.includes("Entered by you for the supplier; the audit trail says so.") && !panel.includes("after the deadline"));
 });

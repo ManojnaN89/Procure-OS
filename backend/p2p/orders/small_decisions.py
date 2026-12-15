@@ -172,10 +172,13 @@ def judge_award(
                      recommended_total=ref_total, pick_total=pick, always=always)  # fmt: skip
 
 
+def reasons(call: AwardCall) -> str:
+    return "; ".join([*call.always, call.words] if call.always else [call.words])
+
+
 def proposal_words(rfq_no: str, call: AwardCall, reason: str | None) -> str:
     who = "Operations" if call.decider == sd.OPERATIONS else "the Manager"
-    why = "; ".join([*call.always, call.words] if call.always else [call.words])
-    return f"Select on {rfq_no}: {why}. For {who} to decide. Reason: {reason}"
+    return f"Select on {rfq_no}: {reasons(call)}. For {who} to decide. Reason: {reason}"
 
 
 def facts_of(call: AwardCall) -> dict[str, Any]:

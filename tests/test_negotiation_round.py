@@ -145,14 +145,27 @@ def test_the_buyer_records_a_reply_that_came_after_the_deadline_with_an_audit_ro
     assert (history["status"], history["response_quote_no"]) == ("revise", quote_no)
 
 
-def test_the_buyer_cannot_record_a_reply_while_the_supplier_can_still_answer(
+def test_the_buyer_can_key_in_the_answer_before_the_deadline_and_the_supplier_cannot_then_answer_the_same_offer(
     shop: Session,
     outbox: Outbox,  # noqa: F811
 ) -> None:
+    # Given an offer still open to the supplier on its reply-by day
     rfq = _opening_quote(shop, outbox)
     offer = _send(shop, rfq)
-    with pytest.raises(negotiations.NegotiationError, match="can still answer until"):
-        _record(shop, rfq, offer["id"], now=NOW)  # the reply-by day itself
+    (row,) = negotiation_map.build(shop, rfq, TODAY, can_send=True)["rounds"]["rows"]
+    assert row["can_record_late"] is True
+
+    # When the buyer enters what the supplier said by phone
+    assert _record(shop, rfq, offer["id"], now=NOW, how="phone", note="Rang at 11, agreed 170") == f"{rfq}-S1-R2"
+
+    # Then the audit row says the buyer entered it, not that it was late, and the supplier's own answer is refused
+    after = shop.execute(
+        text("select reason, after from audit_event where entity_id = :n and action = 'rfq.counter_offer.revise'"),
+        {"n": rfq},
+    ).one()
+    assert after[0].startswith("Entered by the buyer (phone)") and after[1]["after_deadline"] is False
+    with pytest.raises(negotiations.NegotiationError, match="already has a response"):
+        _respond(shop, rfq, offer["id"], "revise", price="160")
     shop.rollback()
 
 
@@ -246,7 +259,7 @@ def test_a_late_reply_of_an_earlier_round_can_still_be_recorded_after_a_newer_ro
     negotiations.send(shop, shop.info["slug"], rfq, draft, sod.user(_sender(shop)), NEXT_DAY)
     shop.commit()
     data = negotiation_map.build(shop, rfq, NEXT_DAY.date(), can_send=True)
-    assert {(r["round"], r["can_record_late"]) for r in data["rounds"]["rows"]} == {(1, True), (2, False)}
+    assert {(r["round"], r["can_record_late"]) for r in data["rounds"]["rows"]} == {(1, True), (2, True)}
 
     # When the buyer records the round 1 reply
     assert _record(shop, rfq, first["id"]) == f"{rfq}-S1-R2"
@@ -1042,7 +1055,7 @@ def test_the_api_lets_the_buyer_decide_on_held_terms_and_record_a_late_reply_and
     assert row["can_decide"] is False and row["can_record_late"] is False
 
 
-def test_the_api_records_a_late_reply_and_the_tab_offers_it_only_after_the_deadline(
+def test_the_api_records_a_reply_and_the_tab_offers_it_before_and_after_the_deadline(
     shop: Session,
     outbox: Outbox,  # noqa: F811
 ) -> None:
@@ -1051,7 +1064,7 @@ def test_the_api_records_a_late_reply_and_the_tab_offers_it_only_after_the_deadl
     rfq = _opening_quote(shop, outbox)
     offer = _send(shop, rfq, final_round=True)
     rows = client.get(f"/api/rfqs/{rfq}/negotiation", headers=buyer).json()["rounds"]["rows"]
-    assert [r["can_record_late"] for r in rows] == [False]  # the reply-by day itself: the supplier may still answer
+    assert [r["can_record_late"] for r in rows] == [True]  # the buyer may key it in before the deadline too
     shop.execute(
         text("update rfq_counter_offer set reply_by = :d where id = :i"),
         {"d": TODAY - timedelta(days=1), "i": offer["id"]},
@@ -1254,3 +1267,174 @@ def test_a_last_price_paid_that_equals_another_suppliers_quote_by_coincidence_is
         _try_send(shop, rfq, message)
     shop.rollback()
     assert _try_send(shop, rfq, _one_item_message(shop, rfq, "414.99"), "414.99")["lines"] == [2]
+
+
+# ---- the dates the Negotiation tab shows ------------------------------------------------------------------------
+
+
+def test_a_round_sent_and_answered_after_midnight_ist_shows_the_ist_day_not_the_utc_day(
+    shop: Session,
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    # Given a round sent at 00:40 IST (19:10 UTC the day before) and answered at 00:50 IST
+    rfq = _opening_quote(shop, outbox)
+    offer = _send(shop, rfq)
+    sent = datetime.combine(TODAY, time(0, 40), IST)
+    shop.execute(
+        text("update rfq_counter_offer set sent_at = :s, responded_at = :r, response = 'decline' where id = :i"),
+        {"s": sent, "r": sent + timedelta(minutes=10), "i": offer["id"]},
+    )
+    shop.commit()
+
+    # When the tab is read
+    (row,) = negotiation_map.build(shop, rfq, TODAY, can_send=True)["rounds"]["rows"]
+
+    # Then both dates are the IST day
+    day = f"{TODAY.day} {TODAY:%b}"
+    assert (row["sent"], row["answered"]) == (day, day)
+
+
+# ---- a supplier raises its price in a round --------------------------------------------------------------------------
+
+
+def _limits(shop: Session, rfq: str) -> tuple[Any, Any]:
+    (item,) = negotiation_map.build(shop, rfq, TODAY, can_send=True)["items"]
+    return item["plan"]["target"], item["plan"]["walk_away"]
+
+
+def test_a_higher_price_in_a_round_is_held_for_the_buyer_and_the_earlier_quote_and_the_limits_stand(
+    shop: Session,
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    # Given Shree at 200.00 and Pune at 210.00, so the target is 210.00, Pune's quote, and the walk-away follows it
+    rfq = _opening_quote(shop, outbox)
+    _quote(shop, rfq, "S2", "210")
+    shop.commit()
+    draft = negotiations.CounterOffer.model_validate({"suppliers": ["S2"], "targets": {1: "205"}, "reply_by": TODAY})
+    negotiations.send(shop, shop.info["slug"], rfq, draft, sod.user(_sender(shop)), NOW)
+    shop.commit()
+    offer = negotiations.history(shop, rfq, TODAY)[-1]
+    before = _limits(shop, rfq)
+    assert before[0] == "210.00"
+
+    # When Pune answers the round with 230.00
+    contact = shop.execute(text("select id from supplier_contact where supplier_code = 'S2'")).scalar_one()
+    got = negotiations.respond(
+        shop, rfq, "S2", offer["id"], negotiations.Answer(action="revise", prices={1: D("230")}),
+        sod.Actor("service", "supplier-portal:2"), NOW, address="s2@supplier.example", contact=contact,
+    )  # fmt: skip
+    shop.commit()
+
+    # Then no revision exists, 210.00 is still its quote, and the target and walk-away have not moved
+    assert got is None and _quote_count(shop, rfq) == 2
+    (row,) = negotiations.history(shop, rfq, TODAY)
+    assert row["status"] == "review" and row["proposed_terms"]["rises"] == {"1": {"was": "210.0000", "now": "230.00"}}
+    assert negotiation_review.terms_words(row["proposed_terms"]) == "price 230.00 (was 210.0000) on item 1"
+    assert _limits(shop, rfq) == before
+    assert negotiations.pending(shop, rfq, TODAY) is True
+
+    # and only when the buyer accepts it, with a reason, does it replace the quote and the limits follow
+    negotiation_review.decide(shop, rfq, offer["id"], "accept", "supply is tight", sod.user(_sender(shop)), NOW)
+    shop.commit()
+    assert _limits(shop, rfq)[0] == "230.00"
+
+
+def test_the_buyer_accepts_a_higher_price_only_with_a_reason_and_then_it_replaces_the_quote(
+    shop: Session,
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    rfq = _opening_quote(shop, outbox)
+    offer = _send(shop, rfq)
+    _reply(shop, rfq, offer["id"], action="revise", prices={1: "230"})
+
+    with pytest.raises(negotiations.NegotiationError, match="Say why the higher price is accepted"):
+        _decide(shop, rfq, offer["id"], "accept")
+    shop.rollback()
+    quote_no = _decide(shop, rfq, offer["id"], "accept", "Copper moved this week; still the best on offer")
+
+    assert quote_no == f"{rfq}-S1-R2"
+    assert shop.execute(
+        text("select unit_price from quote_line where quote_no = :q"), {"q": quote_no}
+    ).scalar_one() == D("230.00")
+    reason = shop.execute(
+        text("select reason from audit_event where entity_id = :n and action = 'rfq.counter_offer.terms_accept'"),
+        {"n": rfq},
+    ).scalar_one()
+    assert reason == "Copper moved this week; still the best on offer"
+
+
+def test_the_buyer_rejects_a_higher_price_and_the_earlier_quote_stays_the_standing_one(
+    shop: Session,
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    rfq = _opening_quote(shop, outbox)
+    offer = _send(shop, rfq)
+    _reply(shop, rfq, offer["id"], action="revise", prices={1: "230"})
+
+    assert _decide(shop, rfq, offer["id"], "reject") is None
+
+    assert _quote_count(shop, rfq) == 1 and negotiations.pending(shop, rfq, TODAY) is False
+    assert negotiations.base_quote(shop, rfq, "S1")["no"] == f"{rfq}-S1-R1"
+
+
+def test_the_same_price_enters_at_once_and_is_not_a_rise(shop: Session, outbox: Outbox) -> None:  # noqa: F811
+    rfq = _opening_quote(shop, outbox)
+    offer = _send(shop, rfq, final_round=True)
+    assert _reply(shop, rfq, offer["id"], action="revise", prices={1: "200"}) == f"{rfq}-S1-R2"
+
+
+def test_a_higher_price_the_buyer_types_in_needs_a_note_and_then_enters_at_once(
+    shop: Session,
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    rfq = _opening_quote(shop, outbox)
+    offer = _send(shop, rfq, final_round=True)
+    shop.execute(
+        text("update rfq_counter_offer set reply_by = :d where id = :i"),
+        {"d": TODAY - timedelta(days=1), "i": offer["id"]},
+    )
+    shop.commit()
+    with pytest.raises(negotiations.NegotiationError, match="Say why the higher price is taken"):
+        _record(shop, rfq, offer["id"], price="230", note="")
+    shop.rollback()
+    assert _record(shop, rfq, offer["id"], price="230", note="rang, copper went up") == f"{rfq}-S1-R2"
+
+
+def _lane(shop: Session, rfq: str, supplier: str = "S1") -> dict[str, Any]:
+    (item,) = negotiation_map.build(shop, rfq, TODAY, can_send=True)["items"]
+    return next(lane for lane in item["lanes"] if lane["supplier"] == supplier)
+
+
+def test_each_lane_gives_its_price_after_each_round_sent_and_not_the_quote_revision_number(
+    shop: Session,
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    # Given a quote that was revised once by email before any round (revision 2), then answered round 1 with 190.00
+    rfq = _opening_quote(shop, outbox)
+    _quote(shop, rfq, "S1", "195")
+    shop.commit()
+    first = _send(shop, rfq)
+    _reply(shop, rfq, first["id"], action="revise", prices={1: "190"})
+    second = _send(shop, rfq)
+
+    # When round 2 is declined (the supplier keeps 190.00)
+    _reply(shop, rfq, second["id"], action="decline")
+
+    # Then round 1 reads 190.00 and round 2 reads 190.00, and the first quote is revision 1 (200.00)
+    lane = _lane(shop, rfq)
+    assert lane["by_round"] == {"1": "190.00", "2": "190.00"} and lane["first"] == "200.00" and lane["held"] is None
+
+
+def test_a_higher_price_waiting_for_the_buyer_is_in_no_round_column_but_shown_as_held(
+    shop: Session,
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    rfq = _opening_quote(shop, outbox)
+    offer = _send(shop, rfq)
+    _reply(shop, rfq, offer["id"], action="revise", prices={1: "230"})
+
+    lane = _lane(shop, rfq)
+
+    assert lane["by_round"] == {} and lane["held"] == {"round": 1, "price": "230.00"} and lane["now"] == "200.00"
+    (row,) = negotiation_map.build(shop, rfq, TODAY, can_send=True)["rounds"]["rows"]
+    assert row["answer"] == "Revised · higher price for you to decide" and row["terms"]["needs_reason"] is True

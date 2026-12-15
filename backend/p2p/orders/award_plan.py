@@ -27,12 +27,27 @@ def open_lines(lines: Sequence["LineComparison"]) -> list["LineComparison"]:
     return [x for x in lines if not x.awarded and not x.supplier_allocation]
 
 
-def items_of(lines: Sequence["LineComparison"], inputs: Inputs, walk: Mapping[int, Decimal]) -> list[sel.PlanItem]:
+def items_of(
+    lines: Sequence["LineComparison"], inputs: Inputs, walk: Mapping[int, Decimal], *, weighted: bool = False
+) -> list[sel.PlanItem]:
+    """The plan's items. For the weighted rule each carries the marks the comparison gave its offers."""
     return [
         sel.PlanItem(x.rfq_line_no, x.name or f"line {x.rfq_line_no}", inputs[x.rfq_line_no][0], tuple(inputs[x.rfq_line_no][1]),
-                     walk.get(x.rfq_line_no))
+                     walk.get(x.rfq_line_no), _marks(x) if weighted else ())
         for x in lines
     ]  # fmt: skip
+
+
+def _marks(line: "LineComparison") -> tuple[sel.OfferMarks, ...]:
+    """The weighted rule's marks of the line's scored offers, in its order (rank 0 is the best)."""
+    scored = [o for o in line.offers if o.score_parts is not None and o.rank is not None]
+    return tuple(
+        sel.OfferMarks(
+            o.supplier_code, i, o.score_parts["delivery"], o.score_parts["quality"], o.score_parts["payment_terms"]
+        )
+        for i, o in enumerate(sorted(scored, key=lambda o: o.rank or 0))  # fmt: skip
+        if o.score_parts is not None
+    )
 
 
 def terms_of(quote_rows: Sequence[Mapping[str, Any]], charges: Mapping[str, Decimal]) -> dict[str, sel.SupplierTerms]:
@@ -66,13 +81,16 @@ def apply(
     lines: Sequence["LineComparison"], plans: sel.AwardPlans, items: Sequence[sel.PlanItem],
     terms: Mapping[str, sel.SupplierTerms], already: set[str], rule: sel.SelectionRule,
 ) -> bool:  # fmt: skip
-    """Write the recommended plan into the lines unless the line-by-line recommendations are the same plan at the same
-    cost (an equal cost keeps the rule's tie-break). True when the lines were changed."""
+    """Write the recommended plan into the lines unless the line-by-line recommendations are the same plan (at the same
+    cost, which keeps the rule's tie-break; for the weighted rule, giving each supplier the same items). True when the
+    lines were changed."""
     best = plans.recommended
     if best is None:
         return False
     own = sel.evaluate(items, terms, _legacy(lines), max_suppliers=rule.max_suppliers, already=already)
-    if own is not None and own.total == best.total:
+    if own is not None and (
+        own.assignment == best.assignment if rule.method == "weighted" else own.total == best.total
+    ):
         return False
     names = {code: t.name for code, t in terms.items()}
     for x in lines:
@@ -106,6 +124,7 @@ def _plan_json(plan: sel.AwardPlan | None, names: Mapping[str, str]) -> dict[str
         return None
     return {
         "total": str(plan.total),
+        "score": str(plan.score) if plan.score is not None else None,  # the weighted rule's, 0 to 100
         "orders": plan.orders,
         "suppliers": [
             {
@@ -130,6 +149,7 @@ def as_json(
 ) -> dict[str, Any]:
     """The plan as the comparison's API gives it; every figure is the server's."""
     return {
+        "method": rule.method,
         "reason": plans.reason,
         "recommended": _plan_json(plans.recommended, names),
         "single": _plan_json(plans.single, names),

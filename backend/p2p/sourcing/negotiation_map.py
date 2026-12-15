@@ -100,6 +100,14 @@ def _answers(db: Session, no: str, today: date) -> dict[tuple[str, int], dict[st
     return out
 
 
+def _all_answers(history: list[dict[str, Any]]) -> dict[tuple[str, int], list[dict[str, Any]]]:
+    out: dict[tuple[str, int], list[dict[str, Any]]] = {}
+    for row in history:
+        for line in row["targets"]:
+            out.setdefault((row["supplier"], int(line)), []).append(row)
+    return out
+
+
 def _lane_status(revision: int, asked: dict[str, Any] | None, moved: bool) -> str:
     if asked is None:
         return "Revised quote" if revision > 1 and moved else "First quote"  # a revision of another item only
@@ -108,14 +116,38 @@ def _lane_status(revision: int, asked: dict[str, Any] | None, moved: bool) -> st
         "pending": f"Asked in round {n}",
         "expired": f"No answer to round {n}",
         "decline": f"Kept its price in round {n}",
-        "review": f"Terms to review, round {n}",
-        "rejected": f"Terms not accepted, round {n}",
+        "review": f"Answer to review, round {n}",
+        "rejected": f"Answer not accepted, round {n}",
     }.get(asked["status"], f"Revised in round {n}" if moved else f"Kept its price in round {n}")
+
+
+def _by_round(answers: list[dict[str, Any]], line_no: int) -> dict[str, Any]:
+    """What a supplier's price on this line was after each round it was asked in (the standing price when it kept it),
+    and the price of an answer the buyer still has to decide on."""
+    rounds: dict[str, str] = {}
+    held: dict[str, Any] | None = None
+    key = str(line_no)
+    for row in sorted(answers, key=lambda r: r["round"]):
+        if row["status"] in ("review", "rejected"):
+            price = (row["proposed_terms"] or {}).get("prices", {}).get(key)
+            if row["status"] == "review" and price is not None:
+                held = {"round": row["round"], "price": price}
+            continue
+        price = (
+            row["response_prices"]
+            if row["response_quote_no"]
+            else row["base_prices"]
+            if row["status"] == "decline"
+            else {}
+        ).get(key)
+        if price is not None:
+            rounds[str(row["round"])] = price
+    return {"by_round": rounds, "held": held}
 
 
 def _lane(  # noqa: PLR0913 - one lane of the map
     o: quotes.Offer, line: quotes.LineComparison, first: Decimal | None, plan: figures.Plan | None,
-    asked: dict[str, Any] | None, valid_until: date | None, today: date,
+    asked: dict[str, Any] | None, valid_until: date | None, today: date, answers: list[dict[str, Any]],
 ) -> dict[str, Any]:  # fmt: skip
     now = figures.net_unit(o.value, line.qty)
     expired = valid_until is not None and valid_until < today
@@ -135,7 +167,7 @@ def _lane(  # noqa: PLR0913 - one lane of the map
         "valid_until": valid_until.isoformat() if valid_until else None, "days_left": left,
         "status": _lane_status(o.revision, asked, moved is not None),
         "inside": plan is not None and reason is None and now <= plan.target, "outcome": None,
-        "asked_before": asked is not None, "tick": False,
+        "asked_before": asked is not None, "tick": False, **_by_round(answers, line.rfq_line_no),
     }  # fmt: skip
 
 
@@ -208,6 +240,7 @@ def _item(  # noqa: PLR0913
     valid = ctx["valid"]
     firsts = ctx["firsts"]
     asked = ctx["asked"]
+    answered = ctx["answered"]
     paid = price_history.last_paid_at(db, line.item_code, ctx["location"], line.uom, today) if line.item_code else None
     probe = [
         (o, figures.net_unit(o.value, line.qty)) for o in line.offers if o.compliant and o.counts and not o.partial
@@ -230,7 +263,7 @@ def _item(  # noqa: PLR0913
     open_ = best is not None if once else above
     lanes = [
         _lane(o, line, firsts.get((o.supplier_code, line.rfq_line_no)), plan, asked.get((o.supplier_code, line.rfq_line_no)),
-              valid.get(o.quote_no), today)
+              valid.get(o.quote_no), today, answered.get((o.supplier_code, line.rfq_line_no), []))
         for o in sorted(line.offers, key=lambda x: (x.supplier_name, x.supplier_code))
     ]  # fmt: skip
     lanes.sort(key=lambda lane: (not lane["eligible"], Decimal(lane["now"]), lane["supplier"]))  # the lowest net first
@@ -380,10 +413,12 @@ def _day(value: Any) -> str:
 
 def _answer(row: dict[str, Any]) -> str:
     quote = str(row["response_quote_no"] or "").rpartition("-")[2]
+    held = row["proposed_terms"] or {}
+    what = "higher price" if held.get("rises") else "answer" if held.get("unverified") else "terms"
     return {
         "accept": f"Accepted the ask · quote {quote}", "revise": f"Revised · quote {quote}",
         "decline": "Kept its price", "pending": "Waiting", "expired": "No answer",
-        "review": "Revised · terms for you to decide", "rejected": "Revised · terms not accepted",
+        "review": f"Revised · {what} for you to decide", "rejected": f"Revised · {what} not accepted",
     }[row["status"]]  # fmt: skip
 
 
@@ -393,7 +428,7 @@ def _held_terms(row: dict[str, Any]) -> dict[str, Any] | None:
     if held is None:
         return None
     return {"words": negotiation_review.terms_words(held), "decision": row["terms_decision"],
-            "prices": {k: v for k, v in held["prices"].items()}}  # fmt: skip
+            "prices": {k: v for k, v in held["prices"].items()}, "needs_reason": bool(held.get("rises"))}  # fmt: skip
 
 
 def _round_rows(db: Session, no: str, qty: dict[int, Decimal], history: list[dict[str, Any]],
@@ -415,13 +450,13 @@ def _round_rows(db: Session, no: str, qty: dict[int, Decimal], history: list[dic
                     total += (now - before[line]) * qty[line]
         rows.append({
             "round": row["round"], "supplier": row["supplier"], "name": names.get(row["supplier"], row["supplier"]),
-            "sent": _day(row["sent_at"].date() if row["sent_at"] else None),
-            "answered": _day(row["responded_at"].date() if row["responded_at"] else None),
+            "sent": _day(row["sent_at"].astimezone(IST).date() if row["sent_at"] else None),
+            "answered": _day(row["responded_at"].astimezone(IST).date() if row["responded_at"] else None),
             "answer": _answer(row), "status": row["status"], "asked": len(row["targets"]), "moved": moved,
             "moved_value": _s(total) if moved else None, "id": row["id"], "reply_by": row["reply_by"].isoformat(),
             "lines": [int(k) for k in row["targets"]],
             "terms": _held_terms(row), "can_decide": can_record and row["status"] == "review",
-            "can_record_late": can_record and row["status"] == "expired",
+            "can_record_late": can_record and row["status"] in ("expired", "pending"),  # the buyer may key it in
         })  # fmt: skip
     return rows
 
@@ -517,6 +552,7 @@ def build(db: Session, no: str, today: date, *, can_send: bool) -> dict[str, Any
         "valid": valid,
         "firsts": _first_quotes(db, no, qty),
         "asked": _answers(db, no, today),
+        "answered": _all_answers(history),
         "tolerance": tolerance,
         "paid_max_days": last_paid_max_days(db),
         "abc": abc,
