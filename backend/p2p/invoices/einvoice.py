@@ -14,6 +14,7 @@ import base64
 import hashlib
 import io
 import json
+import re
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
@@ -170,3 +171,69 @@ def find_einvoice(data: bytes, filename: str) -> EInvoice | None:
         if parsed is not None:
             return parsed
     return None
+
+
+# ---- the QR against the printed page ------------------------------------------------------------
+
+MIN_PAGE_TEXT = 40  # letters and digits; a page with less than this has no readable text to compare with
+_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+
+
+def _date_forms(on: date) -> list[str]:
+    """The ways an invoice prints a date: 05/12/2026, 5-12-26, 2026-12-05, 05 Dec 2026, Dec 5, 2026."""
+    days = {f"{on.day:02d}", str(on.day)}
+    numeric = {f"{on.month:02d}", str(on.month)}
+    named = {_MONTHS[on.month - 1], _MONTHS[on.month - 1].capitalize(), on.strftime("%B"), on.strftime("%b")}
+    years = (str(on.year), f"{on.year % 100:02d}")
+    seps = ("/", "-", ".", " ", ", ", "-")
+    forms = [f"{d}{s}{m}{s}{y}" for d in days for m in numeric | named for s in seps for y in years]
+    forms += [f"{on.year}{s}{m}{s}{d}" for d in days for m in numeric for s in ("-", "/", ".")]
+    forms += [f"{m} {d}{s}{on.year}" for d in days for m in named for s in (", ", " ")]
+    return forms
+
+
+def _amount_forms(value: Decimal) -> list[str]:
+    """The ways an invoice prints an amount: 161955.00, 1,61,955.00 (Indian grouping), 161,955.00, and without .00."""
+    whole, _, cents = f"{value:.2f}".partition(".")
+    forms = {f"{whole}.{cents}", f"{int(whole):,}.{cents}", f"{_indian(whole)}.{cents}"}
+    if cents == "00":
+        forms |= {whole, f"{int(whole):,}", _indian(whole)}
+    return sorted(forms, key=len, reverse=True)
+
+
+def _indian(whole: str) -> str:
+    """Digits grouped the Indian way: the last three, then pairs (161955 -> 1,61,955)."""
+    head, tail = whole[:-3], whole[-3:]
+    groups: list[str] = []
+    while len(head) > 2:
+        groups.insert(0, head[-2:])
+        head = head[:-2]
+    if head:
+        groups.insert(0, head)
+    return ",".join([*groups, tail])
+
+
+def page_mismatches(qr: EInvoice, page: str) -> list[str]:
+    """What the QR code says that the printed page does not: its number, date, supplier GSTIN and total, looked for in
+    the page's own text by pattern (no model). The IRN only proves the code agrees with itself; a code cut from another
+    invoice passes it. A page with no readable text gives nothing to compare, so no mismatch."""
+    if len(re.findall(r"[A-Za-z0-9]", page)) < MIN_PAGE_TEXT:
+        return []
+    flat = re.sub(r"\s+", " ", page)
+    out: list[str] = []
+    if qr.doc_no:
+        parts = re.findall(r"[A-Za-z0-9]+", qr.doc_no)
+        found = r"(?<![A-Za-z0-9])" + r"[\W_]*".join(map(re.escape, parts)) + r"(?![A-Za-z0-9])" if parts else None
+        if found and not re.search(found, flat, re.I):
+            out.append(f"the invoice number {qr.doc_no} in the QR code is not the one printed on the page")
+    if qr.doc_date:
+        forms = "|".join(re.escape(f) for f in dict.fromkeys(_date_forms(qr.doc_date)))
+        if not re.search(rf"(?<![0-9A-Za-z])(?:{forms})(?![0-9])", flat, re.I):
+            out.append(f"the invoice date {qr.doc_date:%d %b %Y} in the QR code is not printed on the page")
+    if qr.seller_gstin and qr.seller_gstin.upper() not in re.sub(r"\s+", "", page.upper()):
+        out.append(f"the supplier GSTIN {qr.seller_gstin} in the QR code is not printed on the page")
+    if qr.total is not None:
+        forms = "|".join(re.escape(f) for f in _amount_forms(qr.total))
+        if not re.search(rf"(?<![\d,.])(?:{forms})(?!\d)(?![.,]\d)", flat):
+            out.append(f"the total {qr.total:.2f} in the QR code is not printed on the page")
+    return out

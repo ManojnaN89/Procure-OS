@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from stock_check_support import confirm_all
 from test_invoices import _goods, ledger  # noqa: F401 - fixtures
 from test_orders import shop  # noqa: F401 - fixture
-from test_receiving import _sent, store  # noqa: F401 - fixtures
+from test_receiving import _receive, _sent, store  # noqa: F401 - fixtures
 from test_reconciliation import _production_order
 from test_sourcing import Outbox, db, outbox  # noqa: F401 - fixtures
 
@@ -281,6 +281,29 @@ def test_given_two_dispatch_notes_when_previewed_then_the_receipt_is_taken_off_i
 
     flags = {f["code"]: f["words"] for f in seen["flags"]}
     assert flags.get("in_transit") == "40 dispatched on 04 Nov 2026"
+
+
+def test_given_goods_received_and_all_rejected_when_previewed_then_they_are_not_in_transit(short: Session) -> None:
+    # given 100 shipped, all 100 received and all 100 rejected at inspection
+    po_no, _logins = _sent(short, qty="100", price="220")
+    _receive(short, po_no, "100", rejected="100", reason="damaged")
+    note = short.execute(
+        text(
+            "insert into dispatch_note (po_no, shipped_on, source, recorded_by, po_version) "
+            "values (:p, '2026-11-02', 'portal', 'S1', 1) returning id"
+        ),
+        {"p": po_no},
+    ).scalar_one()
+    short.execute(
+        text("insert into dispatch_note_line (note_id, po_line_no, qty, accepted_at_dispatch) values (:n, 1, 100, 0)"),
+        {"n": note},
+    )
+    short.commit()
+
+    seen = short_close.preview(short, po_no)
+
+    # then nothing is on the road: they arrived and were sent back
+    assert "in_transit" not in {f["code"] for f in seen["flags"]}
 
 
 def test_given_a_login_with_no_person_when_it_decides_a_short_close_then_it_is_refused(short: Session) -> None:

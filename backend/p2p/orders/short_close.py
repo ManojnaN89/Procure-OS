@@ -145,12 +145,15 @@ def _flags(db: Session, po: dict[str, Any], lines: list[dict[str, Any]]) -> list
         out.append(closure_rules.Flag("advance_open", closure_rules.advance_words(advances[0].no, advances[0].amount)))
     transit = db.execute(
         text(
-            # per order line: all it shipped less what it received, so a receipt is taken off once, not once per note
+            # per order line: all it shipped less what arrived at the store (accepted or rejected), so a receipt is
+            # taken off once, not once per note, and goods sent back are not still on the road
             "select coalesce(sum(greatest(t.shipped - t.received, 0)), 0), max(t.last) from ("
-            "select sum(d.qty) as shipped, pl.received_qty as received, max(n.shipped_on) as last "
+            "select sum(d.qty) as shipped, max(n.shipped_on) as last, greatest(pl.received_qty, ("
+            "select coalesce(sum(g.qty_received), 0) from gr_line g join goods_receipt h on h.no = g.gr_no "
+            "where g.po_no = pl.po_no and g.po_line_no = pl.line_no and h.status = 'posted')) as received "
             "from dispatch_note_line d join dispatch_note n on n.id = d.note_id "
             "join po_line pl on pl.po_no = n.po_no and pl.line_no = d.po_line_no "
-            "where n.po_no = :p and d.po_line_no = any(:l) group by pl.line_no, pl.received_qty) t"
+            "where n.po_no = :p and d.po_line_no = any(:l) group by pl.po_no, pl.line_no, pl.received_qty) t"
         ),
         {"p": po["no"], "l": sorted(chosen)},
     ).first()

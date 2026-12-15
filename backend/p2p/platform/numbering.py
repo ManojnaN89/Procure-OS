@@ -96,7 +96,40 @@ def next_number(db: Session, document_type: str, on_date: date, *, location_code
         {"t": document_type, "s": scope_key, "f": fy},
     ).scalar_one()
     loc = location_code.split("-")[-1] if location_code else ""
+    used = _history_top(db, document_type, series, loc, fy4(on_date) if series["reset"] == "fy" else None)
+    if used >= seq:  # imported history already carries this number: go on after it
+        seq = used + 1
+        db.execute(
+            text("update number_counter set last_seq = :q where document_type = :t and scope_key = :s and fy = :f"),
+            {"q": seq, "t": document_type, "s": scope_key, "f": fy},
+        )
     return str(series["format"]).format(prefix=series["prefix"], loc=loc, fy4=fy4(on_date), seq=seq)
+
+
+def _history_top(db: Session, document_type: str, series: dict[str, str], loc: str, fy: str | None) -> int:
+    """The highest sequence of the series (for this location and year) among the receipt numbers of stock history,
+    which an import loads with the old system's numbers. Only goods receipts name their numbers on stock movements."""
+    if document_type != "goods_receipt":
+        return 0
+    rx = ["^"]
+    for literal, name, _, _ in string.Formatter().parse(str(series["format"])):
+        rx.append(re.escape(literal))
+        if name == "prefix":
+            rx.append(re.escape(str(series["prefix"])))
+        elif name == "loc":
+            rx.append(re.escape(loc))
+        elif name == "fy4":
+            rx.append(re.escape(fy) if fy else r"\d{4}")
+        elif name == "seq":
+            rx.append(r"(\d+)")
+        elif name:
+            return 0
+    rx.append("$")
+    top = db.execute(
+        text("select max(cast(substring(ref_doc from :rx) as bigint)) from stock_movement where ref_doc ~ :rx"),
+        {"rx": "".join(rx)},
+    ).scalar_one()
+    return int(top or 0)
 
 
 _FIELDS = {"loc": r"(?P<loc>[A-Za-z0-9]+)", "fy4": r"(?P<fy4>\d{4})", "seq": r"(?P<seq>\d+)"}

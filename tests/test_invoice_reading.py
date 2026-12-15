@@ -25,6 +25,7 @@ from p2p.ai_steps.adapters import ServerError
 from p2p.ai_steps.evidence import numbers_in
 from p2p.ai_steps.gateway import Gateway
 from p2p.ai_steps.invoice_reading import InvoiceReading, ReadLine
+from p2p.formulas import charge_rows
 from p2p.invoices import einvoice, notes, reading
 from p2p.invoices import service as invoices
 from p2p.main import app
@@ -259,6 +260,49 @@ def test_an_altered_irn_is_stopped_before_any_model_and_says_why(ledger: Session
     assert "IRN" in draft["problems"][0] and "altered" in draft["problems"][0]
 
 
+def test_a_code_for_another_invoice_number_than_the_page_prints_is_flagged_for_ap(
+    ledger: Session, outbox: Outbox
+) -> None:  # noqa: F811
+    po_no, _ = _goods(ledger)
+    spec = _spec(po_no)  # the page prints AT/2627/0101
+    other = "AT/2627/0102"
+    code = docs.qr_array(docs.qr_text(spec, doc_no=other, irn=einvoice.irn_of(spec.gstin, spec.on, "INV", other)))
+    gw, provider = _gateway(_says(spec))
+
+    draft = _draft(ledger, _read(ledger, docs.pdf(docs.text_lines(spec), code), gw))
+
+    assert draft["status"] == "needs_person" and draft["path"] != "qr"  # not taken from the code
+    assert f"the invoice number {other} in the QR code is not the one printed" in draft["problems"][0]
+    assert draft["proposal"]["invoice_number"] == spec.number  # the page as printed, not the code's number
+
+
+def test_a_code_with_another_total_date_or_supplier_gstin_than_the_page_is_flagged_without_a_model() -> None:
+    spec = _spec(None)
+    code = einvoice.parse_qr_text(docs.qr_text(spec))
+    assert code is not None
+    page = "\n".join(docs.text_lines(spec))
+
+    assert einvoice.page_mismatches(code, page) == []
+    assert einvoice.page_mismatches(code, page + "\nrubbish " * 3) == []  # extra words change nothing
+    wrong_total = einvoice.parse_qr_text(docs.qr_text(spec, total=D("9999.00")))
+    wrong_date = einvoice.parse_qr_text(docs.qr_text(spec, doc_date=date(2026, 11, 7)))
+    wrong_gstin = einvoice.parse_qr_text(docs.qr_text(spec, seller_gstin="29CCCCC0000C1ZG"))
+    assert wrong_total and wrong_date and wrong_gstin
+    assert "the total 9999.00" in einvoice.page_mismatches(wrong_total, page)[0]
+    assert "the invoice date 07 Nov 2026" in einvoice.page_mismatches(wrong_date, page)[0]
+    assert "supplier GSTIN 29CCCCC0000C1ZG" in einvoice.page_mismatches(wrong_gstin, page)[0]
+    assert einvoice.page_mismatches(wrong_total, "scan") == []  # a page with no text gives nothing to compare
+
+
+def test_the_total_is_found_in_the_ways_invoices_print_it() -> None:
+    qr = einvoice.EInvoice(None, None, None, None, None, None, D("161955.00"), None, None, None, True)
+    for printed in ("1,61,955.00", "161,955.00", "161955.00", "161955"):
+        assert einvoice.page_mismatches(qr, f"Grand total Rs. {printed} only. " + "x" * 40) == [], printed
+    assert einvoice.page_mismatches(
+        qr, "Grand total 11,61,955.00 and 61,955.00 " + "x" * 40
+    )  # not part of a bigger one
+
+
 def test_a_code_that_names_another_suppliers_gstin_is_stopped(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
     po_no, _ = _goods(ledger)
     spec = _spec(po_no, gstin=S2_GSTIN)  # the invoice is Bravo's, the mail came from Alpha
@@ -282,6 +326,50 @@ def test_a_qr_code_that_does_not_fit_the_text_falls_back_to_the_model_which_must
 
     assert provider.calls == ["cheap"] and draft["path"] == "model" and draft["status"] == "pending"
     assert draft["qr"]["irn_ok"] is True  # the code is kept with the draft for the person to see
+
+
+@pytest.mark.parametrize(
+    ("description", "expected"),
+    [
+        ("Freight charges", "freight"),
+        ("FREIGHT", "freight"),
+        ("Transportation charges", "freight"),
+        ("Packing & Forwarding", "packing_forwarding"),
+        ("Packing and forwarding charges", "packing_forwarding"),
+        ("Insurance premium", "insurance"),
+        ("Loading and unloading charges", "other"),
+        ("Round off", "round_off"),
+        ("Packing tape 50mm", None),  # one word beyond the list: a product
+        ("Freight forwarder software licence", None),
+        ("Copper winding wire", None),
+        ("Premium bearings", None),
+        ("", None),
+    ],
+)
+def test_a_row_is_a_charge_only_when_every_word_of_its_description_is_on_the_closed_list(
+    description: str, expected: str | None
+) -> None:
+    assert charge_rows.charge_type(description) == expected
+
+
+def test_a_freight_row_the_model_read_as_an_item_becomes_a_charge_with_its_rate(
+    ledger: Session, outbox: Outbox
+) -> None:  # noqa: F811
+    po_no, _ = _goods(ledger)
+    spec = _spec(po_no, freight=D(100))
+    page = [
+        ln if not ln.startswith("Freight") else "2 Freight charges   1   100.00   100.00   18"
+        for ln in docs.text_lines(spec)
+    ]
+    goods = ReadLine(description="Bearing", qty=D(10), unit_price=D(100), gst_rate=D(18), taxable=D(1000))
+    freight = ReadLine(description="Freight charges", qty=D(1), unit_price=D(100), gst_rate=D(18), taxable=D(100))
+    gw, provider = _gateway(_says(spec, freight=None, lines=[goods, freight]))
+
+    draft = _draft(ledger, _read(ledger, docs.pdf(page), gw))
+
+    assert draft["path"] == "model" and (draft["status"], draft["problems"]) == ("pending", [])
+    assert draft["proposal"]["charges"] == [{"type": "freight", "amount": "100.00", "rate": "18"}]
+    assert [(ln["description"], ln["qty"]) for ln in draft["proposal"]["lines"]] == [("Bearing", "10")]
 
 
 # ---- a document without a code: the model, checked ---------------------------------------------

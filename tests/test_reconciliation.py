@@ -11,7 +11,19 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.orm import Session
-from test_invoices import TODAY, _goods, _headers, _invoice, _receive, _sent, ledger  # noqa: F401 - fixtures
+from test_invoices import (  # noqa: F401 - fixtures
+    BUYER_GSTIN,
+    S1_GSTIN,
+    TODAY,
+    _goods,
+    _headers,
+    _invoice,
+    _line,
+    _receive,
+    _row,
+    _sent,
+    ledger,
+)
 from test_orders import shop  # noqa: F401 - fixtures
 from test_payments import _file, _people, _propose, _statement_for, _two_suppliers
 from test_receiving import store  # noqa: F401 - fixtures
@@ -20,8 +32,9 @@ from test_sourcing import Outbox, db, outbox  # noqa: F401 - fixtures
 from p2p.formulas import payment as pay_rules
 from p2p.formulas import reconciliation as rec
 from p2p.formulas.calendar import pin_today
-from p2p.invoices import bank_statement, reconciliation, trace, vendor_statement
+from p2p.invoices import bank_statement, notes, reconciliation, trace, vendor_statement
 from p2p.invoices import payment as payments
+from p2p.invoices import service as invoices
 from p2p.invoices.service import InvoiceError
 from p2p.main import app
 from p2p.platform import routing, tenants, users
@@ -107,6 +120,16 @@ def test_given_a_credit_note_on_the_line_when_reconciled_then_it_takes_value_off
     )
 
     assert (p.invoiced_qty, p.invoiced_value, p.not_received, p.not_invoiced) == (D("10"), D("1000.00"), D(0), D(0))
+
+
+def test_given_a_credit_note_for_goods_that_were_accepted_when_reconciled_then_it_does_not_reopen_the_quantity() -> (
+    None
+):
+    p = rec.position(
+        [ev(0, "100", "18000.00")], [ev(1, "100", "18000.00"), ev(2, "-10", "-1800.00")], DAY + timedelta(days=3)
+    )
+
+    assert (p.invoiced_qty, p.invoiced_value, p.not_invoiced, p.not_received) == (D("100"), D("18000.00"), D(0), D(0))
 
 
 # ---- the MSMED Act deadline ---------------------------------------------------------------------
@@ -255,6 +278,28 @@ def test_given_an_invoice_for_more_than_was_received_when_listed_then_it_is_invo
     (line,) = got["lines"]
     assert (line["not_received"], line["not_invoiced"], line["invoiced_qty"]) == (D("600.00"), D(0), D("10"))
     assert reconciliation.received_vs_invoiced(ledger, TODAY, supplier="S2")["lines"] == []
+
+
+def test_given_a_credit_note_after_a_full_invoice_when_listed_then_it_agrees_with_the_match_that_nothing_is_left_to_bill(
+    ledger: Session, outbox: Outbox
+) -> None:  # noqa: F811
+    po_no, logins = _goods(ledger, qty="10", price="100")
+    original = _invoice(ledger, po_no, "10", "100")
+    credit = invoices.enter_invoice(
+        ledger,
+        invoices.InvoiceIn(
+            supplier_code="S1", supplier_invoice_no="CN-1", invoice_date=TODAY, type="credit_note", ref_invoice_no=original.no,
+            lines=[_line(po_no, "2", "100")], supplier_gstin=S1_GSTIN, buyer_gstin=BUYER_GSTIN,
+        ),
+        1, as_of=TODAY,
+    )  # fmt: skip
+    notes.approve(ledger, credit.no, logins["director"])
+
+    got = reconciliation.received_vs_invoiced(ledger, TODAY)
+    again = _invoice(ledger, po_no, "1", "100", number="INV-2")
+
+    assert got["lines"] == [] and got["not_invoiced"] == D(0)  # the report says 0 waiting ...
+    assert _row(ledger, again.no)["status"] == "blocked"  # ... and the match refuses one more unit
 
 
 def test_given_a_bill_without_an_order_on_the_26th_when_reconciled_on_that_day_and_after_then_it_is_not_an_order_line(
