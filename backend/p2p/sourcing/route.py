@@ -14,6 +14,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.formulas import buying_route as br
+from p2p.formulas import scoring as scoring_rules
 from p2p.formulas.contracts import ContractUse
 from p2p.formulas.money import round_money
 from p2p.formulas.sourcing import PriceOption, pick_contract_price
@@ -22,7 +23,7 @@ from p2p.masters import regions
 from p2p.platform import audit
 from p2p.platform.read_memo import remembered
 from p2p.platform.sod import Actor
-from p2p.sourcing import documents
+from p2p.sourcing import documents, order_history
 from p2p.suppliers import scoring
 
 THRESHOLDS = (
@@ -175,6 +176,20 @@ def mark_single_source(db: Session, actor: Actor, item_code: str, supplier_code:
 
 
 # ---- the facts --------------------------------------------------------------------------------
+
+
+# Order lines that count as a purchase of an item (ours, then the old system's loaded as `order_history`), each with
+# its supplier, price and day. `{items}` is the comparison on the item code.
+_PURCHASES = (
+    "select l.item_code, l.uom, po.supplier_code, l.unit_price, (po.created_at at time zone :tz)::date as on_day, "
+    "po.created_at as at, po.no as po_no from po_line l join po on po.no = l.po_no "
+    "where l.item_code {items} and po.status not in ('draft', 'submitted', 'cancelled') and l.status <> 'cancelled' "
+    "and (po.created_at at time zone :tz)::date <= :d "
+    "union all "
+    "select h.item_code, h.uom, h.supplier_code, h.unit_price, h.ordered_on, h.ordered_on::timestamp at time zone :tz, "
+    "h.po_no from order_history h where h.item_code {items} and h.supplier_code is not null "
+    "and h.unit_price is not null and h.ordered_on <= :d"
+)
 
 
 @dataclass(frozen=True)
@@ -419,11 +434,8 @@ def load_batch(db: Session, lines: list[dict[str, Any]], as_of: date) -> BatchFa
             batch.contract_max.setdefault(str(r[3]), r[17])
     for r in db.execute(
         text(
-            "select distinct on (l.item_code, l.uom) l.item_code, l.uom, po.supplier_code, l.unit_price, "
-            "(po.created_at at time zone :tz)::date from po_line l join po on po.no = l.po_no "
-            "where l.item_code = any(:items) and po.status not in ('draft', 'submitted', 'cancelled') "
-            "and l.status <> 'cancelled' and (po.created_at at time zone :tz)::date <= :d "
-            "order by l.item_code, l.uom, po.created_at desc, po.no desc"
+            "select distinct on (item_code, uom) item_code, uom, supplier_code, unit_price, on_day "  # noqa: S608
+            f"from ({_PURCHASES.format(items='= any(:items)')}) x order by item_code, uom, at desc, po_no desc"
         ),
         {"tz": TZ_NAME, "items": items, "d": as_of},
     ):
@@ -587,15 +599,15 @@ class Router:
         return Decimal(saved) + self._added.get(item, Decimal(0))
 
     def last_purchase(self, item: str, uom: str | None) -> Purchase | None:
-        """The item's last order line on an approved order (not cancelled), on or before the date."""
+        """The item's last order line on an approved order (not cancelled), on or before the date: ours or, for a
+        company that came from another system, the one loaded as history."""
         if self.batch is not None:
             return self.batch.last_purchase.get((item, uom))
         row = self.db.execute(
             text(
-                "select po.supplier_code, l.unit_price, (po.created_at at time zone :tz)::date from po_line l "
-                "join po on po.no = l.po_no where l.item_code = :i and l.uom is not distinct from :u "
-                "and po.status not in ('draft', 'submitted', 'cancelled') and l.status <> 'cancelled' "
-                "and (po.created_at at time zone :tz)::date <= :d order by po.created_at desc, po.no desc limit 1"
+                "select supplier_code, unit_price, on_day "  # noqa: S608
+                f"from ({_PURCHASES.format(items='= :i')}) x where uom is not distinct from :u "
+                "order by at desc, po_no desc limit 1"
             ),
             {"tz": TZ_NAME, "i": item, "u": uom, "d": self.as_of},
         ).first()
@@ -641,7 +653,14 @@ class Router:
 
     def _on_time(self, supplier: str) -> scoring.History:
         if self._histories is None:
-            self._histories = scoring.histories(self.db, self.as_of)
+            # the old system's deliveries count with ours, so a migrated company has a record from day one (copies:
+            # the scoring read is remembered and shared)
+            self._histories = dict(scoring.histories(self.db, self.as_of))
+            for code, (judged, on_time) in order_history.deliveries(
+                self.db, scoring_rules.history_start(self.as_of), self.as_of
+            ).items():
+                h = self._histories.get(code, scoring.History())
+                self._histories[code] = replace(h, receipts=h.receipts + judged, on_time=h.on_time + on_time)
         return self._histories.get(supplier, scoring.History())
 
     def _single_source(self, item: str | None) -> str | None:

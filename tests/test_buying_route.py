@@ -1,8 +1,9 @@
 """The buying route of a request line (D37): contract, single source, emergency, safe reorder, else quotation; the value
 counted over thirty days; stricter category rows; a buyer tightening or loosening a route."""
 
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -16,7 +17,7 @@ from p2p.formulas.calendar import IST
 from p2p.main import app
 from p2p.orders import service as orders
 from p2p.platform import permissions, proposals, sod, users
-from p2p.sourcing import route, service
+from p2p.sourcing import order_history, route, service
 
 D = Decimal
 client = TestClient(app)
@@ -352,6 +353,88 @@ def test_a_supplier_late_too_often_is_not_reordered_from(db: Session) -> None:
     (line,) = _source(db, _ask(db, "R-8", [("RM-06", "100", None)]), dispatch=False).lines
 
     assert line.route == "rfq" and "on time 75.0% (at least 80%)" in line.reason
+
+
+def _imported(db: Session, *, days_ago: int, late: int = 0, on_time: int = 4, received: bool = True) -> None:
+    """The old system's orders of the bearing from Bravo (S2), loaded as history: some delivered on time, some late."""
+    for n in range(on_time + late):
+        ordered = TODAY - timedelta(days=days_ago + n)
+        promised = ordered + timedelta(days=2)
+        came = promised + timedelta(days=3 if n >= on_time else 0)
+        db.execute(
+            text(
+                "insert into order_history (po_no, line_no, item_code, location_code, ordered_on, qty, uom, unit_price, "
+                "supplier_code, promised_date, received_on) values (:po, 1, 'RM-06', 'WH-BLR', :o, 100, 'NOS', 38, 'S2', "
+                ":p, :c)"
+            ),
+            {"po": f"OLD-{n}", "o": ordered, "p": promised, "c": came if received else None},
+        )
+    db.commit()
+
+
+def _bearing(db: Session) -> None:
+    db.execute(
+        text(
+            "insert into item (code, name, category_code, purchase_uom, active, standard_price) values ('RM-06', 'Bearing', 'C1', 'NOS', true, 38)"
+        )
+    )
+    db.commit()
+
+
+def test_a_company_with_imported_order_history_gets_a_safe_reorder_from_day_one(db: Session) -> None:
+    _bearing(db)
+    _imported(db, days_ago=17)
+
+    (line,) = _source(db, _ask(db, "R-20", [("RM-06", "100", None)]), dispatch=False).lines
+
+    assert line.route == "reorder", line.reason
+    assert "last bought from S2 17 days ago" in line.reason and "on time 100.0%" in line.reason
+
+
+def test_imported_deliveries_that_were_late_too_often_keep_the_item_on_quotation(db: Session) -> None:
+    _bearing(db)
+    _imported(db, days_ago=17, on_time=3, late=1)  # 75%
+
+    (line,) = _source(db, _ask(db, "R-21", [("RM-06", "100", None)]), dispatch=False).lines
+
+    assert line.route == "rfq" and "on time 75.0% (at least 80%)" in line.reason
+
+
+def test_imported_orders_with_no_receipt_dates_do_not_make_a_supplier_look_punctual(db: Session) -> None:
+    _bearing(db)
+    _imported(db, days_ago=17, received=False)
+
+    (line,) = _source(db, _ask(db, "R-22", [("RM-06", "100", None)]), dispatch=False).lines
+
+    assert line.route == "rfq" and "on time unknown (at least 80%)" in line.reason
+    assert next(
+        c for c in line.checks if c.test == "reorder.recent"
+    ).passed  # the history is seen, only the record is not
+
+
+def test_the_import_keeps_the_supplier_the_promised_date_and_the_day_the_goods_came(
+    db: Session, tmp_path: Path
+) -> None:
+    _bearing(db)
+    history = tmp_path / "ds" / "history"
+    history.mkdir(parents=True)
+    (history / "po.csv").write_text(
+        "no,supplier_code,ship_to_location,created_at,status\nOLD-1,S2,WH-BLR,2026-10-01T10:00:00+05:30,closed\n",
+        encoding="utf-8",
+    )
+    (history / "po_line.csv").write_text(
+        "po_no,line_no,item_code,qty,uom,unit_price,promised_date,status\nOLD-1,1,RM-06,10,NOS,38,2026-10-05,received\n",
+        encoding="utf-8",
+    )
+    (history / "goods_receipt.csv").write_text(
+        "no,gate_entry_at\nGRN-2,2026-10-07T10:00:00+05:30\nGRN-1,2026-10-04T10:00:00+05:30\n", encoding="utf-8"
+    )
+    (history / "gr_line.csv").write_text("gr_no,po_no,po_line_no\nGRN-2,OLD-1,1\nGRN-1,OLD-1,1\n", encoding="utf-8")
+
+    assert order_history.import_orders(db, tmp_path / "ds") == 1
+
+    row = db.execute(text("select supplier_code, promised_date, received_on from order_history")).one()
+    assert tuple(row) == ("S2", date(2026, 10, 5), date(2026, 10, 4))  # the first receipt counts
 
 
 def test_a_price_on_file_more_than_two_percent_above_the_last_is_quoted(apex: Session) -> None:

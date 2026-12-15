@@ -323,7 +323,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **one_time_code** · id* bigint, purpose text, ref text, user_id? bigint, code_hash text, created_at timestamptz, expires_at timestamptz, attempts int, status text, used_at? timestamptz, address? text
 
-**order_history** · id* bigint, po_no text, line_no int, item_code text, location_code text, ordered_on date, qty num, uom? text, unit_price? num
+**order_history** · id* bigint, po_no text, line_no int, item_code text, location_code text, ordered_on date, qty num, uom? text, unit_price? num, supplier_code? text, promised_date? date, received_on? date
 
 **org_setting** · key* text, value? text, description? text
 
