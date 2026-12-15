@@ -110,6 +110,7 @@ HANDLER_GUARDED = {  # no permission dependency: the handler or its service asks
     "/api/export/{name}": "the list's own screen group (export_api.SCREEN_OF) or its service's check",
     "/api/demand/changes": "need_any in the handler",
     "/api/supply-risks": "need_any in the handler",
+    "/api/invoices/{no}/price-variance": "an invoice permission, or the buyer who may decide the invoice's price hold",
     "/api/setup/checklist": "setup readers only",
     "/api/setup/profiles": "setup readers only",
     "/api/forward-buys": "need_any in the handler",
