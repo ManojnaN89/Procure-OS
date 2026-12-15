@@ -162,7 +162,8 @@ class Oracle5(k.Oracle):
         return out
 
     def award_approver(self, total: Decimal, buyer: str) -> tuple[str, str]:
-        """OP-1 interim: the `po` rows on the value with GST; an auto band moves up; never the buyer (C1)."""
+        """OP-1 interim: the `po` rows on the value before GST (the caller gives the taxable value); an auto band moves up;
+        never the buyer (C1)."""
         return self.approver(total, frozenset({buyer}))
 
     # ---- who is asked ----
@@ -332,9 +333,13 @@ def compare_truth(check: b.Checker, co: "Co5", mine: list[dict[str, Any]]) -> in
                 "rule",
                 "contract_code",
             ):
+                if col == "rule" and b.DEMO_TIERS:
+                    continue  # the file's bands are the shipped company's; a company made with the tiers has three
                 if r.get(col) and m.get(col) and str(r[col]).strip() != str(m[col]):
                     wrong.append(f"{col} {r[col]} (oracle {m[col]})")
-            if r.get("approver") and m.get("approver") and co.code_of(r["approver"].strip()) != m["approver"] \
+            # (likewise its approvers)
+            if r.get("approver") and m.get("approver") and not b.DEMO_TIERS \
+                    and co.code_of(r["approver"].strip()) != m["approver"] \
                     and r["approver"].strip() != m["approver"]:  # fmt: skip
                 wrong.append(f"approver {r['approver']} (oracle {m['approver']})")
             check(not wrong, f"truth file {key}: {'; '.join(wrong)}", "medium")
@@ -366,8 +371,13 @@ class Co5(k.Co):
     """A demo company with the block 5 calls."""
 
     # ---- people ----
+    # the four-role Apex has no production or plant head login: Operations asks for material, and U07, the plant's head
+    # (the location's head in the profile), is the Manager
+    STAND_INS = {"production": "operations", "planthead": "manager"}
+
     def login(self, name: str) -> str:
         """The person whose login (the part of the email before @) is this: buyer, director, purchasemanager ..."""
+        name = name if any(u["email"].split("@")[0] == name for u in self.people.values()) else self.STAND_INS.get(name, name)
         return next(
             c
             for c, u in sorted(self.people.items())
