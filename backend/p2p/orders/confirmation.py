@@ -6,6 +6,7 @@ promise while keeping the ordered quantity. Buyer and purchase-manager decisions
 
 import json
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
@@ -1617,6 +1618,34 @@ def _price_accepted(db: Session, payload: dict[str, Any], actor: Actor) -> dict[
 # ---- a decline: back to the buyer to source again ------------------------------------------------------
 
 
+def _lapse_declined_awards(
+    db: Session, user_id: int, po_no: str, supplier: str, lines: Sequence[Any], why: str
+) -> dict[tuple[str, int], str]:
+    """The declining supplier's awards on these request lines lapse and their quotation requests are out again, so the
+    buyer selects the next quote on the same request (as when a quote expired). Returns the lines by their request."""
+    keys = [f"{request_no}/{line_no}" for request_no, line_no in lines]
+    lapsed = db.execute(
+        text(
+            "update award a set lapsed_at = now(), lapse_reason = :w from rfq_line l "
+            "where l.rfq_no = a.rfq_no and l.line_no = a.rfq_line_no and a.supplier_code = :s and a.lapsed_at is null "
+            "and a.status in ('final', 'approved') and l.request_no || '/' || l.request_line_no = any(:k) "
+            "returning a.rfq_no, a.rfq_line_no, a.quote_no, l.request_no, l.request_line_no"
+        ),
+        {"w": f"Declined by the supplier on {po_no}: {why}", "s": supplier, "k": keys},
+    ).all()
+    for rfq_no, rfq_line, quote_no, _, _ in lapsed:
+        audit.record(
+            db, user(user_id), "award.lapsed", "rfq", rfq_no,
+            after={"line": rfq_line, "supplier": supplier, "quote": quote_no, "po": po_no},
+            reason=f"declined by the supplier: {why}",
+        )  # fmt: skip
+    db.execute(
+        text("update rfq set status = 'sent' where no = any(:n) and status = 'awarded'"),
+        {"n": sorted({row[0] for row in lapsed})},
+    )
+    return {(str(row[3]), int(row[4])): str(row[0]) for row in lapsed}
+
+
 def _accept_decline(db: Session, tenant: str, ch: dict[str, Any], user_id: int, note: str | None) -> dict[str, Any]:
     po_no = ch["po_no"]
     supplier = _supplier_name(db, _order(db, po_no)["supplier_code"])
@@ -1629,10 +1658,14 @@ def _accept_decline(db: Session, tenant: str, ch: dict[str, Any], user_id: int, 
     except changes.ChangeError as exc:
         db.rollback()
         raise ConfirmationError(str(exc)) from None
+    supplier_code = _order(db, po_no)["supplier_code"]
+    declined = _lapse_declined_awards(db, user_id, po_no, supplier_code, lines, why)
     for (
         request_no,
         line_no,
     ) in lines:  # the buyer sources the line again: nothing orders it from the same supplier by itself
+        if (request_no, line_no) in declined:  # its quotation request is out again: the buyer selects another quote
+            continue
         db.execute(
             text(
                 "update sourcing_decision set method = 'manual', route = null, rfq_no = null, needs_agreement = false, "
@@ -1653,9 +1686,12 @@ def _accept_decline(db: Session, tenant: str, ch: dict[str, Any], user_id: int, 
         after={"change": ch["id"], "kind": "decline", "lines_to_source": [f"{n}/{ln}" for n, ln in lines]}, reason=note,
     )  # fmt: skip
     _finish(db, _change(db, int(ch["id"])), "accepted", user_id, note, None)
+    rfqs = sorted(set(declined.values()))
+    link = f"#/rfqs/{rfqs[0]}" if rfqs else f"#/requisitions/{lines[0][0]}" if lines else None
     tasks.create_task(
         db, tenant, kind="source_again", title=f"Source again: {why} ({po_no})"[:200],
-        assignee=user_id, sla_hours=24, payload={"po_no": po_no, "lines": [[n, ln] for n, ln in lines]}, actor=user(user_id),
+        assignee=user_id, sla_hours=24, actor=user(user_id),
+        payload={"po_no": po_no, "lines": [[n, ln] for n, ln in lines], "rfq_nos": rfqs, "link": link},
     )  # fmt: skip
     return {"status": "accepted", "cancelled": po_no, "to_source": [f"{n} line {ln}" for n, ln in lines]}
 

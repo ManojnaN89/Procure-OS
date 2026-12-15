@@ -57,6 +57,7 @@ KINDS: dict[str, str] = {
     "quote_sender_check": "Supplier replies not read",
     "quote_expired": "Quotes expired before the order",
     "path_case": "Contract above the market: path A or B",
+    "source_again": "Orders a supplier declined: source again",
     "po_ack_overdue": "Orders not acknowledged after the reminders",
     "supplier_ack_confirm": "Acknowledgements to record",
     "supplier_sender_check": "Supplier order emails not read",
@@ -89,7 +90,7 @@ AREA_KINDS: dict[str, tuple[str, ...]] = {
     "planning": ("approval", "demand", "plan_changed", "below_level", "need_at_risk", "stock_check_unconfirmed",
                  "draft_request", "job_failed"),
     "buying": ("proposal", "order", "consolidated_source", "ai_handover", "autopilot_stop", "rfq_no_response",
-               "quote_sender_check", "quote_expired", "path_case", "email_failed"),
+               "quote_sender_check", "quote_expired", "path_case", "source_again", "email_failed"),
     "suppliers": ("supplier", "late_supply", "po_late", "po_ack_overdue", "supplier_ack_confirm", "supplier_sender_check"),
     "receiving": ("unordered", "receipt_excess", "return_outcome", "inspection", "return_draft", "held_stock",
                   "stock_discrepancy"),
@@ -111,7 +112,7 @@ CASE_ACTIONS = {
     "payment_failed": "Pay", "payment_left_out": "Review payment run", "tds_to_confirm": "Confirm tax",
     "payment_unsettled": "Check settlement", "advance_unused": "Recover advance",
     "rfq_no_response": "Review replies", "quote_sender_check": "Check sender", "quote_expired": "Renew quote",
-    "path_case": "Choose buying route", "supplier_ack_confirm": "Record acknowledgement",
+    "path_case": "Choose buying route", "source_again": "Source again", "supplier_ack_confirm": "Record acknowledgement",
     "supplier_sender_check": "Check sender", "order": "Review order", "consolidated_source": "Review order",
     "demand": "Review change", "plan_changed": "Review plan", "below_level": "Review stock",
     "need_at_risk": "Review shortage", "stock_check_unconfirmed": "Confirm stock check", "draft_request": "Submit request",
@@ -129,6 +130,10 @@ SOURCING_NEXT: dict[str, tuple[str, str]] = {  # task kind (block 6): the permis
     ),
     "quote_expired": ("rfq.create", "Ask for a renewed price, or select another valid quote with a reason"),
     "path_case": ("rfq.create", "Choose path A (buy on the contract, with a reason) or B (ask for quotes)"),
+    "source_again": (
+        "rfq.create",
+        "Select another quote on the quotation request, or ask for quotations again from the request",
+    ),
 }
 ORDER_NEXT: dict[str, tuple[str, str]] = {  # task kind (block 8): the permission that acts, next step
     "po_ack_overdue": (

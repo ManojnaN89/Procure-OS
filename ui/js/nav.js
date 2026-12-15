@@ -77,7 +77,7 @@ const Nav = {
       ["purchase-orders", "Purchase Orders", "purchase-orders", { navLabel: "Purchase orders", icon: "shopping-cart" }],
       ["exceptions", "Automated Purchasing Exceptions", "exceptions", { inSidebar: false, needs: "rfq.create po.create po.send", kinds: [
         "supplier", "order", "consolidated_source", "late_supply", "demand", "rfq_no_response",
-        "quote_sender_check", "quote_expired", "path_case", "po_ack_overdue", "supplier_ack_confirm",
+        "quote_sender_check", "quote_expired", "path_case", "source_again", "po_ack_overdue", "supplier_ack_confirm",
         "supplier_sender_check", "receipt_excess", "po_late",
       ] }],
       ["automated-report", "Autopilot activity", "automated-report", { needs: "rfq.create po.create po.send", navLabel: "Autopilot log", glyph: "✦" }],

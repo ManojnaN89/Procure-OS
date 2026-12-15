@@ -1489,7 +1489,10 @@ def get_requisition(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
             **{f"can_{k}": v for k, v in lifecycle.allowed(db, no, ctx.user_id, ctx.slug).items()},
             "can_submit": drafts.can_submit(db, ctx.user_id, rows[0], is_owner=bool(rows[0]["mine"])),
             "can_source": rows[0]["status"] == "approved"
-            and any(line["status"] == "open" and not line["source_method"] for line in lines)
+            and (
+                any(line["status"] == "open" and not line["source_method"] for line in lines)
+                or bool(sourcing.declined_lines(db, no))  # a supplier declined its order: ask for quotations again
+            )
             and can_anywhere(db, ctx.user_id, "rfq.create"),
         },
         **_forward_buy_of(db, no, rows[0]["source_ref"], ctx.user_id),
@@ -1771,11 +1774,23 @@ def source_requisition(
     no: str, db: Db, ctx: Annotated[routing.TenantContext, Depends(require("rfq.create"))]
 ) -> dict[str, Any]:
     """Decide how an approved request is bought and ask suppliers for quotes (the same thing the worker does on approval)."""
+    actor, today = sod.user(ctx.user_id), business_today()
     try:
-        result = sourcing.source_request(db, ctx.slug, no, sod.user(ctx.user_id), as_of=business_today())
+        result = sourcing.source_request(db, ctx.slug, no, actor, as_of=today)
+        again = sourcing.source_again(db, ctx.slug, no, actor, as_of=today)
     except sourcing.SourcingError as exc:
+        db.rollback()
         raise HTTPException(409, str(exc)) from None
-    return sourcing.summary(result)
+    summary = sourcing.summary(result)
+    if again:  # lines a supplier declined went to quotation again
+        summary["rfqs"] = [*summary["rfqs"], *again]
+        summary["rfq"] += len(again)
+        summary["next"] = summary.get("next") or {
+            "message": f"{count(len(again), 'quotation request')} created for what the supplier declined. Review and send.",
+            "documents": [{"no": no, "href": f"#/rfqs/{no}"} for no in again],
+            "href": f"#/rfqs/{again[0]}",
+        }
+    return summary
 
 
 @router.post("/requisitions/{no}/order", status_code=202)

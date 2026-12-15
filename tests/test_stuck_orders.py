@@ -15,12 +15,12 @@ from test_orders import TODAY, _headers, _logins, _quote, _sent_rfq, shop  # noq
 from test_sourcing import Outbox, db, outbox  # noqa: F401 - fixtures
 
 from p2p.agents import autopilot
-from p2p.formulas.calendar import IST
+from p2p.formulas.calendar import IST, BusinessCalendar
 from p2p.main import app
-from p2p.orders import autopilot_release, quotes
+from p2p.orders import autopilot_release, confirmation, dispatch, quotes, workflow
 from p2p.orders import service as ordering
+from p2p.platform import exceptions, proposals, sod
 from p2p.platform import outbox as delivery
-from p2p.platform import proposals, sod
 
 client = TestClient(app)
 
@@ -181,3 +181,90 @@ def test_the_agreement_also_lets_a_retry_of_an_order_already_stopped_for_too_few
     # then it is no longer stopped: the order is with its approver
     assert autopilot_release.find(shop, po_no, 1)["state"] == "awaiting_approval"
     assert shop.execute(text("select status from po where no = :n"), {"n": po_no}).scalar_one() == "submitted"
+
+
+def _declined_order(
+    shop: Session, outbox: Outbox, *, quoted_by: tuple[str, ...]
+) -> tuple[str, str, dict[str, int], str]:
+    """An order made from an awarded quotation, sent, and declined by its supplier; the buyer accepts the decline."""
+    request, rfq = _sent_rfq(shop, outbox, "R-DEC", [("B", "5", None, "C1")])
+    for n, supplier in enumerate(quoted_by):
+        _quote(shop, rfq, supplier, str(100 + 10 * n))
+    logins = _logins(shop)
+    quotes.award(shop, rfq, {1: "S1"}, sod.user(7), reason="Cheapest, in stock", as_of=TODAY)
+    made = ordering.order_request(shop, shop.info["slug"], request, sod.user(1), as_of=TODAY, consolidate=False)
+    (po_no,) = made.waiting or made.pos
+    if made.waiting:
+        workflow.approve(shop, shop.info["slug"], po_no, logins["procurement"])
+    dispatch.send_po(shop, po_no, sod.user(logins["buyer"]), tenant=shop.info["slug"])
+    (change,) = confirmation.propose(
+        shop, shop.info["slug"], po_no, [confirmation.Proposed("decline")], source="link", reason="capacity full",
+        actor=confirmation.supplier_actor("S1"),
+    )  # fmt: skip
+    confirmation.decide(shop, shop.info["slug"], change, logins["buyer"], accept=True)
+    shop.rollback()
+    return request, rfq, logins, po_no
+
+
+def test_a_declined_quotation_order_puts_the_award_down_as_declined_and_the_buyer_selects_the_next_quote(
+    shop: Session,
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    # given a supplier that declined the order made from its awarded quote, and another supplier's valid quote
+    request, rfq, logins, po_no = _declined_order(shop, outbox, quoted_by=("S1", "S2"))
+
+    # then the old award says it was declined by the supplier, and the quotation request is out again
+    reason = shop.execute(text("select lapse_reason from award where supplier_code = 'S1'")).scalar_one()
+    assert "Declined by the supplier" in reason and "capacity full" in reason
+    assert shop.execute(text("select status from rfq where no = :n"), {"n": rfq}).scalar_one() == "sent"
+
+    # and the buyer's task carries a link to it and the Exceptions screen lists it
+    task = shop.execute(text("select payload from task where kind = 'source_again'")).scalar_one()
+    assert task["link"] == f"#/rfqs/{rfq}"
+    (stuck,) = [s for s in exceptions.collect(shop, TODAY, BusinessCalendar.of([])) if s.kind == "source_again"]
+    assert stuck.link == f"#/rfqs/{rfq}" and stuck.ref == po_no
+
+    # and selecting the other supplier's quote works and makes a new order
+    shop.execute(text("update buying_route_rule set agree_above = 100000000 where category_code is null"))
+    shop.commit()
+    got = quotes.award(shop, rfq, {1: "S2"}, sod.user(7), reason="S1 declined", as_of=TODAY)
+    assert got.awarded == {1: "S2"}
+    ordering.order_request(shop, shop.info["slug"], request, sod.user(1), as_of=TODAY, consolidate=False)
+    assert (
+        shop.execute(text("select count(*) from po where supplier_code = 'S2' and status <> 'cancelled'")).scalar_one()
+        == 1
+    )
+
+
+def test_create_rfq_on_a_request_whose_supplier_declined_its_contract_order_asks_for_quotations(
+    shop: Session,
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    # given a contract order declined by its supplier: its line is the buyer's again
+    po_no, logins, token = send_p(shop, outbox)
+    got = answer(client, outbox.sent, token, {"action": "decline", "reason": "capacity full"})
+    assert got.status_code == 200, got.text
+    shop.rollback()
+    change = shop.execute(text("select id from po_change where kind = 'decline'")).scalar_one()
+    done = client.post(
+        f"/api/supplier-changes/{change}/decide",
+        json={"accept": True},
+        headers=_headers(shop.info["slug"], logins["buyer"], "Buyer"),
+    )
+    assert done.status_code == 200, done.text
+    headers = _headers(shop.info["slug"], logins["buyer"], "Buyer")
+    page = client.get("/api/requisitions/R-P", headers=headers).json()
+    assert page["approval"]["can_source"] is True
+
+    # when the buyer presses Create RFQ
+    made = client.post("/api/requisitions/R-P/source", headers=headers)
+
+    # then quotation requests are made for the declined lines and the request has nothing left to source
+    assert made.status_code == 200, made.text
+    assert made.json()["rfqs"] and made.json()["rfq"] == 3
+    task = shop.execute(text("select payload from task where kind = 'source_again'")).scalar_one()
+    assert task["link"] == "#/requisitions/R-P"
+    shop.rollback()
+    assert shop.execute(text("select count(*) from rfq")).scalar_one() == len(made.json()["rfqs"])
+    again = client.get("/api/requisitions/R-P", headers=headers).json()
+    assert again["approval"]["can_source"] is False
