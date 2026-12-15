@@ -43,9 +43,11 @@ DAY = date(2026, 11, 26)
 
 def run(ctx: Any) -> Outcome:
     env.forget_tenants(PREFIX)
+    b.DEMO_AUTOPILOT = False  # written for the person-confirmed flow: the Autopilot of the demo company is off
     try:
         return _run(ctx)
     finally:
+        b.DEMO_AUTOPILOT = True
         s.pin(lib.TODAY)
         env.forget_tenants(PREFIX)
 
@@ -92,22 +94,37 @@ def _run(ctx: Any) -> Outcome:
     return out
 
 
+def _manager_agrees(check: b.Checker, co: s.Co6, selected: Any, supplier: str, expect: int | None = 200) -> None:
+    """A selection above the walk-away carries its reason and waits for the Manager (the purchase manager of the old plan)."""
+    waiting = selected.json().get("proposal_id") if selected.status_code == 200 else None
+    if not waiting:
+        return
+    r = co.call(co.role("approver"), "POST", f"/api/admin/proposals/{waiting}/approve", {"note": "eval: agreed"})
+    if expect is not None:
+        check(r.status_code == expect, f"V1: the Manager agreeing to {supplier}'s selection answered {r.status_code} {r.text[:200]}")
+
+
 def _v2(check: b.Checker, co: s.Co6, m: k.Mutations, rfq: str) -> None:
-    r = co.quote6(rfq, "SUP-005", "960.00", valid_until="2026-11-20")
-    check(r.status_code == 200, f"V2: SUP-005's quote valid until 20 Nov 2026 on {rfq}: {r.status_code} {r.text[:200]}",
+    # a quote cannot be entered already expired (its date must be the business day or later), so it is entered valid
+    # until 23 Nov and selected on the 24th, when it has expired
+    r = co.quote6(rfq, "SUP-005", "960.00", valid_until="2026-11-23")
+    check(r.status_code == 200, f"V2: SUP-005's quote valid until 23 Nov 2026 on {rfq}: {r.status_code} {r.text[:200]}",
           "medium")  # fmt: skip
-    r = co.award6(rfq, "SUP-005", reason="eval: the only quote, the price is fine")
+    with s.pinned(date(2026, 11, 24)):
+        r = co.award6(rfq, "SUP-005", reason="eval: the only quote, the price is fine")
     m.case("reason_overrides_expiry", "V2: expired quote selected with a reason", r.status_code, 409, 200)
-    check(r.status_code == 409, f"V2: selecting SUP-005's quote that expired on 20 Nov 2026, with a reason, answered "
+    check(r.status_code == 409, f"V2: selecting SUP-005's quote that expired on 23 Nov 2026, with a reason, answered "
           f"{r.status_code} {r.text[:200]}; the spec says 409")  # fmt: skip
-    check("expired on 20 nov 2026" in s.norm(r.text), f"V2: the refusal's words {r.text[:200]}; the spec says "
-          "\"<supplier>'s quote expired on 20 Nov 2026: ask for a renewed price before selecting it\"", "medium")  # fmt: skip
+    check("expired on 23 nov 2026" in s.norm(r.text), f"V2: the refusal's words {r.text[:200]}; the spec says "
+          "\"<supplier>'s quote expired on 23 Nov 2026: ask for a renewed price before selecting it\"", "medium")  # fmt: skip
     live = [a for a in co.awards(rfq) if not a.get("lapsed_at")]
     check(not live, f"V2: {rfq} holds {len(live)} award row(s) after the refused selection")
 
 
 def _v1(out: Outcome, check: b.Checker, co: s.Co6, oracle: s.Oracle6, m: k.Mutations, req: str, rfq: str) -> None:
-    for sup, price, valid in (("SUP-005", "960.00", "2026-11-25"), ("SUP-003", "975.00", s.VALID_UNTIL),
+    # SUP-005's price is kept under the walk-away (951.21 for these castings), so its selection needs no one's agreement;
+    # SUP-003's and SUP-001's are above it
+    for sup, price, valid in (("SUP-005", "950.00", "2026-11-25"), ("SUP-003", "975.00", s.VALID_UNTIL),
                               ("SUP-001", "990.00", s.VALID_UNTIL)):  # fmt: skip
         r = co.quote6(rfq, sup, price, valid_until=valid)
         check(r.status_code == 200, f"V1: {sup}'s quote {price} on {rfq}: {r.status_code} {r.text[:200]}")
@@ -152,11 +169,7 @@ def _v1(out: Outcome, check: b.Checker, co: s.Co6, oracle: s.Oracle6, m: k.Mutat
               f"reason answered {r.status_code} {r.text[:200]}; the spec says 409 (expired on 25 Nov 2026)")  # fmt: skip
         r = co.award6(rfq, "SUP-003", reason="eval: SUP-005's price expired, next valid quote")
         check(r.status_code == 200, f"V1: selecting SUP-003 with a reason answered {r.status_code} {r.text[:200]}")
-        waiting = r.json().get("proposal_id") if r.status_code == 200 else None
-        if waiting:  # two counting quotes of three on 4,87,500: the purchase manager agrees first (spec 2, rfq.award_short)
-            agreed = co.call(co.login("purchasemanager"), "POST", f"/api/admin/proposals/{waiting}/approve",
-                             {"note": "eval: agreed"})  # fmt: skip
-            check(agreed.status_code == 200, f"V1: the purchase manager agreeing answered {agreed.status_code}")
+        _manager_agrees(check, co, r, "SUP-003")  # two counting quotes of three, above the walk-away
         co.work()
         orders = sorted({x["po_no"] for x in co.lines_ordered(req) if x["supplier_code"] == "SUP-003"})
         if not check(len(orders) == 1, f"V1: SUP-003's selection made orders {orders}; expected one"):
