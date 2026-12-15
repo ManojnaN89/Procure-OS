@@ -530,6 +530,11 @@ class Router:
         db, item, qty = self.db, line["item_code"], Decimal(line["qty"])
         rule = rule_for(db, line["category"], self.as_of)
         single = self._single_source(item)
+        # a single source that is blocked or whose papers lapsed is not bought from: the line goes on to the other
+        # tests and, failing them, to quotation, with the reason on the decision
+        single_problem = self.supplier_problem(single) if single else None
+        if single_problem:
+            single = None
         last = self.last_purchase(item, line["uom"]) if item else None
         loc = line.get("delivery_location")
         last_price = self.price_on_file(last.supplier_code, item, line["uom"], qty, loc) if last else None
@@ -557,6 +562,7 @@ class Router:
             contract=contract_reason if contract_price is not None else None,
             contract_note=contract_reason,
             single_source=single,
+            single_source_problem=single_problem,
             emergency=emergency,
             window_value=window,
         )

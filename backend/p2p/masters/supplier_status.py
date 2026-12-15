@@ -367,10 +367,49 @@ def _apply(db: Session, payload: dict[str, Any], actor: Actor) -> dict[str, Any]
         raise SupplierStatusError("use direct activation by the configured role")
     _check_move(db, code, current, to, business_today())
     _write(db, code, current, to, reason, actor)
+    open_orders = _tell_open_orders(db, code) if to == "blocked" else []
     db.commit()
     if to == "active" and payload.get("tenant"):
         _order_waiting_awards(db, str(payload["tenant"]), code)
-    return {"supplier": code, "status": to}
+    return {"supplier": code, "status": to, **({"open_orders": open_orders} if open_orders else {})}
+
+
+OPEN_ORDER_STATUSES = ("submitted", "approved", "sent", "acknowledged", "part_received")
+BLOCKED_ORDERS_TASK = "blocked_supplier_orders"
+
+
+def open_orders(db: Session, code: str) -> list[str]:
+    """The orders to a supplier that are still to be supplied (not yet received in full, closed or cancelled)."""
+    return [
+        str(no)
+        for no in db.execute(
+            text("select no from po where supplier_code = :c and status = any(:s) order by no"),
+            {"c": code, "s": list(OPEN_ORDER_STATUSES)},
+        ).scalars()
+    ]
+
+
+def _tell_open_orders(db: Session, code: str) -> list[str]:
+    """A supplier was blocked: its orders that are still open are listed in one task for the buyer, who decides on each
+    (nothing is cancelled or moved by itself)."""
+    from p2p.platform import outbox, tasks, users  # noqa: PLC0415 - the platform builds on the masters
+
+    orders = open_orders(db, code)
+    if not orders:
+        return []
+    name = _supplier(db, code)[1]
+    tasks.create_task(
+        db, outbox.tenant_of(db), kind=BLOCKED_ORDERS_TASK,
+        title=f"{name} is blocked: {len(orders)} open order(s) to decide ({', '.join(orders)})"[:200],
+        assignee=users.first_with_role(db, "Buyer"), sla_hours=24,
+        payload={
+            "ref": code, "supplier": code, "orders": orders, "link": "#/orders",
+            "next": "Decide for each open order: keep it with the supplier's agreement, move the line to another "
+            "supplier, or cancel it",
+        },
+        email=False,
+    )  # fmt: skip
+    return orders
 
 
 def _order_waiting_awards(db: Session, tenant: str, code: str) -> None:

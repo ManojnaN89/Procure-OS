@@ -61,6 +61,7 @@ KINDS: dict[str, str] = {
     "po_ack_overdue": "Orders not acknowledged after the reminders",
     "supplier_ack_confirm": "Acknowledgements to record",
     "supplier_sender_check": "Supplier order emails not read",
+    "blocked_supplier_orders": "Open orders of a blocked supplier",
     "receipt_excess": "Goods above an order",
     "return_outcome": "Returns to decide",
     "inspection": "Receipts to inspect",
@@ -94,7 +95,8 @@ AREA_KINDS: dict[str, tuple[str, ...]] = {
                  "draft_request", "job_failed", "unpriced_shortage", "shortage_dropped"),
     "buying": ("proposal", "order", "consolidated_source", "ai_handover", "autopilot_stop", "rfq_no_response",
                "quote_sender_check", "quote_expired", "path_case", "source_again", "email_failed", "emergency_request"),
-    "suppliers": ("supplier", "late_supply", "po_late", "po_ack_overdue", "supplier_ack_confirm", "supplier_sender_check"),
+    "suppliers": ("supplier", "late_supply", "po_late", "po_ack_overdue", "supplier_ack_confirm", "supplier_sender_check",
+                  "blocked_supplier_orders"),
     "receiving": ("unordered", "receipt_excess", "return_outcome", "inspection", "return_draft", "held_stock",
                   "stock_discrepancy"),
     "invoices": ("invoice", "invoice_authorise", "invoice_approve", "invoice_sender_check", "service"),
@@ -116,7 +118,7 @@ CASE_ACTIONS = {
     "payment_unsettled": "Check settlement", "advance_unused": "Recover advance",
     "rfq_no_response": "Review replies", "quote_sender_check": "Check sender", "quote_expired": "Renew quote",
     "path_case": "Choose buying route", "source_again": "Source again", "supplier_ack_confirm": "Record acknowledgement",
-    "supplier_sender_check": "Check sender", "order": "Review order", "consolidated_source": "Review order",
+    "supplier_sender_check": "Check sender", "blocked_supplier_orders": "Review orders", "order": "Review order", "consolidated_source": "Review order",
     "demand": "Review change", "plan_changed": "Review plan", "below_level": "Review stock",
     "need_at_risk": "Review shortage", "stock_check_unconfirmed": "Confirm stock check", "draft_request": "Submit request",
     "email_failed": "Review email", "job_failed": "Review job", "ai_handover": "Review handover",
@@ -151,6 +153,10 @@ ORDER_NEXT: dict[str, tuple[str, str]] = {  # task kind (block 8): the permissio
     "supplier_sender_check": (
         "po.send",
         "Ask the supplier to write from its registered address, or register the contact through supplier records",
+    ),
+    "blocked_supplier_orders": (
+        "po.send",
+        "Decide for each open order: keep it with the supplier's agreement, move the line to another supplier, or cancel it",
     ),
 }
 

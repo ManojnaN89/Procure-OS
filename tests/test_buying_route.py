@@ -15,6 +15,7 @@ from test_sourcing import PASSWORD, TODAY, _headers, _price, _source, db  # noqa
 from p2p.formulas import buying_route as br
 from p2p.formulas.calendar import IST
 from p2p.main import app
+from p2p.masters import supplier_status
 from p2p.orders import service as orders
 from p2p.platform import permissions, proposals, sod, users
 from p2p.sourcing import order_history, route, service
@@ -527,6 +528,54 @@ def test_a_single_source_item_is_bought_from_its_supplier_and_above_the_threshol
     assert (
         shop.execute(text("select count(*) from audit_event where action = 'sourcing.direct_agreed'")).scalar_one() == 1
     )
+
+
+def test_a_single_source_item_whose_supplier_is_blocked_goes_to_quotation_with_the_reason(shop: Session) -> None:
+    _logins(shop)
+    route.mark_single_source(shop, ADMIN, "A", "S2", "Only Bravo makes this bearing")
+    _price(shop, "S2", "A", "100", contract=None)
+    shop.execute(text("update supplier set status = 'blocked' where code = 'S2'"))
+    shop.commit()
+
+    result = _source(shop, _ask(shop, "R-30", [("A", "251", None)]), dispatch=False)
+
+    (line,) = result.lines
+    assert line.route == "rfq" and result.proposals == [], line.reason
+    assert "single-source item, but S2 is blocked" in line.reason
+
+
+def test_a_direct_buy_agreed_after_its_supplier_was_blocked_makes_no_order(shop: Session) -> None:
+    people = _logins(shop)
+    route.mark_single_source(shop, ADMIN, "A", "S2", "Only Bravo makes this bearing")
+    _price(shop, "S2", "A", "100", contract=None)
+    big = _ask(shop, "R-31", [("A", "251", None)])
+    (pid,) = _source(shop, big, dispatch=False).proposals
+    shop.execute(text("update supplier set status = 'blocked' where code = 'S2'"))  # blocked while it waited
+    shop.commit()
+
+    with pytest.raises(permissions.PermissionDenied, match="S2 is blocked"):
+        proposals.approve(shop, pid, people["procurement"])
+
+    shop.rollback()
+    assert shop.execute(text("select status from proposal where id = :i"), {"i": pid}).scalar_one() == "pending"
+    assert orders.ready_lines(shop, big, TODAY)[0] == []
+    assert (
+        shop.execute(text("select count(*) from audit_event where action = 'sourcing.direct_agreed'")).scalar_one() == 0
+    )
+
+
+def test_blocking_a_supplier_lists_its_open_orders_in_a_task_for_the_buyer(shop: Session) -> None:
+    people = _logins(shop)
+    _bought(shop, "A", "S2", "38", days_ago=3, po="PO-OPEN-1")
+    shop.execute(text("update po set status = 'sent' where no = 'PO-OPEN-1'"))  # the other one stays received
+    _bought(shop, "A", "S2", "38", days_ago=40, po="PO-DONE-1")
+    shop.commit()
+
+    got = supplier_status._apply(shop, {"supplier": "S2", "to": "blocked", "reason": "fraud alert"}, ADMIN)
+
+    assert got["open_orders"] == ["PO-OPEN-1"]
+    task = shop.execute(text("select title, assignee, payload from task where kind = 'blocked_supplier_orders'")).one()
+    assert "PO-OPEN-1" in task[0] and task[1] == people["buyer"] and task[2]["orders"] == ["PO-OPEN-1"]
 
 
 def test_an_emergency_is_bought_directly_from_the_last_supplier_once_the_purchase_manager_agrees(apex: Session) -> None:
