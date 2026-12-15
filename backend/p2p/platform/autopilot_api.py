@@ -12,6 +12,7 @@ from p2p.formulas.calendar import business_now, business_today
 from p2p.invoices import service as invoices
 from p2p.platform import audit, payment_api, permissions, routing, sod
 from p2p.platform.rows import rows
+from p2p.requests import demand_list
 
 router = APIRouter(tags=["autopilot"])
 Db = Annotated[Session, Depends(routing.tenant_session)]
@@ -56,8 +57,11 @@ def get_policy(db: Db, ctx: SettingsAdmin, on: date | None = None) -> dict[str, 
 @router.put("/api/setup/autopilot")
 def put_policy(body: autopilot_policy.PolicyEdit, db: Db, ctx: SettingsAdmin) -> dict[str, Any]:
     _need_settings_admin(db, ctx)
-    result = autopilot_policy.publish(db, ctx.slug, sod.user(ctx.user_id), body, now=business_now())
+    now = business_now()
+    result = autopilot_policy.publish(db, ctx.slug, sod.user(ctx.user_id), body, now=now)
     db.commit()
+    if body.enabled:  # demand that arrived while Autopilot was off is planned now, not at the next import
+        demand_list.resume_waiting(db, ctx.slug, now=now)
     return result
 
 

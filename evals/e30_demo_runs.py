@@ -522,8 +522,16 @@ def decide_in_approvals(d: Demo, key: str, section: str, fragment: str, *, what:
 
 
 def choose_buying_route(d: Demo, req: str) -> None:
-    """Apex's buyer chooses when an approved request is bought (setting auto_source_requests off): from the request's
-    page, the buying rules decide each line's route and prepare any quotation request."""
+    """Where Autopilot is off and the setting auto_source_requests is off, the buyer chooses when an approved request is
+    bought: from the request's page, the buying rules decide each line's route and prepare any quotation request. Where
+    Autopilot is on (Apex), the worker has already done it, whatever the setting says."""
+    if one(
+        d.db,
+        "select enabled and not trial_mode and po_mode = 'local' from autopilot_policy_version "
+        "where effective_from <= current_date order by revision desc limit 1",
+    ):
+        d.work()
+        return
     with d.step("buyer", "opens the request and chooses how to buy it with the buying rules") as page:
         d.go("buyer", f"requisitions/{req}")
         page.locator("#appContent [data-line-step=source]").first.click()

@@ -62,7 +62,7 @@ from p2p.platform import (
 )
 from p2p.platform.sod import user
 from p2p.receiving import quality, stock
-from p2p.requests import demand_sources, drafts, material, stock_check
+from p2p.requests import demand_list, demand_sources, drafts, material, stock_check
 from p2p.requests import jobs as request_jobs
 from p2p.requests.demand import DemandReport, import_demand
 from p2p.requests.demand_files import KINDS as DEMAND_KINDS
@@ -958,6 +958,8 @@ def _publish_demo_policy(db: Session, demo: DemoCompany, slug: str) -> None:
         now=now,
     )
     db.commit()
+    if configured.get("enabled"):  # the demand loaded before the policy was on is planned now
+        demand_list.resume_waiting(db, slug, now=now)
 
 
 def seed_material_request(

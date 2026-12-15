@@ -707,6 +707,15 @@ const UI = {
       <div>${title ? `<div class="callout-title">${escapeHtml(title)}</div>` : ""}${html || ""}</div></div>`;
   },
 
+  /** One plain line when Autopilot is off or in trial, so waiting items are explained; nothing when it is on. */
+  autopilotNote(mode) {
+    const words = {
+      off: ["Autopilot is off", "New demand is recorded and waits. It is planned when Autopilot is switched on."],
+      trial: ["Autopilot is in trial", "It decides nothing yet, so a person acts on each item."],
+    }[mode];
+    return words ? `<div class="u-mb-3" data-autopilot-note="${escapeHtml(mode)}">${this.callout("warning", words[0], escapeHtml(words[1]))}</div>` : "";
+  },
+
   // ---------------------------------------------------------------- the design system's pieces
 
   /** A status pill. `tone` is one of draft, waiting, done, blocked, info, ai, muted; the word is always shown. */

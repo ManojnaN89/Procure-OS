@@ -930,7 +930,7 @@ POLICIES: dict[str, tuple[str, str, str, str, str, int | Decimal | None, int | D
         "org",
         "bool",
         "Automatically source approved requests",
-        "Start sourcing when a request is approved. When off, the Buyer starts sourcing.",
+        "Start sourcing when a request is approved. When off, the Buyer starts sourcing (unless Autopilot is on: it sources then).",
         "true",
         None,
         None,

@@ -1,6 +1,6 @@
 """Boundary cases for the Autopilot demand check."""
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -129,6 +129,50 @@ def test_duplicate_uses_creation_window_only_for_manual_and_erp_pr(
     assert [r["request_no"] for r in result["figures"]["duplicates"]] == expected
     assert ("duplicate" in result["flags"]) is bool(expected)
     assert db.execute(text("select count(*) from autopilot_demand_line")).scalar_one() == 1
+
+
+@pytest.mark.parametrize("kind", ["erp_pr", "manual"])
+def test_a_requisition_repeating_a_line_already_on_order_is_a_duplicate(
+    db: Session, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    # Given an approved request whose line is already on order, needed on 28 November, and one needed on 20 December
+    now = datetime(2026, 11, 6, 5, tzinfo=UTC)
+    _make(db, "ORDERED", days_ago=3, need="2026-11-28")
+    _make(db, "FAR", days_ago=3, need="2026-12-20")
+    db.execute(text("update request_line set status = 'ordered' where request_no in ('ORDERED', 'FAR')"))
+    for po, request, need in (("PO-ORD", "ORDERED", "2026-11-28"), ("PO-FAR", "FAR", "2026-12-20")):
+        db.execute(
+            text("insert into po (no, supplier_code, ship_to_location, status) values (:n, 'S1', 'WH-BLR', 'sent')"),
+            {"n": po},
+        )
+        db.execute(
+            text(
+                "insert into po_line (po_no, line_no, request_no, request_line_no, item_code, qty, uom, base_qty, "
+                "unit_price, gst_rate, taxable, need_by, source, status) values "
+                "(:n, 1, :r, 1, 'A', 10, 'NOS', 10, 10, 18, 100, :need, 'award', 'open')"
+            ),
+            {"n": po, "r": request, "need": need},
+        )
+    db.commit()
+    monkeypatch.setattr(autopilot, "policy_in_force", lambda *_: SimpleNamespace(revision=1, duplicate_window_days=14))
+    tenant = tenants.slug_of(str(db.get_bind().engine.url.database))
+    assert tenant
+
+    def checked(ref: str, need_by: date) -> dict:
+        demand_id = demand_list.record(
+            db, audit.SYSTEM, kind=kind, system="synthetic", ref=ref, line="1", item="A", uom="NOS", qty=D(10),
+            need_by=need_by, location="WH-BLR",
+        )  # fmt: skip
+        return need_check.evaluate(db, tenant, [demand_id], now=now).lines[demand_id]
+
+    # When the same item is asked for again, needed on 29 November
+    repeat = checked("AGAIN", date(2026, 11, 29))
+
+    # Then it is flagged as a duplicate of the request already on order, and not of the one needed much later
+    assert [r["request_no"] for r in repeat["figures"]["duplicates"]] == ["ORDERED"]
+    assert "duplicate" in repeat["flags"]
+    # And a need date more than the window away from both finds nothing
+    assert checked("LATER", date(2027, 2, 1))["figures"]["duplicates"] == []
 
 
 @pytest.mark.parametrize("mode", ["verified", "changed", "timeout"])

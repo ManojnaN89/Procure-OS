@@ -298,7 +298,7 @@ def _facts(db: Session, row: dict[str, Any], policy: dict[str, Any], window: int
         if rules.unusual_price(price, last.price, policy["unusual_price_pct"]):
             flags.append("unusual_price")
     matches = (
-        duplicates.demand_candidates(db, item, loc, today, window, params["excluded"])
+        duplicates.demand_candidates(db, item, loc, today, window, params["excluded"], row["need_by"])
         if row["source_kind"] in ("manual", "plain_words", "erp_pr")
         else []
     )

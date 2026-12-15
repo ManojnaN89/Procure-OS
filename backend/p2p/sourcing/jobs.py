@@ -25,7 +25,9 @@ JOB = "source_request"
 @worker.register(JOB)
 def _run(ctx: worker.JobContext) -> None:
     with Session(routing.engine_for(ctx.tenant)) as db:
-        if settings.value(db, "auto_source_requests", "true").lower() == "false":
+        # the setting is for a company where a buyer chooses when to source; Autopilot, when it is on, does the sourcing
+        manual = settings.value(db, "auto_source_requests", "true").lower() == "false"
+        if manual and not autopilot_buying.autopilot_sources(db, ctx.now.astimezone(IST).date()):
             return
         try:
             autopilot_buying.advance_buying(

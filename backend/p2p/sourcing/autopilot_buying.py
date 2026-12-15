@@ -136,6 +136,12 @@ def schedule_close(tenant: str, rfq: Mapping[str, Any]) -> None:
     worker.enqueue(tenant, CLOSE_JOB, {"rfq_no": rfq["no"]}, run_at=cutoff, key=f"{rfq['no']}:{cutoff.isoformat()}")
 
 
+def autopilot_sources(db: Session, on: date) -> bool:
+    """Autopilot does the sourcing: it is on, not in trial, and the company's orders are made here."""
+    policy = policy_in_force(db, on)
+    return policy.enabled and not policy.trial_mode and policy.po_mode == "local"
+
+
 def advance_buying(db: Session, tenant: str, request_no: str, *, now: datetime, attempt_key: str) -> BuyingProgress:
     from p2p.orders import service as ordering
 
