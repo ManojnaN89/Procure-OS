@@ -1051,7 +1051,7 @@ class Co3(s2.Co):
         body.setdefault("effective_from", AS_OF.isoformat())
         for path in RULE_PATHS:
             asked, done = self.d22(path, body, method="POST")
-            if asked.status_code == 202 and done is not None and done.status_code == 200:
+            if self.took_effect(asked, done):  # applied at once (D60), or asked and approved
                 return "api"
             if asked.status_code not in (404, 405):
                 break
