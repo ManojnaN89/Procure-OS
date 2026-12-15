@@ -59,7 +59,8 @@ def oracle_rule(
         raise NoRule("ambiguous")
     pick = max(top, key=lambda f: f[1])[2]
     chain = [c.strip() for c in pick["approver_chain"].split(">") if c.strip()]
-    chain = [] if chain == ["auto"] else chain
+    # 'auto' and a lone 'buyer' (the buyer's own issue is the approval, lowest order band) name nobody else; so does 'amend'
+    chain = [] if chain in (["auto"], ["buyer"], ["amend"]) else chain
     best_version: dict[str, tuple] = {}
     for f in adding:  # one version (the highest in force) of each adding rule
         if f[2]["rule_code"] not in best_version or f[1] > best_version[f[2]["rule_code"]][1]:
@@ -87,9 +88,15 @@ def oracle_people(
         by_designation.setdefault(org[code]["designation"], code)
     # how the company names its chain roles (its approver roles: a designation, the requester's manager, the head)
     named = {role: value for role, source, value in ROLES if source == "designation"}
-    managers = {role for role, source, _ in ROLES if source == "requester_manager"} | {"manager"}
-    heads = {role for role, source, _ in ROLES if source == "department_head"} | {"dept_head"}
+    # a role the company names by source is read as it says; the plain names are the defaults for a role it does not name
+    managers = {role for role, source, _ in ROLES if source == "requester_manager"}
+    heads = {role for role, source, _ in ROLES if source == "department_head"}
     plant_heads = {role for role, source, _ in ROLES if source == "location_head"}
+    company_roles = {role for role, _, _ in ROLES}
+    if "manager" not in company_roles:
+        managers.add("manager")
+    if "dept_head" not in company_roles:
+        heads.add("dept_head")
     people: list[tuple[str, str | None]] = []
     for role in chain:
         if role in managers:

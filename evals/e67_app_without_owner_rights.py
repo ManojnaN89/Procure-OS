@@ -20,6 +20,7 @@ runtime signs in as the owner (the probes run on an owner connection); the grant
 delete; the default privileges are missing (a new table the app cannot read).
 """
 
+import dataclasses
 import os
 import re
 from collections.abc import Callable
@@ -51,7 +52,21 @@ DOMAIN = "apexpumps.example"
 ITEM, QTY = "RM-01", "20"  # a contract item; 20 of them is above the request auto-approval band, so a person approves
 DML = {"SELECT", "INSERT", "UPDATE", "DELETE"}
 PRIVS = ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")
-TENANT_SPECIAL = {"audit_event": {"SELECT", "INSERT"}, "setup_change": {"SELECT", "INSERT"}, "alembic_version": {"SELECT"}}
+# Tables the later migrations (0271-0289) make append-only the same way (policy versions, the Autopilot's log and receipts,
+# inbox reads, the supplier portal's writes): the app may select and insert, never change or delete what was recorded.
+APPEND_ONLY = (
+    "ai_capability_policy_version ai_feed_entry ai_forecast_snapshot ai_mutation_receipt autopilot_delivery_policy_version "
+    "autopilot_log autopilot_quote_ingress autopilot_receipt_event autopilot_rfq_policy_version autopilot_supplier_answer "
+    "email_inbox_read email_inbox_recipient erp_freshness_policy_version erp_sync_policy_version mrp_exception "
+    "mrp_firm_order mrp_policy_version mrp_supplier_share_version need_check_policy_version po_supplier_acceptance "
+    "supplier_portal_policy_version supplier_portal_quote_draft supplier_portal_rate_hit supplier_portal_write"
+).split()
+TENANT_SPECIAL = {
+    "audit_event": {"SELECT", "INSERT"},
+    "setup_change": {"SELECT", "INSERT"},
+    "alembic_version": {"SELECT"},
+    **{t: {"SELECT", "INSERT"} for t in APPEND_ONLY},
+}
 CONTROL_GRANTS = {
     **{t: {"SELECT"} for t in ("tenant", "tenant_database", "alembic_version")},
     **{t: DML for t in ("app_user", "refresh_token", "feature_flag", "tenant_setting", "job")},
@@ -265,7 +280,11 @@ def _run(ctx: lib.Ctx) -> Outcome:
         return out
     slug = env.slug(PREFIX)
     folder = Path(tempfile.mkdtemp(prefix="e67_"))
-    demo.reset_company(demo.company("apex"), folder / "dataset", credentials=None, slug=slug)
+    apex = demo.company("apex")
+    policy = apex.data.get("autopilot_policy")
+    if policy:  # written for the person-confirmed flow: the Autopilot is published off from the start
+        apex = dataclasses.replace(apex, data={**apex.data, "autopilot_policy": {**policy, "enabled": False}})
+    demo.reset_company(apex, folder / "dataset", credentials=None, slug=slug)
     database = z.tenant_database(slug)
     _flow(out, check, slug)
     _runtime(out, check, slug, app_name)
@@ -287,7 +306,8 @@ def _flow(out: Outcome, check: Callable[..., bool], slug: str) -> None:
     from sqlalchemy.orm import Session
 
     client = TestClient(app)
-    who = {"production": "Requester", "planthead": "Approver", "director": "Approver", "buyer": "Buyer", "store": "Store"}
+    # the four-role Apex: Operations asks and keeps the store, the Manager approves, the Buyer sources
+    who = {"operations": "Operations", "manager": "Manager", "buyer": "Buyer"}
     uid = {k: int(users.user_id_by_email(slug, f"{k}@{DOMAIN}") or 0) for k in who}
     h = {k: {"Authorization": f"Bearer {create_access_token(uid[k], slug, r)}"} for k, r in who.items()}
     db = Session(routing.engine_for(slug))
@@ -297,11 +317,11 @@ def _flow(out: Outcome, check: Callable[..., bool], slug: str) -> None:
         return db.execute(text(sql), p).scalar()
 
     made = client.post("/api/requisitions", json={"lines": [{"item_code": ITEM, "qty": QTY}], "need_by": "2026-12-15",
-                                                  "reason": "E67"}, headers=h["production"])  # fmt: skip
+                                                  "reason": "E67"}, headers=h["operations"])  # fmt: skip
     if not check(made.status_code == 200, f"typing a request in answered {made.status_code} {made.text[:200]}"):
         return
     mr_nos = [str(n) for n in made.json().get("material_request_nos") or []]
-    requests, problems = material_intake.confirm_intake(db, slug, uid["store"], mr_nos)
+    requests, problems = material_intake.confirm_intake(db, slug, uid["operations"], mr_nos)
     for problem in problems:
         check(False, problem)
     if not check(len(requests) == 1, f"the store confirmation raised {requests}, expected one shortfall draft"):
@@ -310,7 +330,7 @@ def _flow(out: Outcome, check: Callable[..., bool], slug: str) -> None:
     sub = client.post(f"/api/requisitions/{no}/submit", json={}, headers=h["buyer"])
     check(sub.status_code == 200, f"submitting {no} answered {sub.status_code} {sub.text[:200]}")
     approved_by = []
-    for person in ("planthead", "director"):
+    for person in ("manager",):
         if not one("select count(*) from approval_step where request_no = :n and status = 'pending'", n=no):
             break
         r = client.post(f"/api/requisitions/{no}/approve", json={}, headers=h[person])

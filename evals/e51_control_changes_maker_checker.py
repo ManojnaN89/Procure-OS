@@ -1,18 +1,18 @@
-"""E51: maker-checker on the company's controls (D-22) on the main demo company, with its two administrators.
+"""E51: a change to the company's controls applies at once and is logged; nobody changes their own access (D60, D-22
+retired), on the main demo company.
 
-Apex Pumps has two logins with the Admin role (admin and admin2). For every kind of control change the setup screens
-offer (a policy, a tolerance, an approval rule version, a buying route, supplier selection and touchless rule version, a
-role given, an approval limit, an automation level, the kill switch turned off, a person deactivated, a manager changed)
-one administrator proposes it, the two take turns as maker. The eval reads the value itself (the setup tables, the
-login in the control database, the automation gate) and the expected old value from the dataset's own files where they
-hold it, and checks: the change is only waiting; nothing changed; the maker cannot approve it, nor can a director who is
-no administrator; the other administrator approves it and exactly the proposed value applies; the history names maker
-and approver; the audit log has the proposal, its approval and its run by the right people.
+Apex Pumps has one Administrator. Since D60 a control change by an administrator applies in one action: 200 with status
+`applied`, no proposal and nobody waiting for a second administrator; the setup history names the maker (and no approver),
+the audit log has the change, and the director's email is queued. For every kind of change the setup screens offer (a
+policy, a tolerance, an approval rule version, a buying route, supplier selection and touchless rule version, a role given,
+an approval limit, an automation level, the kill switch on and off, a person deactivated, a manager changed) the eval reads
+the value itself (the setup tables, the login in the control database, the automation gate) and the expected old value from
+the dataset's own files where they hold it, and checks: the value is the one proposed at once, nothing is left waiting,
+the history and the audit log name the Administrator, the director's change email is queued.
 
-Then: a rejected change keeps the old value and can never run later; the kill switch on is immediate and needs nobody;
-a change expires seven days after it is proposed and then applies nothing; a second change to a setting that waits is
-refused, another setting is not held up; "Add person" never makes an Admin; nobody changes or approves a change to their
-own access, roles, limits, login or manager. Four rules are broken on purpose and the eval must notice each.
+Then: a change with no reason is refused (422) and changes nothing; the same value again is `unchanged`; "Add person" never
+makes an Admin; nobody changes their own access, roles, limits, login or manager (403 and nothing written). Two rules are
+broken on purpose and the eval must notice each.
 """
 
 import tempfile
@@ -29,12 +29,12 @@ from lib import D, Outcome, rows
 from sqlalchemy import text
 
 ID = "E51"
-TITLE = "Control changes wait for a second administrator; nobody approves their own change or their own access"
+TITLE = "Control changes apply at once and are logged; nobody changes their own access"
 REQUIREMENT = (
-    "D-22 (second administrator): a change to rules, rule versions, policies, tolerances, automation, roles, limits, "
-    "logins and managers applies only when a different administrator approves it; the proposer never approves; a "
-    "rejection keeps the old value; stopping automation is immediate; an unapproved change expires after seven days; one "
-    "change at a time per setting; the history shows maker and approver; nobody widens or approves their own access"
+    "D60 (D-22 retired): a change to rules, rule versions, policies, tolerances, automation, roles, limits, logins and "
+    "managers by an administrator applies at once, is recorded in the setup history and the audit log with its maker, "
+    "and is emailed to the director; nothing waits for a second administrator; a reason is needed; nobody widens or "
+    "changes their own access"
 )
 DOMAIN = "apexpumps.example"
 FUTURE = "2027-04-01"  # a new rule version from the next financial year
@@ -48,7 +48,7 @@ class Case:
     body: dict[str, Any]
     read: Callable[[], Any]  # the value as it stands, read by the eval
     want_before: Any  # the oracle: what it is now
-    want_after: Any  # and what it must be once approved
+    want_after: Any  # and what it must be once applied
 
 
 def run(ctx: lib.Ctx) -> Outcome:
@@ -61,14 +61,13 @@ def run(ctx: lib.Ctx) -> Outcome:
         return _run(ctx, cleanup)
 
 
-def _run(ctx: lib.Ctx, cleanup: ExitStack) -> Outcome:  # noqa: C901 - one scenario, step by step
+def _run(ctx: lib.Ctx, cleanup: ExitStack) -> Outcome:
     from fastapi.testclient import TestClient
-    from sqlalchemy.orm import Session
-
     from p2p.agents import autonomy
     from p2p.main import app
     from p2p.platform import demo, routing, users
     from p2p.platform.tokens import create_access_token
+    from sqlalchemy.orm import Session
 
     out = Outcome(True)
     lib.capture_mail()
@@ -79,12 +78,12 @@ def _run(ctx: lib.Ctx, cleanup: ExitStack) -> Outcome:  # noqa: C901 - one scena
     cleanup.callback(db.close)
     client = TestClient(app)
     cleanup.callback(client.close)
-    who = {"admin": "Admin", "admin2": "Admin", "director": "Approver", "buyer": "Buyer", "planthead": "Approver",
-           "store": "Store", "ap": "AP"}  # fmt: skip
+    # the four-role Apex: one Administrator; the others are the people whose access it changes
+    who = {"admin": "Admin", "manager": "Manager", "buyer": "Buyer", "operations": "Operations", "finance": "Finance"}
     uid = {k: int(users.user_id_by_email(slug, f"{k}@{DOMAIN}") or 0) for k in who}
     h = {k: {"Authorization": f"Bearer {create_access_token(uid[k], slug, r)}"} for k, r in who.items()}
-    if not uid["admin"] or not uid["admin2"]:
-        out.find("high", f"the demo company has no two administrators: {uid}")
+    if not all(uid.values()):
+        out.find("high", f"the demo company is missing a login: {uid}")
         return out
 
     def one(sql: str, **p: Any) -> Any:
@@ -95,9 +94,6 @@ def _run(ctx: lib.Ctx, cleanup: ExitStack) -> Outcome:  # noqa: C901 - one scena
         if verb == "delete":
             return client.request("DELETE", path, json=body, headers=h[who_])
         return getattr(client, verb)(path, json=body, headers=h[who_])
-
-    def approve(pid: int, who_: str) -> Any:
-        return client.post(f"/api/admin/proposals/{pid}/approve", json={}, headers=h[who_])
 
     def login_works(person: str) -> bool:
         r = client.post("/api/auth/login", json={"email": f"{person}@{DOMAIN}", "password": demo.DEV_PASSWORD})
@@ -116,18 +112,18 @@ def _run(ctx: lib.Ctx, cleanup: ExitStack) -> Outcome:  # noqa: C901 - one scena
             return found[-1]["value"]
         return found[0]["value"]
 
-    def tolerance(key: str) -> Any:
-        """The company value of a tolerance in the version in force on the evals' day (tolerances are versioned)."""
+    def tolerance(key: str, on: date = lib.TODAY) -> Any:
+        """The company value of a tolerance in the version in force on a day (tolerances are versioned)."""
         return one(
             "select t.value from tolerance t join tolerance_version v on v.version = t.version "
             "where t.key = :k and t.category_code = 'ANY' and v.effective_from <= :d "
             "and (v.effective_to is null or v.effective_to >= :d) order by v.version desc limit 1",
             k=key,
-            d=lib.TODAY,
+            d=on,
         )
 
     def count(table: str) -> int:
-        return int(one(f"select count(*) from {table}"))  # noqa: S608 - fixed names
+        return int(one(f"select count(*) from {table}"))
 
     def policy(key: str) -> str:
         found = client.get("/api/setup/policies", headers=h["admin"]).json()["settings"]
@@ -138,9 +134,10 @@ def _run(ctx: lib.Ctx, cleanup: ExitStack) -> Outcome:  # noqa: C901 - one scena
         return next(v for v in versions if v["in_force"] and all(v.get(k) == x for k, x in match.items()))
 
     # the oracle's old values, from the dataset's own files
-    manager = {r["code"]: r["manager_code"] for r in rows("master", "user")}
-    store_code = next(r["code"] for r in rows("master", "user") if r["email"] == f"store@{DOMAIN}")
-    req02 = next(r for r in rows("master", "approval_rule") if r["rule_code"] == "REQ-02")
+    people = {r["email"]: r for r in rows("master", "user")}
+    ops_code = people[f"operations@{DOMAIN}"]["code"]
+    buyer_row = people[f"buyer@{DOMAIN}"]
+    req02 = next(r for r in rows("master", "approval_rule") if r["rule_code"] == "REQ-02" and r["version"] == "2")
     route_now = in_force("buying-route", category=None)
     selection_now = in_force("supplier-selection")
     touchless_now = in_force("touchless")
@@ -151,16 +148,16 @@ def _run(ctx: lib.Ctx, cleanup: ExitStack) -> Outcome:  # noqa: C901 - one scena
         Case("policy (budget_policy)", "put", "/api/setup/policies/budget_policy", {"value": "warn"},
              lambda: policy("budget_policy"),
              setting("setting", "budget_policy"), "warn"),
-        Case("tolerance (price_pct)", "put", "/api/setup/tolerances/price_pct", {"value": "3.00"},
-             lambda: D(tolerance("price_pct")),
+        Case("tolerance (price_pct)", "put", "/api/setup/tolerances/price_pct", {"value": "3.00", "effective_from": FUTURE},
+             lambda: D(tolerance("price_pct", date.fromisoformat(FUTURE))),  # the set has a version from 9 Dec already
              D(setting("tolerance", "price_pct")), D("3.00")),
-        Case("approval rule version (REQ-02 to the purchase manager)", "post", "/api/setup/approval-rules",
+        Case("approval rule version (REQ-02 to Finance)", "post", "/api/setup/approval-rules",
              {"rule_code": "REQ-02", "document": "request", "min_value": req02["min_value"],
-              "max_value": req02["max_value"], "approver_chain": "purchase_manager", "effective_from": FUTURE},
+              "max_value": req02["max_value"], "approver_chain": "finance", "effective_from": FUTURE},
              lambda: one("select string_agg(version || ':' || approver_chain || ':' || coalesce(effective_to::text, '-'), "
                          "' ' order by version) from approval_rule where rule_code = 'REQ-02'"),
-             f"1:{req02['approver_chain']}:-",
-             f"1:{req02['approver_chain']}:{date.fromisoformat(FUTURE) - timedelta(days=1)} 2:purchase_manager:-"),
+             "1:manager:2026-10-31 2:manager:-",
+             f"1:manager:2026-10-31 2:manager:{date.fromisoformat(FUTURE) - timedelta(days=1)} 3:finance:-"),
         Case("buying route version", "post", "/api/setup/buying-route",
              {"values": new_route, "category": None, "effective_from": FUTURE},
              lambda: count("buying_route_rule where category_code is null"),
@@ -177,77 +174,61 @@ def _run(ctx: lib.Ctx, cleanup: ExitStack) -> Outcome:  # noqa: C901 - one scena
              lambda: count("touchless_rule"), count("touchless_rule"), count("touchless_rule") + 1),
         Case("role given (Store to the buyer)", "post", f"/api/setup/people/{uid['buyer']}/roles", {"role": "Store"},
              lambda: one("select count(*) from user_role where user_id = :u and role = 'Store'", u=uid["buyer"]), 0, 1),
-        Case("approval limit (plant head, orders)", "put", f"/api/setup/people/{uid['planthead']}/limits",
+        Case("approval limit (buyer, orders)", "put", f"/api/setup/people/{uid['buyer']}/limits",
              {"document": "po", "max_value": "50000.00"},
-             lambda: one("select max_value from user_limit where user_id = :u and document = 'po'", u=uid["planthead"]),
+             lambda: one("select max_value from user_limit where user_id = :u and document = 'po'", u=uid["buyer"]),
              None, D("50000.00")),
-        Case("automation level (rfq.award to act alone)", "put", "/api/setup/automation/rfq.award", {"level": "auto"},
-             lambda: one("select level from autonomy_setting where decision_type = 'rfq.award'"), None, "auto"),
-        Case("person deactivated (AP)", "post", f"/api/setup/people/{uid['ap']}/active", {"active": False},
-             lambda: login_works("ap"), True, False),
-        Case("manager changed (storekeeper)", "put", f"/api/setup/people/{uid['store']}/manager",
-             {"manager_code": "U08"}, lambda: one("select manager_code from org_user where code = :c", c=store_code),
-             manager[store_code], "U08"),
+        Case("automation level (quote.read to act alone)", "put", "/api/setup/automation/quote.read", {"level": "auto"},
+             lambda: one("select level from autonomy_setting where decision_type = 'quote.read'"), None, "auto"),
+        Case("person deactivated (Finance)", "post", f"/api/setup/people/{uid['finance']}/active", {"active": False},
+             lambda: login_works("finance"), True, False),
+        Case("manager changed (Operations to the buyer)", "put", f"/api/setup/people/{uid['operations']}/manager",
+             {"manager_code": buyer_row["code"]},
+             lambda: one("select manager_code from org_user where code = :c", c=ops_code),
+             people[f"operations@{DOMAIN}"]["manager_code"], buyer_row["code"]),
     ]  # fmt: skip
 
-    def audit_of(pid: int) -> list[tuple[str, str]]:
-        db.rollback()
-        got = db.execute(
-            text("select action, actor_id from audit_event where entity = 'proposal' and entity_id = :e order by id"),
-            {"e": str(pid)},
-        )
-        return [(r[0], str(r[1])) for r in got]
+    def waiting() -> int:
+        return count("proposal where action = 'setup.change' and status = 'pending'")
 
-    def proposed(r: Any) -> int | None:
-        return int(r.json()["proposal_id"]) if r.status_code == 202 and r.json().get("status") == "waiting" else None
+    def history_of(area: str, key: str) -> list[dict[str, Any]]:
+        return client.get("/api/setup/changes", params={"area": area, "key": key}, headers=h["admin"]).json()
 
-    # 1. every kind of change: waits, the maker and a non-admin cannot approve, the other admin can
+    # 1. every kind of change applies at once, in one call, logged with its maker
     results: dict[str, str] = {}
-    for n, case in enumerate(cases):
-        maker, checker = ("admin", "admin2") if n % 2 == 0 else ("admin2", "admin")
+    for case in cases:
         problems: list[str] = []
         before = case.read()
         if before != case.want_before:
             problems.append(f"before: {before!r}, oracle {case.want_before!r}")
-        r = call(case.verb, case.path, {**case.body, "reason": f"E51 {case.name}"}, maker)
-        pid = proposed(r)
-        if pid is None:
-            out.find("high", f"{case.name}: proposing answered {r.status_code} {r.text[:200]}, expected 202 waiting")
-            results[case.name] = "not proposed"
+        audit_from = int(one("select coalesce(max(id), 0) from audit_event"))
+        r = call(case.verb, case.path, {**case.body, "reason": f"E51 {case.name}"}, "admin")
+        answer = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
+        if r.status_code != 200 or answer.get("status") != "applied" or answer.get("proposal_id"):
+            out.find("high", f"{case.name}: answered {r.status_code} {r.text[:200]}, expected 200 status applied")
+            results[case.name] = "not applied at once"
             continue
-        if case.read() != before:
-            problems.append(f"applied before approval: {case.read()!r}")
-        own, director = approve(pid, maker), approve(pid, "director")
-        if own.status_code != 403 or director.status_code != 403:
-            problems.append(
-                f"approved by the maker {own.status_code} / a director {director.status_code}, expected 403"
-            )
-        if case.read() != before:
-            problems.append(f"applied after a refused approval: {case.read()!r}")
-        done = approve(pid, checker)
-        if done.status_code != 200 or done.json().get("execution") != "ok":
-            problems.append(f"the other admin's approval: {done.status_code} {done.text[:200]}")
         after = case.read()
         if after != case.want_after:
-            problems.append(f"after approval: {after!r}, oracle {case.want_after!r}")
-        area, key = db.execute(
-            text("select payload->>'area', payload->>'key' from proposal where id = :i"), {"i": pid}
-        ).one()
-        history = client.get("/api/setup/changes", params={"area": area, "key": key}, headers=h["admin"]).json()
-        if not history or (history[0]["by_user"], history[0]["approved_by"]) != (str(uid[maker]), str(uid[checker])):
-            problems.append(f"history {area}/{key}: {[(x['by_user'], x['approved_by']) for x in history[:1]]}")
-        trail = audit_of(pid)
-        want = [("proposal.create", str(uid[maker])), ("proposal.approved", str(uid[checker])),
-                ("proposal.executed_ok", str(uid[checker]))]  # fmt: skip
-        if [t for t in trail if t[0] in {w[0] for w in want}] != want:
-            problems.append(f"audit {trail}")
+            problems.append(f"after: {after!r}, oracle {case.want_after!r}")
+        area, key = answer["area"], answer["key"]
+        rows_ = history_of(area, key)
+        if not rows_ or (rows_[0]["by_user"], rows_[0]["approved_by"]) != (str(uid["admin"]), None):
+            problems.append(f"history {area}/{key}: {[(x['by_user'], x['approved_by']) for x in rows_[:1]]}")
+        elif not one("select count(*) from setup_change_notice where change_id = :c and status = 'queued'",
+                     c=rows_[0]["id"]):
+            problems.append("the director's email is not queued")
+        if not one("select count(*) from audit_event where id > :a and actor_id = :u", a=audit_from, u=str(uid["admin"])):
+            problems.append("no audit row by the Administrator")
+        if waiting():
+            problems.append("a change is left waiting for approval")
         results[case.name] = "ok" if not problems else "; ".join(problems)
         for p in problems:
-            out.find("high", f"{case.name} ({maker} proposes, {checker} approves): {p}")
+            out.find("high", f"{case.name}: {p}")
     out.metrics["kinds of change checked / correct"] = f"{len(cases)} / {sum(v == 'ok' for v in results.values())}"
     out.metrics["per kind"] = results
 
-    # 2. the kill switch: on at once, off waits for the other admin
+    # 2. the kill switch: on and off, each at once
     def gate() -> bool:
         db.rollback()
         return autonomy.gate(db, "po.issue", value=None, confidence=1.0).allowed
@@ -256,80 +237,29 @@ def _run(ctx: lib.Ctx, cleanup: ExitStack) -> Outcome:  # noqa: C901 - one scena
     on = client.put("/api/setup/automation-kill-switch", json={"on": True, "reason": "E51 stop"}, headers=h["admin"])
     stopped = gate()
     off = client.put("/api/setup/automation-kill-switch", json={"on": False, "reason": "E51 go"}, headers=h["admin"])
-    still = gate()
-    off_pid = proposed(off)
-    own_off = approve(off_pid, "admin").status_code if off_pid else None
-    other_off = approve(off_pid, "admin2").status_code if off_pid else None
     again = gate()
-    stop_row = client.get(
-        "/api/setup/changes", params={"area": "automation", "key": "kill_switch"}, headers=h["admin"]
-    ).json()
-    out.metrics["kill switch: gate before / on at once / off waits / after approval"] = (
-        f"{open_before} / {on.status_code} {not stopped} / {off.status_code} {not still} / {other_off} {again}"
+    out.metrics["kill switch: gate before / on / off"] = (
+        f"{open_before} / {on.status_code} {not stopped} / {off.status_code} {again}"
     )
     if not open_before or on.status_code != 200 or stopped:
         out.find("high", f"the kill switch on was not immediate: {on.status_code}, gate open {stopped}")
-    if off_pid is None or still or own_off != 403 or other_off != 200 or not again:
-        out.find(
-            "high", f"kill switch off: {off.status_code}, applied early {not still}, own {own_off}, other {other_off}"
-        )
-    on_rows = [x for x in stop_row if x["new_value"] == {"on": True}]
-    if not on_rows or on_rows[0]["approved_by"] is not None or on_rows[0]["by_user"] != str(uid["admin"]):
-        out.find("high", f"the kill switch on in the history: {on_rows[:1]}")
+    if off.status_code != 200 or off.json().get("status") != "applied" or not again or waiting():
+        out.find("high", f"the kill switch off did not apply at once: {off.status_code} {off.text[:150]}, gate open {again}")
+    switch = history_of("automation", "kill_switch")
+    if [x for x in switch[:2] if x["by_user"] != str(uid["admin"]) or x["approved_by"] is not None]:
+        out.find("high", f"the kill switch in the history: {[(x['by_user'], x['approved_by']) for x in switch[:2]]}")
 
-    # 3. a rejection keeps the old value and can never run later
-    qty = lambda: tolerance("qty_pct")  # noqa: E731
-    r = call("put", "/api/setup/tolerances/qty_pct", {"value": "9", "reason": "E51 looser"}, "admin")
-    pid = proposed(r)
-    rejected = client.post(f"/api/admin/proposals/{pid}/reject", json={"reason": "too loose"}, headers=h["admin2"])
-    late = approve(pid, "admin2") if pid else None
-    out.metrics["rejected: value kept / approve later"] = f"{qty()} / {late.status_code if late else None}"
-    if pid is None or rejected.status_code != 200 or D(qty()) != D(setting("tolerance", "qty_pct")):
-        out.find(
-            "high",
-            f"a rejected change: {rejected.status_code}, value {qty()}, oracle {setting('tolerance', 'qty_pct')}",
-        )
-    if late is None or late.status_code != 409:
-        out.find(
-            "high", f"a rejected change approved later answered {late.status_code if late else None}, expected 409"
-        )
-    if ("proposal.rejected", str(uid["admin2"])) not in audit_of(pid or 0):
-        out.find("high", "the rejection is not in the audit log")
+    # 3. a reason is needed; the same value again is unchanged
+    no_reason = call("put", "/api/setup/tolerances/qty_pct", {"value": "9"}, "admin")
+    qty = lambda: tolerance("qty_pct")
+    out.metrics["no reason / value kept"] = f"{no_reason.status_code} / {qty()}"
+    if no_reason.status_code != 422 or D(qty()) != D(setting("tolerance", "qty_pct")):
+        out.find("high", f"a change with no reason answered {no_reason.status_code}, value {qty()}; expected 422 and no change")
+    same = call("put", "/api/setup/policies/budget_policy", {"value": "warn", "reason": "E51 same"}, "admin")
+    if same.status_code != 200 or same.json().get("status") != "unchanged":
+        out.find("high", f"the same value again answered {same.status_code} {same.text[:150]}, expected status unchanged")
 
-    # 4. a change expires seven days after it is proposed, and then applies nothing
-    days = lambda: policy("default_rfq_response_days")  # noqa: E731
-    pid = proposed(
-        call("put", "/api/setup/policies/default_rfq_response_days", {"value": "7", "reason": "E51"}, "admin")
-    )
-    span = seven_days(db, pid)
-    db.execute(text("update proposal set expires_at = now() - interval '1 second' where id = :i"), {"i": pid})
-    db.commit()  # seven days have gone by
-    shown = [p for p in client.get("/api/setup/pending", headers=h["admin2"]).json() if p["proposal_id"] == pid]
-    late = approve(pid, "admin2") if pid else None
-    out.metrics["expiry: days to expire / approve after / value"] = (
-        f"{span} / {late.status_code if late else None} / {days()}"
-    )
-    if (
-        span != 7
-        or late is None
-        or late.status_code != 409
-        or days() != setting("setting", "default_rfq_response_days")
-    ):
-        out.find("high", f"expiry: {span} days, approved after {late.status_code if late else None}, value {days()}")
-    if not shown or not shown[0]["expired"] or "proposal.expired" not in [a for a, _ in audit_of(pid or 0)]:
-        out.find("high", f"an expired change is not shown or audited as expired: {shown}")
-
-    # 5. one change at a time per setting
-    first = proposed(call("put", "/api/setup/policies/combine_window_days", {"value": "10", "reason": "E51"}, "admin"))
-    second = call("put", "/api/setup/policies/combine_window_days", {"value": "12", "reason": "E51"}, "admin2")
-    other = call("put", "/api/setup/policies/duplicate_window_days", {"value": "21", "reason": "E51"}, "admin2")
-    out.metrics["duplicate pending change / another setting"] = f"{second.status_code} / {other.status_code}"
-    if first is None or second.status_code != 409 or other.status_code != 202:
-        out.find(
-            "high", f"a second change to a waiting setting: {second.status_code}, another setting {other.status_code}"
-        )
-
-    # 6. "Add person" never makes an Admin
+    # 4. "Add person" never makes an Admin
     email = f"twin.{slug}@eval.example"
     body = {"email": email, "password": lib.PASSWORD, "display_name": "Twin", "role": "Admin", "reason": "E51"}
     added = client.post("/api/setup/people", json=body, headers=h["admin"])
@@ -337,112 +267,73 @@ def _run(ctx: lib.Ctx, cleanup: ExitStack) -> Outcome:  # noqa: C901 - one scena
     if added.status_code != 403 or users.user_id_by_email(slug, email):
         out.find("high", f"'Add person' with the Admin role answered {added.status_code}")
 
-    # 7. nobody changes or approves a change to their own access
-    own = {
-        "give yourself a role": call("post", f"/api/setup/people/{uid['admin']}/roles", {"role": "Store", "reason": "x"}, "admin"),
-        "set your own limit": call("put", f"/api/setup/people/{uid['admin']}/limits", {"document": "po", "max_value": "1", "reason": "x"}, "admin"),
-        "deactivate yourself": call("post", f"/api/setup/people/{uid['admin']}/active", {"active": False, "reason": "x"}, "admin"),
-    }  # fmt: skip
-    out.metrics["own access, at once"] = {k: v.status_code for k, v in own.items()}
+    # 5. nobody changes their own access
+    def own_access() -> dict[str, Any]:
+        return {
+            "roles": one("select string_agg(role, ',' order by role) from user_role where user_id = :u", u=uid["admin"]),
+            "limit": one("select max_value from user_limit where user_id = :u and document = 'po'", u=uid["admin"]),
+            "manager": one("select manager_code from org_user where code = :c", c=people[f"admin@{DOMAIN}"]["code"]),
+            "login": login_works("admin"),
+        }
+
+    def own_changes() -> dict[str, Any]:
+        return {
+            "give yourself a role": call("post", f"/api/setup/people/{uid['admin']}/roles", {"role": "Store", "reason": "x"}, "admin"),
+            "set your own limit": call("put", f"/api/setup/people/{uid['admin']}/limits", {"document": "po", "max_value": "1", "reason": "x"}, "admin"),
+            "change your own manager": call("put", f"/api/setup/people/{uid['admin']}/manager", {"manager_code": ops_code, "reason": "x"}, "admin"),
+            "deactivate yourself": call("post", f"/api/setup/people/{uid['admin']}/active", {"active": False, "reason": "x"}, "admin"),
+        }  # fmt: skip
+
+    mine = own_access()
+    own = own_changes()
+    out.metrics["own access"] = {k: v.status_code for k, v in own.items()}
     for k, v in own.items():
-        if v.status_code not in (403, 409) or proposed(v) is not None:
+        if v.status_code not in (403, 409):
             out.find("high", f"an administrator may {k}: {v.status_code}")
-    for_admin2 = {
-        "role": call("post", f"/api/setup/people/{uid['admin2']}/roles", {"role": "Store", "reason": "E51"}, "admin"),
-        "limit": call("put", f"/api/setup/people/{uid['admin2']}/limits", {"document": "po", "max_value": "1", "reason": "E51"}, "admin"),
-        "login": call("post", f"/api/setup/people/{uid['admin2']}/active", {"active": False, "reason": "E51"}, "admin"),
-        "manager": call("put", f"/api/setup/people/{uid['admin2']}/manager", {"manager_code": "U09", "reason": "E51"}, "admin"),
-    }  # fmt: skip
-    pending_own = {k: proposed(v) for k, v in for_admin2.items()}
-    decided = {k: own_access_refused(db, approve, pid, "admin2") for k, pid in pending_own.items()}
-    out.metrics["admin2 approves a change to their own (role, limit, login, manager)"] = decided
-    for k, ok in decided.items():
-        if ok is not True:
-            out.find("high", f"admin2 could approve a change to their own {k} (or it was not proposed): {ok}")
+    if own_access() != mine:
+        out.find("high", f"an administrator's own access changed: {mine} -> {own_access()}")
 
     out.metrics["mutation checks (rule broken on purpose: caught?)"] = _mutations(
-        db, call, approve, proposed, pending_own["role"], qty, out
+        call, own_changes, own_access, qty, waiting, out
     )
     return out
 
 
-def seven_days(db: Any, pid: int | None) -> int | None:
-    """Days between a proposal and its expiry, rounded to whole days."""
-    if pid is None:
-        return None
-    db.rollback()
-    made, ends = db.execute(text("select created_at, expires_at from proposal where id = :i"), {"i": pid}).one()
-    return None if ends is None else round((ends - made).total_seconds() / 86400)
-
-
-def own_access_refused(db: Any, approve: Callable[[int, str], Any], pid: int | None, person: str) -> bool | str:
-    """The person a change is for cannot approve it, and it stays waiting."""
-    if pid is None:
-        return "not proposed"
-    r = approve(pid, person)
-    db.rollback()
-    status = db.execute(text("select status from proposal where id = :i"), {"i": pid}).scalar()
-    return True if r.status_code == 403 and status == "pending" else f"{r.status_code}, {status}"
-
-
 def _mutations(
-    db: Any, call: Any, approve: Any, proposed: Any, own_pid: int | None, qty: Callable[[], Any], out: Outcome
+    call: Any, own_changes: Callable[[], dict[str, Any]], own_access: Callable[[], dict[str, Any]],
+    qty: Callable[[], Any], waiting: Callable[[], int], out: Outcome,
 ) -> dict[str, str]:
-    from p2p.platform import proposals, setting_changes, sod
+    import dataclasses
+
+    from p2p.platform import setting_changes
 
     results: dict[str, str] = {}
 
-    def reject(pid: int | None, who: str) -> None:
-        if pid:
-            call("post", f"/api/admin/proposals/{pid}/reject", {"reason": "E51 mutation"}, who)
-
-    # the proposer may approve their own change
-    saved_sod = sod.check_segregation
-    sod.check_segregation = lambda *a, **k: None
+    # the person a change is for may make it
+    saved_check = setting_changes._check
+    setting_changes._check = lambda *a, **k: dataclasses.replace(saved_check(*a, **k), person=None)  # type: ignore[assignment]
     try:
-        pid = proposed(call("put", "/api/setup/policies/supplier_ack_due_days", {"value": "3", "reason": "m"}, "admin"))
-        got = approve(pid, "admin").status_code if pid else None
-        results["the proposer may approve"] = "caught" if got == 200 else f"NOT caught ({got})"
+        before = own_access()
+        own_changes()
+        results["an administrator may change their own access"] = "caught" if own_access() != before else "NOT caught"
     finally:
-        sod.check_segregation = saved_sod
+        setting_changes._check = saved_check
 
-    # a change applies when it is proposed
+    # a change is recorded but waits (not applied)
     saved_submit = setting_changes.submit
 
-    def at_once(db_: Any, maker: Any, kind: str, args: dict[str, Any], reason: str, **kw: Any) -> dict[str, Any]:
-        r = saved_submit(db_, maker, kind, args, reason, **kw)
-        setting_changes.HANDLERS[kind][1](db_, maker, args, reason, True)
-        return r
+    def waits(db_: Any, maker: Any, kind: str, args: dict[str, Any], reason: str, **kw: Any) -> dict[str, Any]:
+        return {"status": "waiting", "proposal_id": 1}
 
-    setting_changes.submit = at_once
+    setting_changes.submit = waits  # type: ignore[assignment]
     try:
-        before = qty()
-        pid = proposed(call("put", "/api/setup/tolerances/qty_pct", {"value": "7", "reason": "m"}, "admin"))
-        results["a change applies before approval"] = "caught" if qty() != before else "NOT caught"
-        reject(pid, "admin2")
+        r = call("put", "/api/setup/tolerances/qty_pct", {"value": "7", "reason": "m"}, "admin")
+        results["a change waits instead of applying"] = (
+            "caught" if r.status_code != 200 or r.json().get("status") != "applied" or qty() != D("7") else "NOT caught"
+        )
     finally:
         setting_changes.submit = saved_submit
 
-    # the person a change is for may approve it
-    saved_guard = proposals.GUARDS[setting_changes.ACTION]
-    proposals.GUARDS[setting_changes.ACTION] = lambda *a: None
-    try:
-        verdict = own_access_refused(db, approve, own_pid, "admin2")
-        results["the person a change is for may approve it"] = "caught" if verdict is not True else "NOT caught"
-    finally:
-        proposals.GUARDS[setting_changes.ACTION] = saved_guard
-
-    # a change waits thirty days instead of seven
-    saved_expiry = setting_changes.EXPIRES_AFTER
-    setting_changes.EXPIRES_AFTER = timedelta(days=30)
-    try:
-        pid = proposed(
-            call("put", "/api/setup/policies/rfq_reminder_after_days", {"value": "3", "reason": "m"}, "admin")
-        )
-        results["a change waits thirty days"] = "caught" if seven_days(db, pid) != 7 else "NOT caught"
-        reject(pid, "admin2")
-    finally:
-        setting_changes.EXPIRES_AFTER = saved_expiry
     for name, verdict in results.items():
         if verdict != "caught":
             out.find("high", f"mutation '{name}' was not caught: the eval cannot tell this rule is broken")

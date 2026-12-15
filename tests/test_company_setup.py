@@ -855,6 +855,28 @@ def test_the_automation_table_lists_every_decision_and_locks_the_five_that_stay_
     assert rows["po.send"]["level"] == "propose"  # a buyer sends orders until the company says otherwise
 
 
+def test_an_award_cannot_be_set_to_act_alone_once_the_company_has_an_autopilot_policy_and_the_answer_says_why(
+    s: Setup,
+) -> None:
+    published = client.put(
+        "/api/setup/autopilot",
+        json={
+            "expected_revision": 1, "effective_from": TODAY.isoformat(), "reason": "Publish the policy", "enabled": False,
+            "trial_mode": False, "autopilot_limit": "50000.00", "daily_cap_count": 20, "daily_cap_value": "500000.00",
+            "undo_minutes": 120, "price_check_pct": "10", "duplicate_window_days": 14, "mrp_mode": "erp",
+            "request_mode": "local", "po_mode": "local", "receipt_mode": "local", "invoice_mode": "local",
+        },
+        headers=s.a,
+    )  # fmt: skip
+    assert published.status_code == 200, published.text
+
+    r = client.put("/api/setup/automation/rfq.award", json={"level": "auto", "reason": "Clear winners"}, headers=s.a)
+
+    assert r.status_code == 422
+    assert "live Autopilot decision" in r.json()["detail"]
+    assert s.changes("automation", "rfq.award") == []
+
+
 def test_a_decision_is_set_to_act_within_limits_and_the_gate_obeys_the_new_setting(s: Setup) -> None:
     gate = lambda value, conf: autonomy.gate(s.db, "rfq.award", value=D(value), confidence=conf)  # noqa: E731
     assert gate("1000", 1.0).allowed is False  # propose by default

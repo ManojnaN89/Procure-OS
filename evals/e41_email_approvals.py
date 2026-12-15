@@ -66,7 +66,7 @@ def run(ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
     from p2p.approvals import chasing, deputies, email_links, workflow
     from p2p.formulas.calendar import pin_today
     from p2p.main import app
-    from p2p.platform import crypto, mail, sod, tasks, tenants, worker
+    from p2p.platform import crypto, mail, sod, tasks, tenants, users, worker
 
     out = Outcome(True)
     e02_approvals.ROLES = lib.demo_company().approver_roles  # how the company names its chain roles, for the oracle
@@ -130,8 +130,8 @@ def run(ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
         )
         db.execute(
             text(
-                "insert into request_line (request_no, line_no, free_text, qty, est_price, status) "
-                "values (:no, 1, 'Eval part', 1, :v, 'open')"
+                "insert into request_line (request_no, line_no, free_text, qty, est_price, gl_code, status) "
+                "values (:no, 1, 'Eval part', 1, :v, '5410', 'open')"  # a line with no account never approves itself
             ),
             {"no": no, "v": value},
         )
@@ -149,7 +149,8 @@ def run(ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
     try:
         # 1. who approves: value edges, opex and capex, every requester; against the oracle from the raw rule table
         requesters = sorted(c for c in org if c in {r["user_code"] for r in rows("master", "user_role")})
-        values = [D("10000.00"), D("10000.01"), D("100000.00"), D("100000.01"), otp_limit, otp_limit + D("0.01")]
+        # the request rows of 1 Nov 2026 (REQ-01 v2): up to 50,000.00 approves itself, above it the Manager decides
+        values = [D("50000.00"), D("50000.01"), D("100000.00"), D("100000.01"), otp_limit, otp_limit + D("0.01")]
         routed = agree = 0
         made: list[tuple[str, str, Decimal, list[str]]] = []  # (request, requester, value, approvers in order)
         for value in values:
@@ -249,7 +250,7 @@ def run(ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
         )
         db.commit()
         holidays = {HOLIDAY}
-        no, who, value, chain = next(x for x in made if x[2] == D("10000.01"))
+        no, who, value, chain = next(x for x in made if x[2] == D("50000.01"))
         friday = datetime(2026, 11, 6, 15, 30, tzinfo=IST)
         db.execute(text("update approval_step set opened_at = :t where request_no = :n"), {"t": friday, "n": no})
         db.commit()
@@ -353,7 +354,7 @@ def run(ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
                 out.find("high", f"one-time code: {name} failed")
 
         # 5. reject and return from the link ask for a reason; the link works once; every decision is audited
-        free = [x for x in made if x[2] == D("10000.01") and x[0] not in (no, no2)][:2]
+        free = [x for x in made if x[2] == D("50000.01") and x[0] not in (no, no2)][:2]
         for (rno, _, _, rchain), action in zip(free, ("reject", "return"), strict=False):
             t = email_links.make(slug, rno, 1, 1, login_of[rchain[0]])
             bare = client.post(f"/approve/{t}", data={"action": action, "reason": "eval"}).status_code  # no code
@@ -374,18 +375,23 @@ def run(ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
             if (bare, done, again, audited) != (409, 200, 409, 1):
                 out.find("high", f"{action} by link: {(bare, done, again, audited)}, expected (409, 200, 409, 1)")
 
-        # 6. a deputy: the plant head names the purchase manager; the next request goes to the deputy
+        # 6. a deputy: the plant head (the Manager) names a colleague who has a login; the next request goes to the deputy
         head = loc["head_user"]
+        colleague = next(c for c in sorted(org) if c not in login_of and c != head and org[c]["email"])
+        own = f"{colleague.lower()}.{slug}@eval.example"  # the Apex Manager is the only approver with a login: give one more
+        db.execute(text("update org_user set email = :e where code = :c"), {"e": own, "c": colleague})
+        login_of[colleague] = users.create_user(slug, own, lib.PASSWORD, org[colleague]["name"], "Approver")
+        db.commit()
         deputy = next(c for c in login_of if c != head and c != org[head]["manager_code"])
         deputies.name_deputy(db, slug, login_of[head], deputy, lib.TODAY, lib.TODAY + timedelta(days=3), "eval leave")
         asker = next(c for c in requesters if c not in login_of)
-        dno = request(D("50000.00"), asker)
+        dno = request(D("50000.01"), asker)
         workflow.submit(db, slug, dno, sod.user(1), today=lib.TODAY)
         got_deputy = db.execute(text("select delegate from approval_step where request_no = :n"), {"n": dno}).scalar()
         if got_deputy != deputy:
             out.find("high", f"the deputy {deputy} did not get {dno} (delegate {got_deputy})")
     finally:
         mail.send_email = previous_send  # type: ignore[assignment]
-        pin_today(None)
+        pin_today(lib.TODAY)  # back to the run's pinned day (env.py), not the machine clock, for the evals after this one
         db.close()
     return out

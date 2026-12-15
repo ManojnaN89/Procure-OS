@@ -5,13 +5,15 @@ Independence: written from the block 4 spec (sections 5.2, 6.3 O2 and O2b, 7) an
 come from the oracle (`block4.Oracle`), the limit from `setting.csv` (`approval_otp_above`), the director from the
 profile's approver roles. Codes are read from the mail caught in this process.
 
-O2 on a fresh Apex reset: Q(500 kg, 905.00) gives 5,33,950.00 in PO-03 for the director; only she sees
+O2 on a fresh Apex reset with a purchase manager and a director (tiers.py): Q(600 kg, 905.00) is 5,43,000.00 before GST,
+6,40,740.00 with it, in PO-03 for the director (the bands compare the value before GST, owner 15 Dec; the code limit is on
+the total with GST); only she sees
 `approval.needs_code` true (code_above "500000.00"). Approving version 1 without a code is refused 409 and writes
 nothing; the purchase manager and the buyer cannot ask for her code; she asks (200, sent to director@, 10 minutes),
 again within 30 seconds is refused; the stored code is `po_approval` with ref `<po>:<version>:<round>:<step>`; a wrong
-code is refused and leaves the step waiting. O2b: the buyer cuts to 480 kg (version 2, 5,12,592.00, still PO-03): her
+code is refused and leaves the step waiting. O2b: the buyer cuts to 580 kg (version 2, 5,24,900.00 before GST, still PO-03): her
 version 1 code no longer approves ("ask for one"); a new code does: approved, `with_code` true, `otp.use` on
-`po_approval:<ref>`. A second Q(500) order is rejected by her without a code. A Q(120) order (1,28,148.00) needs none:
+`po_approval:<ref>`. A second Q(600) order is rejected by her without a code. A Q(120) order (1,28,148.00) needs none:
 `approval-code` is 409 "needs no code: it is not above Rs 5,00,000.00" and the purchase manager approves without one
 (`with_code` false). Ends with a tenant check (Brightwave's director cannot ask a code for Apex's order; no mail).
 Mutations: the code checked after the writes (the step approved on a wrong code); the code's ref without the version.
@@ -23,6 +25,7 @@ import block1 as b
 import block4 as k
 import env
 import lib
+import tiers
 from block1 import js
 from lib import Outcome
 
@@ -40,9 +43,12 @@ PREFIX = "e111"
 
 def run(ctx: Any) -> Outcome:
     env.forget_tenants(PREFIX)
+    b.DEMO_AUTOPILOT = False  # written for the person-confirmed flow: the Autopilot of the demo company is off
     try:
-        return _run(ctx)
+        with tiers.apex_with_tiers():  # the director and purchase manager above the buyer (Apex has one Manager)
+            return _run(ctx)
     finally:
+        b.DEMO_AUTOPILOT = True
         env.forget_tenants(PREFIX)
 
 
@@ -60,7 +66,8 @@ def _run(ctx: Any) -> Outcome:
         bw = k.Co("brightwave", PREFIX, client, box)
         apex = k.Co("apex", PREFIX, client, box)
         start = apex.mark()
-        oracle = k.Oracle(apex)
+        oracle = _Oracle(apex)
+        oracle.role_map.update({role: (source, value) for role, source, value in tiers.CHAIN_ROLES})  # the tiers' chain roles
         m = k.Mutations()
         truth: list[dict[str, Any]] = []
         big = _o2(out, check, apex, oracle, m, truth)
@@ -82,6 +89,16 @@ def _run(ctx: Any) -> Outcome:
     return out
 
 
+class _Oracle(k.Oracle):
+    """The bands compare the value before GST (owner, 15 Dec 2026); the code limit stays on the total with GST."""
+
+    def snap(self, version: int, qty: Any, price: Any, need_by: Any, supplier: str, item: str = k.WIRE) -> k.Snap:
+        a = self.amounts(item, qty, price, supplier)
+        row = self.band(a["taxable"])
+        return k.Snap(version, k.D(qty), k.D(price), need_by, a["total"], self.band_max(a["taxable"]), row["rule_code"],
+                      supplier)  # fmt: skip
+
+
 def _ref(co: k.Co, po: str) -> tuple[str, dict[str, Any]]:
     """The spec's ref for the open step, from the order's own version, round and step."""
     pend = co.open_steps(po)
@@ -91,14 +108,14 @@ def _ref(co: k.Co, po: str) -> tuple[str, dict[str, Any]]:
 
 
 def _o2(out: Outcome, check: b.Checker, co: k.Co, oracle: k.Oracle, m: k.Mutations, truth: list) -> str:
-    po = co.quotation_order(check, 500, "905.00", "O2")
+    po = co.quotation_order(check, 600, "905.00", "O2")
     if not po:
         return ""
     supplier = str(co.po_row(po).get("supplier_code"))
     director, pm, buyer = oracle.person("director"), oracle.person("purchase_manager"), co.buyer()
-    v1 = oracle.snap(1, 500, "905.00", k.NEED_BY, supplier)
-    k.check_amounts(check, co, oracle, po, 500, "905.00", "O2 v1")
-    rule, who = oracle.approver(v1.total)
+    v1 = oracle.snap(1, 600, "905.00", k.NEED_BY, supplier)
+    k.check_amounts(check, co, oracle, po, 600, "905.00", "O2 v1")
+    rule, who = oracle.approver(oracle.amounts(k.WIRE, 600, "905.00", supplier)["taxable"])
     row = co.po_row(po)
     pend = co.open_steps(po)
     check(row.get("rule_code") == rule and who == director and len(pend) == 1 and co.code_of(pend[0].get("approver")) == director
@@ -111,7 +128,7 @@ def _o2(out: Outcome, check: b.Checker, co: k.Co, oracle: k.Oracle, m: k.Mutatio
         if person == director:
             check(k.D(seen.get("code_above")) == oracle.code_limit(), f"O2: code_above {seen.get('code_above')}, expected "
                   f"{oracle.code_limit()}", "medium")  # fmt: skip
-    truth.append(k.truth_row("O2", v1, oracle, approver=director))
+    truth.append(k.truth_row("O2", v1, oracle))  # no approver: the truth file names the four-role Apex's own
 
     # no code: refused, nothing written
     co.headers(director)
@@ -156,15 +173,15 @@ def _o2(out: Outcome, check: b.Checker, co: k.Co, oracle: k.Oracle, m: k.Mutatio
               f"O2: a wrong code answered {r.status_code}; state {before} -> {k.state_of(co, po)}; expected 409, nothing "
               "written")  # fmt: skip
 
-    # O2b: the buyer cuts to 480 kg; the version 1 code no longer approves
-    r = co.revise(po, qty=480)
-    v2 = oracle.snap(2, 480, "905.00", k.NEED_BY, supplier)
-    k.check_amounts(check, co, oracle, po, 480, "905.00", "O2b v2")
+    # O2b: the buyer cuts to 580 kg; the version 1 code no longer approves
+    r = co.revise(po, qty=580)
+    v2 = oracle.snap(2, 580, "905.00", k.NEED_BY, supplier)
+    k.check_amounts(check, co, oracle, po, 580, "905.00", "O2b v2")
     ref2, st2 = _ref(co, po)
-    check(r.status_code == 200 and oracle.band(v2.total)["rule_code"] == rule and co.code_of(st2.get("approver")) == director
+    check(r.status_code == 200 and oracle.band(oracle.amounts(k.WIRE, 580, "905.00", supplier)["taxable"])["rule_code"] == rule and co.code_of(st2.get("approver")) == director
           and st2.get("version") == 2,
           f"O2b: after the cut {r.status_code}; open step {st2}; expected the director with version 2 ({rule})")  # fmt: skip
-    truth.append(k.truth_row("O2b", v2, oracle, approver=director, reasons=[]))
+    truth.append(k.truth_row("O2b", v2, oracle, reasons=[]))
     if c1:
         before = k.state_of(co, po)
         r = co.approve_po(director, po, 2, c1)
@@ -197,7 +214,7 @@ def _o2(out: Outcome, check: b.Checker, co: k.Co, oracle: k.Oracle, m: k.Mutatio
 
 
 def _reject_without_code(check: b.Checker, co: k.Co, oracle: k.Oracle) -> str:
-    po = co.quotation_order(check, 500, "905.00", "O2 reject")
+    po = co.quotation_order(check, 600, "905.00", "O2 reject")
     if not po:
         return ""
     director = oracle.person("director")
@@ -229,7 +246,7 @@ def _below_limit(check: b.Checker, co: k.Co, oracle: k.Oracle, truth: list) -> s
         a = co.audits("po.approve", po, mark)
         check(bool(a) and a[-1]["after"].get("with_code") is False, f"O2: audit po.approve after "
               f"{a[-1]['after'] if a else None}; expected with_code false")  # fmt: skip
-    truth.append(k.truth_row("O2", v1, oracle, approver=pm))
+    truth.append(k.truth_row("O2", v1, oracle))
     return po
 
 

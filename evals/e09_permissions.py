@@ -10,12 +10,22 @@ REQUIREMENT = "Rule 7 and the plan: requester, buyer, approver and administrator
 
 ROLES = ["Admin", "Requester", "Buyer", "Approver", "Store", "Quality", "AP", "Finance"]
 
+# The company is Apex, whose profile (`role_permissions`, `role_templates` in company.yaml; the four-role roster) gives the
+# Buyer the request and order approvals of its own band and Finance the AP desk, goods receipt and the supplier document check.
+BUYER_ASKS = {"Requester", "Buyer"}  # request.create
+BUYER_DECIDES = {"Approver", "Buyer"}  # request.approve and po.approve
+AP_DESK = {"AP", "Finance"}  # Finance holds the AP duties (role template AP)
+GOODS_DESK = {"Store", "Finance"}  # grn.create is Finance's too
+# A request's submit is gated by the requests screen; "the owner or a buyer" is checked on the record, so an unknown number
+# answers 404 to every role that sees requests.
+SEES_REQUESTS = {"Admin", "Requester", "Buyer", "Approver", "Store", "Quality"}
+
 # (method, path, body, the roles the plan lets do it). Identifiers do not exist: the permission check comes first, so a
 # role that is allowed gets 404, 409 or 422 and a role that is not gets 403.
 MATRIX = [
     ("POST", "/api/replenishment/run", {}, {"Buyer"}),
-    ("POST", "/api/requisitions", {"lines": [{"item_code": "A", "qty": "1"}], "need_by": "2026-11-20"}, {"Requester"}),
-    ("POST", "/api/requisitions/NOPE/copy", {}, {"Requester"}),
+    ("POST", "/api/requisitions", {"lines": [{"item_code": "A", "qty": "1"}], "need_by": "2026-11-20"}, BUYER_ASKS),
+    ("POST", "/api/requisitions/NOPE/copy", {}, BUYER_ASKS),
     ("POST", "/api/inventory/issue", {"item_code": "A", "location": "WH", "qty": "1"}, {"Store"}),
     (
         "POST",
@@ -23,11 +33,11 @@ MATRIX = [
         {"item_code": "A", "location": "WH", "counted_qty": "1", "reason": "x"},
         {"Store"},
     ),
-    ("POST", "/api/requisitions/NOPE/submit", None, {"Requester", "Buyer"}),
-    ("POST", "/api/requisitions/NOPE/approve", {}, {"Approver"}),
-    ("POST", "/api/requisitions/bulk-approve", {"requests": ["NOPE"]}, {"Approver"}),
-    ("POST", "/api/requisitions/NOPE/reject", {"reason": "x"}, {"Approver"}),
-    ("POST", "/api/requisitions/NOPE/return", {"reason": "x"}, {"Approver"}),
+    ("POST", "/api/requisitions/NOPE/submit", None, SEES_REQUESTS),
+    ("POST", "/api/requisitions/NOPE/approve", {}, BUYER_DECIDES),
+    ("POST", "/api/requisitions/bulk-approve", {"requests": ["NOPE"]}, BUYER_DECIDES),
+    ("POST", "/api/requisitions/NOPE/reject", {"reason": "x"}, BUYER_DECIDES),
+    ("POST", "/api/requisitions/NOPE/return", {"reason": "x"}, BUYER_DECIDES),
     ("POST", "/api/requisitions/NOPE/source", None, {"Buyer"}),
     ("POST", "/api/rfqs/NOPE/quotes", {"supplier_code": "S", "lines": []}, {"Buyer"}),
     ("POST", "/api/rfqs/NOPE/award", {"choices": {}}, {"Buyer"}),
@@ -45,42 +55,42 @@ MATRIX = [
      {"Finance"}),  # fmt: skip
     ("POST", "/api/close/periods/2026-11/close", {"reason": "x"}, {"Finance"}),
     ("POST", "/api/reconciliation/bank-lines/999999/not-ours", {"reason": "x"}, {"Finance"}),
-    ("POST", "/api/reconciliation/vendor-statements/999/lines/1/resolve", {"note": "x"}, {"AP"}),
+    ("POST", "/api/reconciliation/vendor-statements/999/lines/1/resolve", {"note": "x"}, AP_DESK),
     ("POST", "/api/purchase-orders/NOPE/revise", {"reason": "x", "lines": [{"line_no": 1, "qty": "1"}]}, {"Buyer"}),
-    ("POST", "/api/purchase-orders/NOPE/receive", {"lines": [{"line_no": 1, "qty_received": "1"}]}, {"Store"}),
+    ("POST", "/api/purchase-orders/NOPE/receive", {"lines": [{"line_no": 1, "qty_received": "1"}]}, GOODS_DESK),
     (
         "POST",
         "/api/receipts/NOPE/inspect",
         {"lines": [{"line_no": 1, "qty_accepted": "1", "qty_rejected": "0"}]},
         {"Store", "Quality"},  # block 9 (spec 9.1, 10.1): grn.inspect is Quality's and Store's
     ),
-    ("POST", "/api/receipts/NOPE/reverse", {"reason": "x"}, {"Store"}),
-    ("POST", "/api/returns", {"reason": "x", "lines": []}, {"Store"}),
-    ("POST", "/api/returns/NOPE/dispatch", {"challan": "x", "vehicle": "y"}, {"Store"}),
+    ("POST", "/api/receipts/NOPE/reverse", {"reason": "x"}, GOODS_DESK),
+    ("POST", "/api/returns", {"reason": "x", "lines": []}, GOODS_DESK),
+    ("POST", "/api/returns/NOPE/dispatch", {"challan": "x", "vehicle": "y"}, GOODS_DESK),
     ("POST", "/api/returns/NOPE/outcome", {"lines": {"1": "replace"}}, {"Buyer"}),
-    ("POST", "/api/returns/NOPE/cancel", {"reason": "x"}, {"Store"}),
+    ("POST", "/api/returns/NOPE/cancel", {"reason": "x"}, GOODS_DESK),
     ("POST", "/api/receipt-excess/1/accept", {"version": 1, "reason": "x"}, {"Buyer"}),
     ("POST", "/api/receipt-excess/1/return", {"reason": "x"}, {"Buyer"}),
     ("POST", "/api/inventory/holds/1/scrap", {"qty": "1", "reason": "x"}, {"Store", "Quality"}),
-    ("POST", "/api/invoices", {"supplier_code": "S", "number": "N", "date": "2026-11-06", "lines": []}, {"AP"}),
-    ("POST", "/api/invoices/NOPE/rematch", None, {"AP"}),
-    ("POST", "/api/invoices/NOPE/release", {"reason": "x"}, {"AP"}),
-    ("POST", "/api/invoices/NOPE/cancel", {"reason": "x"}, {"AP"}),
+    ("POST", "/api/invoices", {"supplier_code": "S", "number": "N", "date": "2026-11-06", "lines": []}, AP_DESK),
+    ("POST", "/api/invoices/NOPE/rematch", None, AP_DESK),
+    ("POST", "/api/invoices/NOPE/release", {"reason": "x"}, AP_DESK),
+    ("POST", "/api/invoices/NOPE/cancel", {"reason": "x"}, AP_DESK),
     ("POST", "/api/payment-runs", {"run_date": "2026-11-06"}, {"Finance"}),
     ("POST", "/api/payment-runs/NOPE/file", None, {"Finance"}),
     ("POST", "/api/tds/confirm", {"ids": []}, {"Finance"}),
     ("GET", "/api/tds?status=proposed", None, {"Finance"}),
     ("POST", "/api/purchase-orders/NOPE/advance", {"reason": "x"}, {"Finance", "Buyer"}),
     ("POST", "/api/advances/999999/recover", {"reason": "x"}, {"Finance", "Buyer"}),
-    ("POST", "/api/debit-notes", {"supplier": "NOPE", "taxable": "1", "reason": "x"}, {"AP"}),
+    ("POST", "/api/debit-notes", {"supplier": "NOPE", "taxable": "1", "reason": "x"}, AP_DESK),
     ("POST", "/api/payment-runs/statement", {"csv": "date,narration,debit\n2026-11-06,x,1\n"}, {"Finance"}),
-    ("POST", "/api/reconciliation/vendor-statements?supplier=NOPE", None, {"AP"}),
+    ("POST", "/api/reconciliation/vendor-statements?supplier=NOPE", None, AP_DESK),
     ("POST", "/api/reconciliation/bank-lines/999999/confirm", {"payment": "NOPE"}, {"Finance"}),
     ("POST", "/api/vendors", {"legal_name": "x"}, {"Buyer", "Approver"}),
     ("PUT", "/api/vendors/NOPE", {"trade_name": "x"}, {"Buyer", "Approver"}),
     ("POST", "/api/vendors/NOPE/bank", {"account_no": "1", "ifsc": "x"}, {"Buyer", "Approver"}),
     ("POST", "/api/vendors/NOPE/documents", {"type": "pan"}, {"Buyer", "Approver"}),
-    ("POST", "/api/vendors/NOPE/documents/1/verify", {}, {"Approver"}),
+    ("POST", "/api/vendors/NOPE/documents/1/verify", {}, {"Approver", "Finance"}),  # supplier.verify_docs: Finance checks suppliers too
     ("POST", "/api/contracts", {"supplier_code": "S", "valid_from": "2026-11-01"}, {"Buyer", "Approver"}),
     ("POST", "/api/contracts/NOPE/prices", {"item_code": "A", "price": "1"}, {"Buyer", "Approver"}),
     ("POST", "/api/contracts/NOPE/activate", {}, {"Approver"}),
@@ -93,16 +103,16 @@ MATRIX = [
     ("POST", "/api/material-requests/NOPE/issue", {}, {"Store"}),
     ("POST", "/api/material-requests/NOPE/cancel", {"reason": "x"}, {"Store"}),
     ("POST", "/api/supplier-agent/chase", {}, {"Buyer"}),
-    ("POST", "/api/unordered-receipts", {}, {"Store"}),
+    ("POST", "/api/unordered-receipts", {}, GOODS_DESK),
     ("POST", "/api/unordered-receipts/NOPE/approve", {}, {"Approver"}),
     ("POST", "/api/unordered-receipts/NOPE/reject", {"reason": "x"}, {"Approver"}),
     ("POST", "/api/unordered-receipts/NOPE/order", {"unit_price": "1"}, {"Buyer"}),
-    ("POST", "/api/unordered-receipts/NOPE/receive", None, {"Store"}),
-    ("POST", "/api/unordered-receipts/NOPE/returned", {}, {"Store"}),
-    ("POST", "/api/invoice-drafts/1/confirm", {}, {"AP"}),
-    ("POST", "/api/invoice-drafts/1/dismiss", {}, {"AP"}),
-    ("POST", "/api/purchase-orders/NOPE/approve", {}, {"Approver"}),
-    ("POST", "/api/purchase-orders/NOPE/reject", {"reason": "x"}, {"Approver"}),
+    ("POST", "/api/unordered-receipts/NOPE/receive", None, GOODS_DESK),
+    ("POST", "/api/unordered-receipts/NOPE/returned", {}, GOODS_DESK),
+    ("POST", "/api/invoice-drafts/1/confirm", {}, AP_DESK),
+    ("POST", "/api/invoice-drafts/1/dismiss", {}, AP_DESK),
+    ("POST", "/api/purchase-orders/NOPE/approve", {}, BUYER_DECIDES),
+    ("POST", "/api/purchase-orders/NOPE/reject", {"reason": "x"}, BUYER_DECIDES),
     ("POST", "/api/vendors/NOPE/status", {"to": "active", "reason": "x"}, {"Buyer", "Approver"}),
     ("POST", "/api/settings", {"stale_requisition_days": "5"}, {"Admin"}),
     ("GET", "/api/admin/audit", None, {"Admin"}),
@@ -131,14 +141,14 @@ READERS = {
     # the screen is refused, not served the company's data.
     "/api/rfqs": {"Admin", "Buyer", "Approver"},
     "/api/purchase-orders": {"Admin", "Buyer", "Approver", "Store", "AP", "Finance"},
-    "/api/receipts": {"Admin", "Buyer", "Store", "Quality"},
+    "/api/receipts": {"Admin", "Buyer", "Store", "Quality", "Finance"},  # Finance books goods too (grn.create)
     "/api/control-tower": {"Admin", "Buyer", "Approver", "Finance"},
     "/api/kpis": {"Admin", "Buyer", "Approver", "Finance"},
-    "/api/receiving/waiting": {"Admin", "Buyer", "Store", "Quality"},
+    "/api/receiving/waiting": {"Admin", "Buyer", "Store", "Quality", "Finance"},
     "/api/vendors": {"Admin", "Buyer", "Approver", "AP", "Finance"},
-    "/api/trail": {"Admin", "Approver", "Finance"},
+    "/api/trail": {"Admin", "Approver", "Finance", "Buyer"},  # the trail card is on the Buyer's request, RFQ and order pages
     "/api/requisitions": {"Admin", "Requester", "Buyer", "Approver", "Store", "Quality"},
-    "/api/inventory": {"Admin", "Requester", "Buyer", "Approver", "Store", "Quality"},
+    "/api/inventory": {"Admin", "Requester", "Buyer", "Approver", "Store", "Quality", "Finance"},
     "/api/export/requests": {"Admin", "Requester", "Buyer", "Approver", "Store", "Quality"},
 }
 

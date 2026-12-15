@@ -57,7 +57,7 @@ def run(ctx) -> Outcome:
         )
     ).all()
 
-    # the company changes its rules: version 3 of every request rule starts tomorrow, with a different chain and band
+    # the company changes its rules: version 3 of every request rule starts tomorrow, with a different chain (Finance: Apex has no director)
     switch = date(2026, 11, 7)
     for r in (
         db.execute(text("select * from approval_rule where document = 'request' and effective_to is null"))
@@ -70,13 +70,17 @@ def run(ctx) -> Outcome:
         )
         db.execute(
             text(
-                "insert into approval_rule (rule_code, document, min_value, max_value, category_code, department_code, spend_type, approver_chain, version, effective_from) "
-                "values (:c, 'request', :lo, :hi, 'ANY', 'ANY', :s, 'director', :v, :f)"
+                "insert into approval_rule (rule_code, document, min_value, max_value, category_code, department_code, location_code, spend_type, approver_chain, version, effective_from) "
+                "values (:c, 'request', :lo, :hi, :cat, :dep, :loc, :s, 'finance', :v, :f)"
             ),
             {
                 "c": r["rule_code"],
                 "lo": r["min_value"],
                 "hi": r["max_value"],
+                # a department's own rows (REQ-B1) keep their scope; flattening them to ANY would make two rows fit one request
+                "cat": r["category_code"],
+                "dep": r["department_code"],
+                "loc": r["location_code"],
                 "s": r["spend_type"],
                 "v": r["version"] + 1,
                 "f": switch,
