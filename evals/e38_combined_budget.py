@@ -7,6 +7,7 @@ from collections import defaultdict
 from datetime import date, timedelta
 from decimal import Decimal
 
+import budget_oracle
 import lib
 import material_intake
 from e37_material_requests import contract_price, on_hand_at_cutoff
@@ -122,7 +123,7 @@ def budget_months(gl: str, holder: dict[str, str]) -> Decimal:
             D(r["amount"])
             for r in rows("master", "budget")
             if r["gl_code"] == gl
-            and start <= r["period"] <= lib.TODAY.strftime("%Y-%m")
+            and start <= r["period"] <= budget_oracle.last_period(setting("budget_period", "month"), lib.TODAY)
             and all(r.get(k, "") == v for k, v in holder.items())
         ),
         D(0),
@@ -149,7 +150,7 @@ def run(ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
     if not (lib.DATASET / "inputs" / "production_order.csv").is_file():
         out.notes.append(f"{lib.DATASET.name} has no production orders: nothing to check")
         return out
-    world = lib.build_world("e38")
+    world = lib.go_live(lib.build_world("e38"))
     db = world.db
     client = TestClient(app)
     store = world.headers("Store")

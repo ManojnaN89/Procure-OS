@@ -3,6 +3,7 @@ a stocked item is spent when it is accepted at receipt (accepted quantity x orde
 else when its invoice is paid (the line's taxable value); an invoice's freight and packing less a discount taken when it
 is paid. Shared by E21, E26 and E30."""
 
+from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
 from sqlalchemy import text
@@ -46,3 +47,13 @@ def at_payment(db: Session, invoice_no: str | None = None) -> Decimal:
         {"n": invoice_no},
     ).scalar_one()
     return Decimal(lines) + Decimal(charges)
+
+
+def last_period(basis: str, today: date) -> str:
+    """The last month a budget check counts on a day (decision 12): the budget runs from 1 April to the end of this month,
+    this financial quarter (Jun, Sep, Dec, Mar) or the financial year (Mar), as the company's `budget_period` says."""
+    if basis == "year":
+        return f"{today.year + (today.month >= 4)}-03"
+    if basis == "quarter":
+        return f"{today.year}-{(today.month - 1) // 3 * 3 + 3:02d}"
+    return f"{today.year}-{today.month:02d}"

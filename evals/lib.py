@@ -204,6 +204,16 @@ def build_world(prefix: str = "ev", *, with_stock: bool = True, dataset: Path = 
     return World(name, db, logins, emails, org_logins, round(time.monotonic() - started, 2))
 
 
+def go_live(world: World) -> World:
+    """Demand files load only at cutover or after go-live (D-04): a bare eval company goes live as a demo company does."""
+    from p2p.platform import audit, company_state
+
+    company_state.move(
+        world.slug, "live", actor=audit.SYSTEM, reason="eval company made from its dataset", path="demo"
+    )
+    return world
+
+
 @contextlib.contextmanager
 def owner_session(slug: str) -> Iterator[Session]:
     """A session on a company's database as its owner (the app never signs in as the owner): for an eval that does what
