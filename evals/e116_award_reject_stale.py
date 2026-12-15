@@ -40,9 +40,13 @@ REASON = "Check SUP-003's delivery record"
 
 def run(ctx: Any) -> Outcome:
     env.forget_tenants(PREFIX)
+    b.DEMO_AUTOPILOT = False  # written for the person-confirmed flow: the Autopilot of the demo company is off
+    b.DEMO_TIERS = True  # it needs a Purchase Manager and a Director above the buyer (tiers.py): Apex has one Manager
     try:
         return _run(ctx)
     finally:
+        b.DEMO_AUTOPILOT = True
+        b.DEMO_TIERS = False
         f.pin(lib.TODAY)
         env.forget_tenants(PREFIX)
 
@@ -168,7 +172,7 @@ def _p2(
     check(r.status_code == 202 and js(r).get("status") == "award_proposed", f"P2: the second selection answered "
           f"{r.status_code} {r.text[:200]}")  # fmt: skip
     want = oracle.award_value([(f.WIRE, 900, "895.00")], "SUP-003", f.LOC)
-    rule, approver = oracle.award_approver(want["total"], buyer)
+    rule, approver = oracle.award_approver(want["taxable"], buyer)  # the band compares the value before GST
     f.self_check(check, oracle, "P2", want, rule, approver)
     f.check_decision(check, co, rfq, want, rule, approver, "P2 round 2", round_no=2)
     truth.append({"scenario": "P2", "line": "1", "item": f.WIRE, "qty": 900, "supplier": "SUP-003", "net_price": "895.00",
