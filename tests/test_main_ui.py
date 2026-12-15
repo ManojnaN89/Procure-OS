@@ -12,7 +12,16 @@ import pytest
 from playwright.sync_api import Locator, Page, Route, expect
 from sqlalchemy import text
 from sqlalchemy.orm import Session
-from test_web_shell import PASSWORD, URL, Company, browser, company, server, shot  # noqa: F401 - fixtures
+from test_web_shell import (  # noqa: F401 - fixtures
+    PASSWORD,
+    URL,
+    Company,
+    browser,
+    company,
+    server,
+    shot,
+    wait_for_app,
+)
 
 from p2p.formulas.calendar import business_today
 from p2p.platform import demo, routing, tenants, users
@@ -347,6 +356,7 @@ def sign_in(page: Page, email: str, password: str = PASSWORD, *, base_url: str =
     refused = page.locator("#loginError").filter(has_text=re.compile(r"\S"))
     expect(named.or_(refused)).to_have_count(1)
     assert refused.count() == 0, f"the login was refused: {refused.text_content()}"
+    wait_for_app(page)
 
 
 def pick_request_item(page: Page, code: str) -> None:
@@ -673,6 +683,7 @@ def test_the_theme_switches_to_dark_and_is_remembered(company: Company, browser:
     colour = page.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--color-surface').trim()")
     assert colour.lower() not in ("#ffffff", "#fff"), "dark theme did not change the surface"
     page.reload()
+    wait_for_app(page)
     expect(page.locator("html")).to_have_attribute("data-theme", "dark")  # remembered across a reload
     page.locator("#userMenuBtn").click()
     page.locator("#themeBtn").click()

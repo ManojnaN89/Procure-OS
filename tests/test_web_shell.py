@@ -156,6 +156,12 @@ def open_page(browser: Any, size: dict[str, int]) -> Page:
     return page
 
 
+def wait_for_app(page: Page) -> None:
+    """The name in the corner shows before the top bar's menus and the assistant are wired (the app loads its settings
+    in between), so a click straight after it can do nothing on a slow machine: wait for the last of them."""
+    page.wait_for_function("typeof FloatingAssistant !== 'undefined' && !!FloatingAssistant.ask")
+
+
 def sign_in(page: Page, email: str) -> None:
     page.goto(URL)
     page.locator("#loginEmail").fill(email)
@@ -163,6 +169,7 @@ def sign_in(page: Page, email: str) -> None:
     page.locator("#loginButton").click()
     expect(page.locator(".user-badge .who")).to_have_text(re.compile(r"\S"))
     expect(page.locator("#loginOverlay")).to_be_hidden()
+    wait_for_app(page)
 
 
 def no_sideways_scroll(page: Page) -> bool:
