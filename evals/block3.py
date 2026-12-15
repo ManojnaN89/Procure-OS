@@ -1140,12 +1140,21 @@ class Co3(s2.Co):
                 owned.execute(text("update org_setting set value = '999999999.00' where key = 'payment_run_otp_above'"))
                 owned.commit()
             try:
-                self.call(self.director(), "POST", f"/api/payment-runs/{run}/approve", {"code": None})
+                # the run waits for the person its rule names for the day (Finance alone in November, then the Manager
+                # above Rs 5,00,000): the top approver first, else Finance
+                for approver in (self.director(), self.finance()):
+                    approved = self.call(approver, "POST", f"/api/payment-runs/{run}/approve", {"code": None})
+                    if approved.status_code == 409 and "one-time code" in approved.text:  # asked for, read from the mail
+                        approved = self.call(approver, "POST", f"/api/payment-runs/{run}/approve",
+                                             {"code": self._emailed_code(approver, run)})  # fmt: skip
+                    if approved.status_code == 200:
+                        break
             finally:
                 with lib.owner_session(self.slug) as owned:
                     owned.execute(text("update org_setting set value = '0.00' where key = 'payment_run_otp_above'"))
                     owned.commit()
-            self.call(self.finance(), "POST", f"/api/payment-runs/{run}/file", {})
+            filed = self.call(self.finance(), "POST", f"/api/payment-runs/{run}/file", {})
+            self.pay_steps = f"approve {approved.status_code} {approved.text[:160]}; file {filed.status_code} {filed.text[:160]}"
             pays = self.q("select no, amount from payment where run_no = :r order by no", r=run)
             rows = ["date,utr,narration,debit,credit"]
             for n, (pay_no, amount) in enumerate(pays, start=1):
@@ -1153,6 +1162,22 @@ class Co3(s2.Co):
             done = self.call(self.finance(), "POST", "/api/payment-runs/statement", {"csv": "\n".join(rows) + "\n"})
             self.work()
         return str(run) if done.status_code == 200 else f"{run}: {done.status_code} {done.text[:200]}"
+
+    def _emailed_code(self, person: str, run: str) -> str | None:
+        """The one-time code a payment run's approver is emailed (the evals have no mailbox: the mail is caught)."""
+        import re
+
+        from p2p.platform import mail
+
+        box = getattr(mail.send_email, "__self__", None)
+        if self.call(person, "POST", f"/api/payment-runs/{run}/code", {}).status_code != 200 or box is None:
+            return None
+        to = str(self.people[person]["email"]).lower()
+        for m in reversed(box.sent):
+            found = re.search(r"\b(\d{6})\b", str(m.get("body") or ""))
+            if str(m.get("to", "")).lower() == to and found:
+                return found.group(1)
+        return None
 
     def service_order(self, check: b.Checker, label: str, on: date) -> tuple[str, str, int] | None:
         """SV-01 (test bench calibration, GL 5240) for CC-MNT, bought directly from SUP-006 at its standard price, the order
