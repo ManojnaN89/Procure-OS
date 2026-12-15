@@ -16,7 +16,7 @@ from p2p.formulas.calendar import IST
 from p2p.formulas.money import format_inr, round_money
 from p2p.formulas.orders import net_unit_price
 from p2p.orders import quotes
-from p2p.platform import audit, emails, permissions, public_url, signing
+from p2p.platform import audit, emails, permissions, public_url, signing, tasks
 from p2p.platform.sod import Actor
 from p2p.sourcing import negotiation_terms as terms_of
 from p2p.sourcing import notes
@@ -27,6 +27,7 @@ REVISE = re.compile(
     r"(?:\s+delivery\s+(?P<delivery>\d{1,3})\s*days?)?(?:\s+payment\s+(?P<payment>\d{1,3})\s*days?)?",
     re.IGNORECASE,
 )
+SENDER_TASK = "quote_sender_check"  # the buyer's task for an emailed answer the server could not confirm (replies.py)
 ROUND_SUBJECT = re.compile(r"\[Counter-offer round ([1-9][0-9]{0,7})\]", re.IGNORECASE)
 
 
@@ -422,10 +423,14 @@ def respond(
     # Read again under the RFQ lock so two replies cannot create two revisions.
     offer = db.execute(text("select * from rfq_counter_offer where id = :i"), {"i": offer_id}).mappings().one()
     today = received_on or now.astimezone(IST).date()
+    replaces_held = False
     if offer["response"] is not None:
         if email_id is not None and offer["response_email_id"] == email_id:
             return str(offer["response_quote_no"]) if offer["response_quote_no"] else None
-        raise NegotiationError("This counter-offer already has a response.")
+        # an answer held only because its sender could not be confirmed does not use up the supplier's one answer
+        replaces_held = not unverified and held_unverified(offer)
+        if not replaces_held:
+            raise NegotiationError("This counter-offer already has a response.")
     late = today > offer["reply_by"]
     if late and entry is None:
         raise NegotiationError("This counter-offer has expired. Ask the buyer to open another round.")
@@ -459,6 +464,11 @@ def respond(
         raise NegotiationError(
             "Say why the higher price is taken: a supplier's price rise needs the buyer's reason.", 422
         )
+    if replaces_held:
+        reopen(
+            db, no, offer, actor, "rfq.counter_offer.unverified_answer_replaced",
+            "Replaced by the supplier's own answer" + (f" (email {email_id})" if email_id else ""),
+        )  # fmt: skip
     if entry is None and (asked_terms is not None or rises or unverified):
         # the buyer decides before anything enters the comparison; the supplier's earlier quote stays the standing one
         _hold(db, no, dict(offer), answer, prices, asked_terms, rises, unverified, actor, now, email_id)
@@ -489,6 +499,31 @@ def respond(
         | ({"entered_by_buyer": True, "after_deadline": late, "how": entry.how, "note": entry.note} if entry else {}),
     )
     return quote_no
+
+
+def held_unverified(offer: Mapping[Any, Any]) -> bool:
+    """The offer's answer is held only because its sender could not be confirmed, and the buyer has not decided on it."""
+    held = offer["proposed_terms"]
+    return offer["response"] is not None and bool(held and held.get("unverified")) and offer["terms_decision"] is None
+
+
+def reopen(db: Session, no: str, offer: Mapping[Any, Any], actor: Actor, action: str, reason: str) -> None:
+    """Set an unverified held answer aside so the offer takes the supplier's answer again. Nothing from it ever entered
+    the comparison; the audit row keeps what it said and the buyer's task about it ends."""
+    db.execute(
+        text(
+            "update rfq_counter_offer set response = null, responded_at = null, proposed_terms = null, "
+            "response_email_id = null, terms_decision = null where id = :i"
+        ),
+        {"i": offer["id"]},
+    )
+    audit.record(
+        db, actor, action, "rfq", no, reason=reason,
+        after={"id": offer["id"], "round": offer["round"], "supplier": offer["supplier_code"],
+               "set_aside": offer["proposed_terms"], "email": offer["response_email_id"]},
+    )  # fmt: skip
+    if offer["response_email_id"] is not None:
+        tasks.close(db, SENDER_TASK, {"rfq_no": no, "email_id": offer["response_email_id"]}, actor, reason)
 
 
 def _terms_asked(
