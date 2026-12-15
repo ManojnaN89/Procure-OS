@@ -56,6 +56,8 @@ _GSTIN = re.compile(r"(?<![A-Za-z0-9])\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]",
 _CIN = re.compile(r"(?<![A-Za-z0-9])[LU]\d{5}[A-Z]{2}\d{4}[A-Z]{3}\d{6}(?![A-Za-z0-9])", re.I)
 _PAN = re.compile(r"(?<![A-Za-z0-9])[A-Z]{5}\d{4}[A-Z](?![A-Za-z0-9])", re.I)
 _TAN = re.compile(r"(?i)\btan\b[\s:#.\-]*([A-Z]{4}\d{5}[A-Z])(?![A-Za-z0-9])")
+# UDYAM-MH-26-0000123: state letters, two digits, seven digits, with any separator (or none) between the parts
+_UDYAM = re.compile(r"(?<![A-Za-z0-9])UDYAM[\s\-_./]*[A-Z]{2}[\s\-_./]*\d{2}[\s\-_./]*\d{7}(?!\d)", re.I)
 _IFSC = re.compile(r"(?<![A-Za-z0-9])[A-Z]{4}0[A-Z0-9]{6}(?![A-Za-z0-9])", re.I)
 _AADHAAR_SPACED = re.compile(r"(?<!\d)[2-9]\d{3}[ -]\d{4}[ -]\d{4}(?!\d)")
 _AADHAAR_WORDED = re.compile(r"(?i)(?:aadhaa?r|\buid\b)[^\d\n]{0,30}([2-9]\d{3}[ -]?\d{4}[ -]?\d{4})(?!\d)")
@@ -228,6 +230,7 @@ DETECTORS: tuple[Detector, ...] = (
     _find(_AADHAAR_SPACED, "AADHAAR"),
     _find(_ACCOUNT, "ACCOUNT", 1, check=lambda v: 9 <= _digits(v) <= 18),
     _find(_IFSC, "IFSC"),
+    _find(_UDYAM, "UDYAM"),
     _find(_PHONE, "PHONE"),
     _find(_PHONE_INTL, "PHONE", check=_after_country_code),
     _find(_PIN_LABELLED, "PIN", 1),

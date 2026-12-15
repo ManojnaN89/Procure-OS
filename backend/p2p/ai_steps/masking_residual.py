@@ -18,6 +18,7 @@ _SHAPES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("pan", re.compile(r"(?<![A-Za-z0-9])[A-Za-z]{5}\d{4}[A-Za-z](?![A-Za-z0-9])")),
     ("aadhaar", re.compile(r"(?<!\d)\d{4}[ \-]\d{4}[ \-]\d{4}(?!\d)")),
     ("aadhaar", re.compile(r"(?i)aadhaa?r[^\d\n]{0,30}\d{4}[ \-]?\d{4}[ \-]?\d{4}(?!\d)")),
+    ("udyam", re.compile(r"(?i)(?<![a-z0-9])udyam[\W_]*[a-z]{2}[\W_]*\d{2}[\W_]*\d{7}(?!\d)")),
     ("ifsc", re.compile(r"(?<![A-Za-z0-9])[A-Za-z]{4}0[A-Za-z0-9]{6}(?![A-Za-z0-9])")),
     ("account", re.compile(r"(?i)(?:account|a/c|acct|\bac\b|iban)[^\n]{0,40}?(?<!\d)\d(?:[ \-]?\d){8,17}(?!\d)")),
     ("phone", re.compile(r"(?<![\w/.,\[])(?<!\d-)(?:(?:\+|00)91[\s\-.]*)?\(?0?[6-9]\d{9}(?!\d)")),
