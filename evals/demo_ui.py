@@ -306,10 +306,11 @@ def confirm_stock_check(d: Demo, key: str, check_no: str) -> None:
     with d.step(key, f"confirms stock check {check_no}: stock is set aside and shortfall drafts are raised") as page:
         d.go(key, f"store-check/{check_no}")
         expect(page.locator("#scConfirm")).to_be_visible()
-        page.once("dialog", lambda d: d.accept())
         page.locator("#scConfirm").click()
+        dialog = page.get_by_role("dialog").filter(has_text=f"Confirm stock check {check_no}?")  # the app's own confirmation
+        dialog.get_by_role("button", name="Confirm and set aside", exact=True).click()
         try:
-            expect(page.locator("#appContent .rec-std-head")).to_contain_text("Confirmed")  # the header's status; #scNote lists the requests made
+            expect(page.get_by_text(f"Stock check {check_no} confirmed")).to_be_visible()  # the toast names the requests made
         except AssertionError:
             raise AssertionError(f"{check_no} was not confirmed; the screen says: {page.locator('#scConfirmErr').inner_text()!r}") from None
     d.sync()
