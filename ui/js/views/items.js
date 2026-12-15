@@ -589,7 +589,7 @@ const ItemsView = {
  * its import. Standalone, the Planner loads them from a file here, checked first and loaded only on the person's say.
  */
 const MasterLoad = {
-  KINDS: { item: "items", bom: "bills of material" },
+  BUTTONS: { item: "Upload items", bom: "Upload bills of material" },
 
   note(kind) {
     if (typeof Nav === "undefined") return "";
@@ -597,7 +597,7 @@ const MasterLoad = {
       return `<span class="cell-muted" data-master-note>Kept by the ERP: read only here, updated when its import runs</span>`;
     }
     if (!Auth.can("master.edit")) return "";
-    return `<button type="button" class="btn btn-sm" data-master-load="${kind}">Upload ${this.KINDS[kind]}</button>`;
+    return `<button type="button" class="btn btn-sm" data-master-load="${kind}">${this.BUTTONS[kind]}</button>`;
   },
 
   bind(root, kind, reload) {

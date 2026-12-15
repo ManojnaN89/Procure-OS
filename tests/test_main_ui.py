@@ -12,7 +12,16 @@ import pytest
 from playwright.sync_api import Locator, Page, Route, expect
 from sqlalchemy import text
 from sqlalchemy.orm import Session
-from test_web_shell import PASSWORD, URL, Company, browser, company, server, shot  # noqa: F401 - fixtures
+from test_web_shell import (  # noqa: F401 - fixtures
+    PASSWORD,
+    URL,
+    Company,
+    browser,
+    company,
+    server,
+    shot,
+    wait_for_app,
+)
 
 from p2p.formulas.calendar import business_today
 from p2p.platform import demo, routing, tenants, users
@@ -347,6 +356,7 @@ def sign_in(page: Page, email: str, password: str = PASSWORD, *, base_url: str =
     refused = page.locator("#loginError").filter(has_text=re.compile(r"\S"))
     expect(named.or_(refused)).to_have_count(1)
     assert refused.count() == 0, f"the login was refused: {refused.text_content()}"
+    wait_for_app(page)
 
 
 def pick_request_item(page: Page, code: str) -> None:
@@ -673,6 +683,7 @@ def test_the_theme_switches_to_dark_and_is_remembered(company: Company, browser:
     colour = page.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--color-surface').trim()")
     assert colour.lower() not in ("#ffffff", "#fff"), "dark theme did not change the surface"
     page.reload()
+    wait_for_app(page)
     expect(page.locator("html")).to_have_attribute("data-theme", "dark")  # remembered across a reload
     page.locator("#userMenuBtn").click()
     page.locator("#themeBtn").click()
@@ -1795,9 +1806,13 @@ def test_the_exceptions_page_lists_a_waiting_decision_for_who_may_take_it_as_tex
         expect(decision.locator("b")).to_have_count(0)
         assert page.problems == []  # type: ignore[attr-defined]
 
-        # The audit role sees the proposal in Open cases, where the Mine filter excludes it.
+        # Exceptions is the Manager's page since 15 Dec (the Admin's menu has none). Only the audit role sees every case,
+        # so this person is a Manager who also holds the Admin role: the proposal is in Open cases, where Mine excludes it.
+        manager_email = f"manager{uuid.uuid4().hex[:5]}@example.com"
+        manager_id = users.create_user(company.slug, manager_email, PASSWORD, "Manager Person", "Manager")
+        users.grant_role(company.slug, manager_id, "Admin")
         admin = open_app(browser, LAPTOP)
-        sign_in(admin, company.emails["Admin"])
+        sign_in(admin, manager_email)
         admin.goto(f"{URL}/#/exceptions?mine=false")
         row = admin.locator("#excList").get_by_role("row").filter(has_text="<b>Accept</b> a late delivery")
         expect(row).to_be_visible()

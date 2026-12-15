@@ -348,7 +348,7 @@ const Nav = {
     document.getElementById("setupActionNote").hidden = !lock || !root.querySelector("[data-setup-locked]");
   },
 
-  /** The Manager's menu: Dashboard, Approvals, Budgets, Reports (Budgets and Reports are pages of their own at #/budgets
+  /** The Manager's menu: Dashboard, Approvals, Exceptions, Monthly review, Budgets, Reports (Budgets and Reports are pages of their own at #/budgets
    * and #/reports). Documents and suppliers open as full pages or side cards from links and search, not from the menu. */
   managerMenus() {
     const find = (key) => this.menus.find((menu) => menu.key === key);
@@ -357,6 +357,7 @@ const Nav = {
     return [
       { ...find("dashboard"), inSidebar: true, tabs: this.tabs(find("dashboard")) },
       { ...approvals, inSidebar: true, tabs: this.tabs(approvals).filter((tab) => tab.key === "decisions").map((tab) => ({ ...tab, label: "Approvals" })) },
+      page("exceptions", "Exceptions", "alert-circle"),
       page("monthly-review", "Monthly review", "calendar-check"),
       page("budgets", "Budgets", "wallet"),
       page("reports", "Reports", "chart-bar"),
