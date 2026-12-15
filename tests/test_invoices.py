@@ -703,6 +703,56 @@ def test_a_blocked_invoice_can_be_cancelled_for_a_reason_and_an_approved_one_can
     assert ledger.execute(text("select count(*) from audit_event where action = 'invoice.cancel'")).scalar_one() == 1
 
 
+def test_an_approved_invoice_not_yet_in_a_run_is_withdrawn_back_to_review_and_can_then_be_cancelled(
+    ledger: Session, outbox: Outbox  # noqa: F811
+) -> None:  # fmt: skip
+    # given an approved invoice that is wrong, and a second one that already sits in a payment run
+    po_no, logins = _goods(ledger, qty="20", price="100")
+    approver = logins["director"]
+    wrong = _invoice(ledger, po_no, "10", "100", number="W-1")
+    in_run = _invoice(ledger, po_no, "10", "100", number="W-2")
+    assert (wrong.status, in_run.status) == ("approved", "approved")
+    ledger.execute(
+        text("insert into payment_run (no, run_date, proposed_by, status, total) values ('PYR-X', :d, 'U1', 'proposed', 0)"),
+        {"d": TODAY},
+    )
+    ledger.execute(text("update invoice set in_run = 'PYR-X' where no = :n"), {"n": in_run.no})
+    ledger.commit()
+
+    # when a person withdraws the approval, a reason is needed
+    with pytest.raises(invoices.InvoiceError, match="reason is needed"):
+        invoices.withdraw_approval(ledger, wrong.no, " ", approver)
+    with pytest.raises(invoices.InvoiceError, match="segregation of duties.*received"):
+        invoices.withdraw_approval(ledger, wrong.no, "keyed with the wrong quantity", 1)  # user 1 received the goods
+    invoices.withdraw_approval(ledger, wrong.no, "keyed with the wrong quantity", approver)
+
+    # then it is blocked by hand, leaves what was invoiced, and the audit row says who and why
+    row = _row(ledger, wrong.no)
+    assert (row["status"], row["payment_block"], row["approved_by"]) == ("blocked", "manual", None)
+    assert "keyed with the wrong quantity" in row["block_reason"]
+    assert ledger.execute(text("select invoiced_qty from po_line where po_no = :p"), {"p": po_no}).scalar_one() == 10
+    audit_row = ledger.execute(
+        text("select actor_id, reason from audit_event where action = 'invoice.withdraw_approval' and entity_id = :n"),
+        {"n": wrong.no},
+    ).one()
+    assert audit_row[1] == "keyed with the wrong quantity"
+    # and it is not approved again by itself: only a hold, a match or a proposal moves it
+    with pytest.raises(invoices.InvoiceError, match="only an approved invoice"):
+        invoices.withdraw_approval(ledger, wrong.no, "again", approver)
+
+    # an invoice in a run is refused until it is out of the run
+    with pytest.raises(invoices.InvoiceError, match="in payment PYR-X"):
+        invoices.withdraw_approval(ledger, in_run.no, "wrong too", approver)
+
+    # and the withdrawn invoice can be cancelled, which leaves no tax row of its booking behind
+    invoices.cancel_invoice(ledger, wrong.no, "a corrected invoice is coming", 1)
+    assert _row(ledger, wrong.no)["status"] == "cancelled"
+    left = ledger.execute(
+        text("select count(*) from tds_entry where invoice_no = :n and status <> 'cancelled'"), {"n": wrong.no}
+    ).scalar_one()
+    assert left == 0
+
+
 # ---- the screens' API -------------------------------------------------------------------------
 
 

@@ -1311,9 +1311,22 @@ def cancel_invoice(db: Session, no: str, reason: str, user_id: int) -> None:
         raise InvoiceError(f"{no} does not exist")
     if inv[0] not in ("blocked", "received", "awaiting_authorisation", "awaiting_approval"):
         raise InvoiceError(f"{no} is {inv[0]}; only an invoice still being worked can be cancelled")
+    booked = db.execute(text("select booked_at, advance_used from invoice where no = :n"), {"n": no}).first()
+    if booked is not None and booked[0] is not None and D(booked[1]) > 0:
+        raise InvoiceError(
+            f"{no} had an advance taken off it: ask Finance to put the advance back before cancelling it"
+        )
     db.execute(
         text("update invoice set status = 'cancelled', cancel_reason = :r where no = :n"),
         {"r": reason.strip(), "n": no},
+    )
+    # tax rows worked out when it was booked (a withdrawn approval) go with it; none is tied to a payment yet
+    db.execute(
+        text(
+            "update tds_entry set status = 'cancelled', change_reason = 'invoice cancelled' "
+            "where invoice_no = :n and status <> 'cancelled' and payment_no is null"
+        ),
+        {"n": no},
     )
     if inv[2] == "non_po":
         from p2p.platform import tasks  # noqa: PLC0415 - only a bill has these tasks
@@ -1336,6 +1349,63 @@ def cancel_invoice(db: Session, no: str, reason: str, user_id: int) -> None:
         before={"status": inv[0]},
         after={"status": "cancelled"},
         reason=reason,
+    )
+    db.commit()
+
+
+def withdraw_approval(db: Session, no: str, reason: str, user_id: int) -> None:
+    """An approved invoice that is wrong goes back to review while nothing has been paid on it: it is blocked by hand,
+    out of every payment list, until it is matched again, released by a proposal, or cancelled (SAP MR8M)."""
+    if not reason.strip():
+        raise InvoiceError("a reason is needed")
+    inv = db.execute(text("select * from invoice where no = :n for update"), {"n": no}).mappings().first()
+    if inv is None:
+        raise InvoiceError(f"{no} does not exist")
+    if inv["type"] != "invoice" or inv["kind"] != "po":
+        raise InvoiceError(f"{no} is not an invoice against an order; only that kind is withdrawn here")
+    if inv["status"] != "approved":
+        raise InvoiceError(f"{no} is {inv['status']}; only an approved invoice has an approval to withdraw")
+    paying = db.execute(
+        text(
+            "select p.no from payment_allocation a join payment p on p.no = a.payment_no where a.invoice_no = :n "
+            "and p.status in ('planned', 'approved', 'in_file', 'recorded', 'settled') limit 1"
+        ),
+        {"n": no},
+    ).scalar()
+    if inv["in_run"] is not None or paying is not None:
+        raise InvoiceError(f"{no} is in payment {paying or inv['in_run']}: take it out of the run first")
+    from p2p.invoices import release  # noqa: PLC0415 - the release builds on this module
+
+    if asked_or_confirmed(db, no, user_id):
+        raise InvoiceError(
+            "segregation of duties: the person who asked for or confirmed what is invoiced cannot also approve it"
+        )
+    if release._receipt_person(db, no, user_id):  # noqa: SLF001 - the same test as releasing a block
+        raise InvoiceError(
+            "segregation of duties: the person who received or inspected the goods cannot also approve it"
+        )
+    words = f"Approval withdrawn: {reason.strip()}"
+    db.execute(
+        text(
+            "update invoice set status = 'blocked', payment_block = 'manual', block_reason = :w, approved_by = null "
+            "where no = :n"
+        ),
+        {"w": words, "n": no},
+    )
+    audit.record(
+        db, user(user_id), "invoice.withdraw_approval", "invoice", no,
+        before={"status": "approved", "approved_by": inv["approved_by"]},
+        after={"status": "blocked", "payment_block": "manual"}, reason=reason.strip(),
+    )  # fmt: skip
+    _refresh_invoiced(
+        db,
+        [
+            (r[0], r[1])
+            for r in db.execute(
+                text("select po_no, po_line_no from invoice_line where invoice_no = :n and po_no is not null"),
+                {"n": no},
+            )
+        ],
     )
     db.commit()
 
