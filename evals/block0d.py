@@ -435,7 +435,9 @@ class Company:
                 wrong.append(f"company cutover-import exit {code}: {said[-400:]}")
             r = self.go_live(maker)
             pid = js(r).get("proposal_id")
-            if r.status_code != 202 or not pid:
+            if r.status_code == 200 and js(r).get("state") == "live":
+                pass  # one administrator's go-live applies at once (D60)
+            elif r.status_code != 202 or not pid:
                 wrong.append(f"go-live answered {r.status_code} {r.text[:300]}")
             else:
                 done = self.approve(int(pid), checker)
