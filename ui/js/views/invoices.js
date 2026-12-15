@@ -1263,9 +1263,13 @@ const InvoicesView = {
     container.innerHTML = `<div class="page-header">${back}<h1>${this.docNo(id)}</h1></div>${UI.loadingState(4, "Loading invoice")}`;
     let i;
     try {
-      const [record, ppv] = await Promise.all([
-        API.getJSON(`/api/invoices/${encodeURIComponent(id)}`), PriceVariance.read("invoices", id),
+      // the server gives the variance to an invoice permission, or to the buyer whose price hold it is; asking
+      // otherwise (a buyer who has accepted the price) is a refusal in the browser's console
+      const invoiceReader = Auth.can("invoice.view", "invoice.book", "invoice.match", "invoice.approve");
+      const [record, early] = await Promise.all([
+        API.getJSON(`/api/invoices/${encodeURIComponent(id)}`), invoiceReader ? PriceVariance.read("invoices", id) : null,
       ]);
+      const ppv = early ?? (record.can_decide_price ? await PriceVariance.read("invoices", id) : null);
       i = { ...record, ppv };
       i.returned = await this.readReturned(i);
       i.buyer_name = this.isPriceHold(i) ? await this.buyerOf(i) : "";
