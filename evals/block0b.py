@@ -329,6 +329,23 @@ class Company:
     purchase_request = _block1.Company.purchase_request
     with_free_stock = _block1.Company.with_free_stock
 
+    def quote_every_buy(self, admin: str) -> None:
+        """Apex buys a repeat of an item it bought before (the old system's history counts) straight from its supplier:
+        the safe reorder of D37. An eval of quotations wants every buy quoted, so the company's reorder limit is set to
+        nothing (a rule is data)."""
+        route = next(
+            (v for v in pick(js(self.call(admin, "GET", "/api/setup/buying-route")), "versions", default=[])
+             if v.get("in_force") and v.get("category") in (None, "")),
+            None,
+        )  # fmt: skip
+        values = {k: v for k, v in ((route or {}).get("values") or {}).items() if v is not None}
+        r = self.call(
+            admin, "POST", "/api/setup/buying-route",
+            {"values": {**values, "reorder_below": "0"}, "category": None, "effective_from": lib.TODAY.isoformat(),
+             "reason": "eval: quotation on every buy"},
+        )  # fmt: skip
+        assert r.status_code == 200, f"the buying route could not be changed: {r.status_code} {r.text[:200]}"
+
     # the flow, as people do it
     def request(self, by: str, item: str, qty: str, location: str, need_by: str = "2026-12-15") -> str:
         """A stocked need is checked and confirmed by the store, then the buyer submits its shortfall draft."""
