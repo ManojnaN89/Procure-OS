@@ -225,6 +225,24 @@ test("bank document: the file fills the form for the person to edit and nothing 
   assert.match(warn.innerHTML, /the document could not be read/);
 });
 
+test("bank document: a change sent with a document goes as the buyer's bank change with the file as its evidence, else as plain JSON", async () => {
+  const sent = [];
+  const calls = [];
+  const { Vendors, globals } = screens({ calls });
+  globals.API.postForm = async (path, form) => { sent.push(["form", path, form.get("evidence").name, form.get("account_no"), form.get("ifsc"), form.get("reason")]); return { ok: true, data: {} }; };
+  const data = { account_no: "123456789012", ifsc: "SYNB0000123", reason: "Moved" };
+  await Vendors.sendBankChange("S1", data, new File(["x"], "cheque.png"));
+  assert.deepEqual(plain(sent), [["form", "/api/suppliers/S1/bank-candidates", "cheque.png", "123456789012", "SYNB0000123", "Moved"]]);
+  await Vendors.sendBankChange("S1", data, undefined);
+  assert.deepEqual(plain(calls), [["post", "/api/vendors/S1/bank", data]]);
+});
+
+test("bank statement: the file pick takes the bank's Excel export too, under the label the screens know", () => {
+  const { Payments } = screens();
+  const form = Payments.statementImport({ has_file: true, can_import_statement: true });
+  assert.match(form, /Bank statement CSV<input id="stmtFile" type="file" accept="\.csv,\.xlsx,text\/csv"/);
+});
+
 test("bank document: Finance sees 'Account on document', 'IFSC on document' and the name verdict, and only for a pending change with a document", () => {
   const { Payments } = screens();
   const clean = Payments.documentCheckHtml({ account_on_document: true, ifsc_on_document: true, name_check: { verdict: "match", against: "Deccan Castings Private Limited" } });

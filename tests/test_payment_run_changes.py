@@ -5,9 +5,10 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.orm import Session
-from test_invoices import _row, ledger  # noqa: F401 - fixtures
+from test_invoices import _headers, _row, ledger  # noqa: F401 - fixtures
 from test_notes import _credit_note
 from test_orders import shop  # noqa: F401 - fixtures
 from test_payments import _due_on, _file, _people, _propose, _two_suppliers
@@ -17,9 +18,11 @@ from test_sourcing import Outbox, db, outbox  # noqa: F401 - fixtures
 from p2p.formulas.calendar import pin_today
 from p2p.invoices import notes, runs
 from p2p.invoices.service import InvoiceError
+from p2p.main import app
 from p2p.platform import permissions, proposals
 
 D = Decimal
+client = TestClient(app)
 
 
 def _filed_run(ledger: Session, outbox: Outbox) -> tuple[str, int, int]:  # noqa: F811
@@ -68,6 +71,25 @@ def test_a_bank_file_is_taken_back_by_a_second_person_and_the_run_can_be_filed_a
     ).one()
     assert audited[0]["file_hash"] and audited[1] == "the IFSC was wrong"
     assert runs.generate_file(ledger, run_no, finance) == first_file  # the same run is filed again
+
+
+def test_a_request_to_take_back_a_bank_file_is_in_the_inbox_of_the_second_person_and_not_of_the_asker(
+    ledger: Session, outbox: Outbox  # noqa: F811
+) -> None:  # fmt: skip
+    # given Finance asked to take back a filed run's bank file
+    run_no, finance, approver = _filed_run(ledger, outbox)
+    pid = runs.request_cancel_file(ledger, run_no, "the IFSC was wrong", finance)
+    slug = ledger.info["slug"]
+
+    # when each of them reads the decisions inbox
+    def waiting(user_id: int, role: str) -> list[dict]:
+        items = client.get("/api/decisions", headers=_headers(slug, user_id, role)).json()["items"]
+        return [i for i in items if i.get("proposal_id") == pid]
+
+    # then the second person sees it, named in words, and the asker does not
+    (item,) = waiting(approver, "Approver")
+    assert (item["kind"], item["kind_label"]) == ("payment_run.cancel_file", "Take back a bank file")
+    assert waiting(finance, "Finance") == []
 
 
 def test_a_bank_file_is_not_taken_back_once_a_payment_in_it_is_recorded(ledger: Session, outbox: Outbox) -> None:  # noqa: F811

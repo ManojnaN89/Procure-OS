@@ -853,7 +853,7 @@ const VendorsView = {
         <div class="form-actions">${profile.can_edit ? `<button type="button" class="btn" id="openBankChange" aria-expanded="false" aria-controls="bankChangeWrap">${supplier.status === "draft" ? "Set a bank account" : "Ask to change the account"}</button>` : ""}</div>
         <div id="bankChangeWrap" hidden>
           ${profile.can_edit ? `<form id="bankChangeForm" class="form-grid">
-            <label style="grid-column: 1 / -1;">Read from cheque or bank letter<input type="file" name="bankDocument" accept=".pdf,.png,.jpg,.jpeg"></label>
+            <label>Read from cheque or bank letter<input type="file" name="bankDocument" accept=".pdf,.png,.jpg,.jpeg"></label>
             <div style="grid-column: 1 / -1;" data-bank-draft role="status"></div>
             <label>New account number<input name="account_no" autocomplete="off" required></label>
             <label>IFSC<input name="ifsc" autocomplete="off" required></label>
@@ -890,7 +890,7 @@ const VendorsView = {
       const data = { account_no: change.elements.account_no.value.trim(), ifsc: change.elements.ifsc.value.trim(), reason: change.elements.reason ? change.elements.reason.value.trim() : "" };
       change.querySelector("button").disabled = true;
       try {
-        const result = await API.postJSON(`/api/vendors/${encodeURIComponent(id)}/bank`, data);
+        const result = await this.sendBankChange(id, data, supplier.status === "draft" ? null : change.elements.bankDocument.files[0]);
         if (!result.ok) { note(result.data.detail || "The bank account was not changed."); return; }
         const waiting = Boolean(result.data.proposal);
         const feedback = { title: waiting ? "Bank change sent for approval" : "Bank account saved",
@@ -900,6 +900,16 @@ const VendorsView = {
       } catch { note("The server could not be reached. Nothing was changed."); }
       finally { change.querySelector("button").disabled = false; }
     });
+  },
+
+  /** The bank change: JSON as before, or, with the document that was read, the buyer's bank change that carries it as its
+   * evidence (a pending change Finance can check against it). A supplier still in draft has no pending change to attach to. */
+  sendBankChange(id, data, file) {
+    if (!file) return API.postJSON(`/api/vendors/${encodeURIComponent(id)}/bank`, data);
+    const form = new FormData();
+    Object.entries(data).forEach(([key, value]) => form.append(key, value));
+    form.append("evidence", file, file.name);
+    return API.postForm(`/api/suppliers/${encodeURIComponent(id)}/bank-candidates`, form);
   },
 
   /** What a cheque or bank letter says, as a draft for the person to check: nothing is saved until the form is sent. */

@@ -37,6 +37,7 @@ def test_the_buyer_reads_a_cheque_into_the_bank_change_and_finance_checks_it_aga
     expect(buyer.locator("[data-bank-draft]")).to_contain_text("The name on the document matches the legal name")
     expect(buyer.get_by_label("New account number")).to_have_value("123456789012")
     expect(buyer.get_by_label("IFSC", exact=True)).to_have_value("SYNB0000123")
+    buyer.get_by_label("Read from cheque or bank letter").evaluate("el => el.scrollIntoView({ block: 'start' })")
     shot(buyer, "bank-document-draft")
     assert no_sideways_scroll(buyer)
 
@@ -44,14 +45,15 @@ def test_the_buyer_reads_a_cheque_into_the_bank_change_and_finance_checks_it_aga
     assert p.db.execute(text("select count(*) from supplier_bank_candidate")).scalar_one() == 0
     assert buyer.problems == []  # type: ignore[attr-defined]
 
-    # when Finance opens a pending change that came with a cheque, then it can be read against the document
-    made = client.post(
-        "/api/suppliers/S1/bank-candidates",
-        data={"account_no": "123456789012", "ifsc": "SYNB0000123", "reason": "Moved to Synthetic Bank"},
-        files={"evidence": ("cheque.png", cheque["buffer"], "image/png")},
-        headers=p.h(p.buyer, "Buyer"),
-    )
-    assert made.status_code == 201, made.text
+    # when the buyer sends the change, then the cheque goes with it as its proof
+    buyer.get_by_label("Reason for the change").fill("Moved to Synthetic Bank")
+    buyer.get_by_role("button", name="Request bank change", exact=True).click()
+    expect(buyer.get_by_text("Bank account saved").first).to_be_visible()
+    p.db.rollback()
+    evidence = p.db.execute(text("select evidence_document_id from supplier_bank_candidate")).scalar_one()
+    assert evidence is not None
+
+    # and Finance can read that pending change against the document that came with it
     finance = open_app(browser, LAPTOP)
     sign_in(finance, f"f{sfx}@x.example")
     finance.goto(f"{URL}/#/payments?view=bank")

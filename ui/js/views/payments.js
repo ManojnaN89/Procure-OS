@@ -1383,7 +1383,7 @@ const PaymentsView = {
   // run is null on the Bank lines page: the statement is not tied to one run.
   statementImport(run) {
     if (!this.canPropose() || (run && (!run.has_file || !run.can_import_statement))) return "";
-    return `<form id="statementForm" class="form-grid"><label>Bank statement CSV<input id="stmtFile" type="file" accept=".csv,text/csv" required></label>
+    return `<form id="statementForm" class="form-grid"><label>Bank statement CSV<input id="stmtFile" type="file" accept=".csv,.xlsx,text/csv" required></label>
       ${UI.formActions({ primary: '<button type="submit" class="btn" id="importStmt">Import statement</button>' })}
       <div id="stmtResult" class="text-sm" role="status"></div></form>`;
   },
