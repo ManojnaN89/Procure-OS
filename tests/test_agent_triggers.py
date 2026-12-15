@@ -175,12 +175,25 @@ def test_the_signal_closes_by_itself_when_the_goods_come(world: Any) -> None:
     triggers.sweep(r.s, r.slug)
     assert _task(r, "po_late:PRO-CKN-2627-00001")["status"] == "open"
 
+    # the company's Autopilot also restocked the cartons for this production order, and that line is late by 8 Dec
+    # too: the signal is the order's, so it stays until every late line has come
     r.step(
         {
             "do": "receive",
             "who": "U02",
             "on": "2026-12-08",
             "args": {"item_code": "RM-01", "qty": "50"},
+        }
+    )
+    still = triggers.sweep(r.s, r.slug)
+    assert still["closed"] == 0 and _task(r, "po_late:PRO-CKN-2627-00001")["status"] == "open"
+
+    r.step(
+        {
+            "do": "receive",
+            "who": "U02",
+            "on": "2026-12-08",
+            "args": {"item_code": "PK-01", "qty": "30"},
         }
     )
     counts = triggers.sweep(r.s, r.slug)
