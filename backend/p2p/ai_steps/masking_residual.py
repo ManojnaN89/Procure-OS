@@ -20,7 +20,7 @@ _SHAPES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("aadhaar", re.compile(r"(?i)aadhaa?r[^\d\n]{0,30}\d{4}[ \-]?\d{4}[ \-]?\d{4}(?!\d)")),
     ("ifsc", re.compile(r"(?<![A-Za-z0-9])[A-Za-z]{4}0[A-Za-z0-9]{6}(?![A-Za-z0-9])")),
     ("account", re.compile(r"(?i)(?:account|a/c|acct|\bac\b|iban)[^\n]{0,40}?(?<!\d)\d(?:[ \-]?\d){8,17}(?!\d)")),
-    ("phone", re.compile(r"(?<![\d.,])(?:(?:\+|00)91[\s\-.]*)?\(?0?[6-9]\d{9}(?!\d)")),
+    ("phone", re.compile(r"(?<![\w/.,\[])(?<!\d-)(?:(?:\+|00)91[\s\-.]*)?\(?0?[6-9]\d{9}(?!\d)")),
     ("phone", re.compile(r"\+91[\s\-.]*\(?0?\)?[\s\-.]*\d{5}[\s\-.]?\d{5}")),
     ("phone", re.compile(r"(?<![\w/.,\[])(?<!\d-)\(?0\d{2,4}\)?[\s\-]\d{6,8}(?!\d)")),
 )

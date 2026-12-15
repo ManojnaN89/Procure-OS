@@ -260,7 +260,8 @@ class Gateway:
         if schema is not None:
             instruction = "Reply with a single JSON object matching this schema:\n" + canonical_json(schema)
             fallback_messages = [{"role": "system", "content": instruction}, *messages]
-        self._refuse_if_unsafe(db, session, fallback_messages, step, prompt_version, started, cache_key, masked)
+        # the schema instruction is generated from our own classes and holds no data, so only the messages are checked
+        self._refuse_if_unsafe(db, session, messages, step, prompt_version, started, cache_key, masked)
         last_error: ModelError | None = None
         attempts = 0
         provider_attempts: dict[str, int] = {}

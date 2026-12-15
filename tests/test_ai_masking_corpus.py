@@ -180,7 +180,16 @@ KEPT: list[str] = [
     "Sub-total 1,06,000.00 CGST 9,540.00 SGST 9,540.00 Total 1,25,080.00",
     "Weight 1200.500 kg; temperature 85.5 C; pressure 16 bar",
     "Contract K-ACTIVE valid 2026-04-01 to 2027-03-31",
+    "Ref INV/9123456789 against PO-2026-000123",
+    "Doc INV_9123456789 and ref ABC9123456789",
+    "Ack No 112010000123456 dated 2026-11-05",
+    "Vehicle MH12AB1234 left at 10:30",
+    "Bank: HDFC Bank\nInvoice No 123456789 dated 01/11/2026",
 ]
+
+# ten digits that start like a mobile number: masked (it cannot be told apart), put back in the answer, and the check
+# after masking accepts the result
+LOOKS_LIKE_A_PHONE: list[str] = ["SAP document 8000012345 posted", "PO 9000012345 for 4 nos", "Order 7001234567"]
 
 
 @pytest.mark.parametrize(("source", "secrets"), SENSITIVE, ids=[f"s{i:03d}" for i in range(len(SENSITIVE))])
@@ -267,3 +276,11 @@ def test_identity_and_bank_documents_are_recognised_by_their_words_and_names() -
     assert document_kind("Cancelled cheque of our current account", loose=True)
     assert not document_kind("Cancelled cheque of our current account")  # a mail that mentions one is not one
     assert not document_kind("Invoice INV-1 for 4 pumps", "invoice.pdf", loose=True)
+
+
+@pytest.mark.parametrize("source", LOOKS_LIKE_A_PHONE)
+def test_a_ten_digit_number_that_looks_like_a_mobile_is_masked_and_comes_back_in_the_answer(source: str) -> None:
+    session = MaskSession()
+    masked = session.mask(source)
+    assert "[PHONE-1]" in masked and not scan(masked)
+    assert session.restore(masked) == source

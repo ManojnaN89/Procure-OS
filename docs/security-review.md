@@ -75,10 +75,11 @@ task for a person, the attachment is skipped with a note. Supplier onboarding do
 `masters/suppliers.py`, `platform/files.py`) and bank statements are read by code only and call no model. Documents are
 read by the local OCR; only text goes out.
 
-**How it is proved.** `tests/test_ai_masking_corpus.py`: 109 sensitive samples (PAN in lower case, GSTIN inside text,
+**How it is proved.** `tests/test_ai_masking_corpus.py`: 109 sensitive samples (a count the test file keeps) (PAN in lower case, GSTIN inside text,
 Aadhaar with and without spaces, IFSC, "A/c No." numbers, phones in many formats, emails, PIN codes and street lines, names,
-company names) are all masked and leave nothing for the check after masking; 30 samples of what the product reads (item
-codes, PO numbers, quantities, prices, dates, HSN, e-way bills, IRNs) stay unchanged. `tests/test_ai_canaries.py`: unique
+company names) are all masked and leave nothing for the check after masking; 35 samples of what the product reads (item
+codes, PO numbers, quantities, prices, dates, HSN, e-way bills, IRNs, acknowledgement and vehicle numbers) stay unchanged, and
+3 ten-digit numbers that look like a mobile (SAP document numbers) are masked and put back in the answer. `tests/test_ai_canaries.py`: unique
 canaries in every sensitive field of a test company; every AiStep of the product, the assistant with its tool rounds
 (including a prompt-injection mail and a `get_supplier` tool call), the intake, supplier-mail and invoice-exception agents,
 the note and draft steps and web search run with a fake provider that records each outgoing payload; no canary appears in
@@ -86,8 +87,11 @@ any, as written, in another case or spacing, or as digits. Two structural tests 
 calls a provider or a new module asks a model without being listed. The same file proves the refusal (a broken masker sends
 nothing, and the log holds counts only) and that an unreadable dictionary sends nothing.
 
-Not covered by a prompt-level run: the planning agent and the advice-card and insight wording steps are run only through
-the same gateway; the proof for them is the structural test and the gateway tests.
+Not covered by a prompt-level run: the planning agent and the advice-card and insight wording steps (and the award,
+forward-buy, consolidation and sourcing notes, which are run through their own prompts but not their database loaders) reach
+the model only through the same gateway; the proof for them is the structural test and the gateway tests. A call made with
+no database session (a script, the need-check note without one) is masked by shape only, with no company dictionary. The
+dictionary is read on every call (about 35 small queries).
 
 ## What was tried
 

@@ -40,6 +40,7 @@ from p2p.ai_steps import forward_buy_note as forward_buy_note_step
 from p2p.ai_steps import (
     grounded_note,
     masking,
+    masking_dictionary,
     masking_residual,
     need_check_note,
     negotiation_message,
@@ -382,6 +383,50 @@ def test_the_invoice_exception_agent_and_its_tool_rounds_send_no_canary(books: S
     assert len(recorder.payloads) == 3
     assert leaks(recorder.payloads) == []
     assert "[GSTIN-" in json.dumps(recorder.payloads[1])  # the invoice's GSTINs reached the model as placeholders
+
+
+# ---- our own prompts are not data ----------------------------------------------------------------
+
+
+def test_our_own_prompts_and_tool_lists_pass_through_masking_unchanged(shop: Session) -> None:  # noqa: F811
+    """A person's name or a supplier's word must not be masked inside the product's own wording (a user called 'Buyer')."""
+    from p2p.agents import decider
+    from p2p.ai_steps import award_reason, driver_move
+    from p2p.ai_steps.prompts import canonical_json
+
+    seed_canaries(shop)
+    logins = _logins(shop)  # the orders world's people: 'A Buyer', 'Procure Vikram', 'Store Gita' ...
+    session = masking.MaskSession(masking_dictionary.Dictionary.load(shop))
+    prompts = {"decider": decider.SYSTEM, "award_reason": award_reason.SYSTEM, "driver_move": driver_move.SYSTEM}
+    for module in (
+        award_note_step,
+        consolidation_note_step,
+        forward_buy_note_step,
+        sourcing_note_step,
+        negotiation_message,
+    ):
+        prompts[module.NAME] = module.SYSTEM
+    for name, step in _all_ai_steps().items():
+        blank = {f: "" for f in _inputs(step)}
+        prompts[f"{name}.system"] = step.system
+        prompts[f"{name}.template"] = step.user_template.format(source="", **blank)
+    registry = assistant.build_registry(shop, logins["buyer"], shop.info["slug"])
+    prompts["assistant tools"] = canonical_json(registry.specs())
+    changed = {name: text_ for name, text_ in prompts.items() if session.mask(text_) != text_}
+    assert changed == {}, {n: [w for w in session.mask(t).split() if "[" in w] for n, t in changed.items()}
+
+
+def test_a_short_stored_value_does_not_wipe_out_dates_codes_and_amounts(shop: Session) -> None:  # noqa: F811
+    shop.execute(text("insert into supplier_document (supplier_code, doc_type, number) values ('S1', 'other', '2024')"))
+    shop.execute(
+        text(
+            "insert into supplier_bank_account (supplier_code, account_no, ifsc) values ('S1', '123456', 'ZZZB0001111')"
+        )
+    )
+    shop.commit()
+    session = masking.MaskSession(masking_dictionary.Dictionary.load(shop))
+    source = "Invoice dated 01/11/2024, HSN 848180, amount 123456.00 for 2024 nos, lot 123456"
+    assert session.mask(source) == source
 
 
 # ---- nothing else can reach a provider ------------------------------------------------------------

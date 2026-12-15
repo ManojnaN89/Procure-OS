@@ -54,14 +54,20 @@ SOURCES: tuple[tuple[str, str, str], ...] = (
     ("GSTIN", "location", "gstin"),
 )
 _DIGIT_KINDS = frozenset({"PHONE", "ACCOUNT", "PIN"})
-_MIN_LENGTH = {"PERSON": 4, "SUPPLIER": 4, "COMPANY": 4, "ADDRESS": 8, "PHONE": 7, "ACCOUNT": 6, "PIN": 6}
+# a short stored value would also match a date, an HSN code or an amount, and these kinds are not restored: a bank account has
+# 9 to 18 digits, a document number at least 8 characters with a digit in it
+_MIN_LENGTH = {
+    "PERSON": 4, "SUPPLIER": 4, "COMPANY": 4, "ADDRESS": 8, "PHONE": 8, "ACCOUNT": 9, "PIN": 6, "DOCNO": 8, "UDYAM": 8,
+}  # fmt: skip
 _SUFFIX = re.compile(
     r"(?i)[\s,]+(?:pvt\.?\s*ltd\.?|private\s+limited|limited|ltd\.?|llp|llc|inc\.?|corporation|corp\.?|co\.?)$"
 )
 # words that are also a first name or surname somewhere: a lone token of a person's name is not masked when it is one
 _COMMON_WORDS = frozenset(
     "will mark rose grace bill hope joy faith king bell stone ford long young brown green white black wood hill "
-    "john jack paul page price rich sharp small strong".split()
+    "john jack paul page price rich sharp small strong buyer buyers store stores finance accounts account manager "
+    "approver requester supplier vendor admin director purchase purchasing sales procure procurement engineer "
+    "operations stock".split()
 )
 
 
@@ -79,7 +85,7 @@ class Entry:
     @classmethod
     def make(cls, kind: str, value: str) -> "Entry | None":
         value = " ".join(value.split())
-        if len(value) < _MIN_LENGTH.get(kind, 4):
+        if len(value) < _MIN_LENGTH.get(kind, 4) or (kind == "DOCNO" and not any(c.isdigit() for c in value)):
             return None
         if kind in _DIGIT_KINDS:
             digits = re.sub(r"\D", "", value)
@@ -97,6 +103,8 @@ class Entry:
 def _variants(kind: str, value: str) -> list[str]:
     """The ways a value is written besides in full: a company without its 'Pvt Ltd', a person by one name."""
     out = [value]
+    if kind == "PERSON" and all(t.lower() in _COMMON_WORDS or len(t) < 3 for t in re.findall(r"[A-Za-z]+", value)):
+        return []  # a "name" made only of ordinary words ('A Buyer', 'Store Manager') would mask our own wording
     if kind in ("SUPPLIER", "COMPANY"):
         short = _SUFFIX.sub("", value).strip()
         if short != value and len(short) >= 5:
