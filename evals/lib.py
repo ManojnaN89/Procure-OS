@@ -236,6 +236,35 @@ def pct(part: float, whole: float) -> float:
     return round(100 * part / whole, 2) if whole else 100.0
 
 
+def _org_person_login(world: World, code: str) -> int:
+    """A login for an organisation person who is not an approver (Apex's run approver is its Finance person)."""
+    row = world.db.execute(text("select name from org_user where code = :c"), {"c": code}).first()
+    if row is None:
+        return world.logins["Approver"]
+    address = f"{code.lower()}.{uuid.uuid4().hex[:6]}@eval.example"
+    world.db.execute(text("update org_user set email = :e where code = :c"), {"e": address, "c": code})
+    world.org_logins[code] = users.create_user(world.slug, address, PASSWORD, str(row[0]), "Approver")
+    world.db.commit()
+    return world.org_logins[code]
+
+
+def _run_code(db: Session, run: str, uid: int) -> str | None:
+    """The one-time code a small company's run needs whatever its value (one finance person signs): asked for, and read
+    from the mail it sends. None when the run needs none."""
+    from p2p.invoices import runs
+
+    if not runs.needs_signoff_code(db, dict(db.execute(text("select * from payment_run where no = :r"), {"r": run}).mappings().one())):
+        return None
+    box, saved = Outbox(), mail.send_email
+    mail.send_email = box.send_email  # type: ignore[assignment]
+    try:
+        runs.send_code(db, run, uid)
+        db.commit()
+    finally:
+        mail.send_email = saved  # type: ignore[assignment]
+    return next((str(m["body"]).split("code is ")[1][:6] for m in reversed(box.sent) if "code is" in str(m.get("body"))), None)
+
+
 def approve_run(world: World, run: str) -> None:
     """Approve a run at every step by the person its rule names, with the code setting raised (the evals have no mailbox)."""
     from p2p.invoices import runs
@@ -255,8 +284,8 @@ def approve_run(world: World, run: str) -> None:
             step = page["current"]
             if step is None:
                 break
-            uid = world.org_logins.get(str(step["approver"])) or world.logins["Approver"]
-            runs.approve_step(db, run, uid, None)
+            uid = world.org_logins.get(str(step["approver"])) or _org_person_login(world, str(step["approver"]))
+            runs.approve_step(db, run, uid, _run_code(db, run, uid))
             db.commit()
         if db.execute(text("select status from payment_run where no = :r"), {"r": run}).scalar_one() != "approved":
             raise AssertionError(f"{run} was not approved by the people its rule names")

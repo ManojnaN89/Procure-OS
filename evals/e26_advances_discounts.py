@@ -330,6 +330,11 @@ def _discounts(out: Outcome, *, quick: bool) -> None:
         )
     db.commit()
     r = replay(world, release_blocked=True, load_bank_rates=True)
+    # the terms of payment are the order's own (the PO's terms set the invoice's due date and discount window): each
+    # order takes the terms this eval gave its supplier
+    db.execute(
+        text("update po set payment_terms_code = s.payment_terms_code from supplier s where s.code = po.supplier_code")
+    )
     db.commit()
 
     # what the oracle needs, read straight from the tables
@@ -343,6 +348,37 @@ def _discounts(out: Outcome, *, quick: bool) -> None:
     inv_lines: dict[str, list[tuple[str, int]]] = defaultdict(list)
     for no, po_no, line in db.execute(text("select invoice_no, po_no, po_line_no from invoice_line")):
         inv_lines[no].append((po_no, int(line)))
+    # an invoice is accepted on the day the line's acceptances first cover what earlier invoices took plus its own
+    # quantity (an invoice that came before its goods is accepted when they came): the baseline of a receipt-date term
+    accepted_qty: dict[tuple[str, int], list[tuple[date, Decimal]]] = defaultdict(list)
+    for po_no, line, day, qty in db.execute(
+        text(
+            "select l.po_no, l.po_line_no, g.accepted_on, l.qty_accepted from goods_receipt g join gr_line l on l.gr_no = g.no "
+            "where g.accepted_on is not null and l.qty_accepted is not null order by g.accepted_on"
+        )
+    ):
+        accepted_qty[(po_no, int(line))].append((day, Decimal(qty)))
+    covered: dict[str, date] = {}
+    taken: dict[tuple[str, int], Decimal] = defaultdict(Decimal)
+    for no, po_no, line, qty in db.execute(
+        text(
+            "select i.no, l.po_no, l.po_line_no, l.qty from invoice_line l "
+            "join invoice i on i.no = l.invoice_no where i.type = 'invoice' and i.booked_at is not null "
+            "order by i.received_on, i.no, l.line_no"
+        )
+    ):
+        key = (po_no, int(line))
+        running, hit = Decimal(0), None
+        for day, accepted_now in accepted_qty.get(key, []):
+            running += accepted_now
+            if running >= taken[key] + Decimal(qty):
+                hit = day
+                break
+        if hit is None and accepted_qty.get(key):
+            hit = max(d for d, _ in accepted_qty[key])
+        if hit is not None:
+            covered[no] = max(covered.get(no, hit), hit)
+        taken[key] += Decimal(qty)
     supplier_terms = {c: t for c, t in db.execute(text("select code, payment_terms_code from supplier"))}
     invoices = []
     for no, sup, inv_date, received, taxable, adv_taxable, due, blocked, status in db.execute(
@@ -355,8 +391,7 @@ def _discounts(out: Outcome, *, quick: bool) -> None:
         if base == "invoice_date":
             baseline = inv_date
         else:
-            days_ = [d for key in inv_lines[no] for d in accepted[key] if d <= received]
-            baseline = max(days_, default=received)
+            baseline = covered.get(no) or received
         invoices.append(
             {
                 "no": no,
