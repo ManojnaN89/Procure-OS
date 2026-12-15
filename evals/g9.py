@@ -86,6 +86,11 @@ class Apex:
             slug=self.slug,
         )
         self.db = Session(routing.engine_for(self.slug))
+        # These evals buy by quotation. With the old system's orders loaded the buying route also makes safe reorders
+        # (direct orders, no quotation request), so the company starts with no loaded order history.
+        with lib.owner_session(self.slug) as s:
+            s.execute(text("delete from order_history"))
+            s.commit()
         self.password = demo.DEV_PASSWORD
         self.passwords: dict[
             str, str
