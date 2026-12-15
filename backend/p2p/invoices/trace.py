@@ -9,6 +9,7 @@ A consolidated order line serves several request lines. The request and order ho
 each order, receipt, invoice and payment names the sources it serves, so the chain reads the same from either end.
 """
 
+import re
 from collections import defaultdict
 from collections.abc import Iterable
 from decimal import Decimal
@@ -40,6 +41,8 @@ STAGES = (
     ("rfq", "Quotation requests"),
     ("po", "Purchase orders"),
     ("goods_receipt", "Goods receipts"),
+    ("inspection", "Inspection results"),
+    ("supplier_return", "Returns to the supplier"),
     ("service_entry", "Service entries"),
     ("invoice", "Invoices"),
     ("payment", "Payments"),
@@ -73,6 +76,25 @@ def kind_of(db: Session, no: str) -> str | None:
         if db.execute(text(sql), {"n": no}).first():
             return kind
     return None
+
+
+def expand_number(db: Session, number: str) -> str | None:
+    """The one document a short number ('PO-12', 'GRN-3': the series and the sequence only) can mean, else None when
+    none or several do (two plants each have a number 12)."""
+    found = re.fullmatch(r"([A-Za-z]{1,10})-0*(\d{1,9})", number.strip())
+    if found is None:
+        return None
+    pattern = f"^{found.group(1).upper()}-(.+-)?0*{found.group(2)}$"
+    numbers: set[str] = set()
+    for _, sql in KINDS:
+        parts = re.match(r"select (\w+) from (\w+)", sql)
+        if parts is None:
+            continue
+        column, table = parts.groups()
+        numbers |= _set(db, f"select {column} from {table} where {column} ~ :p limit 2", p=pattern)  # noqa: S608
+        if len(numbers) > 1:
+            return None
+    return next(iter(numbers)) if len(numbers) == 1 else None
 
 
 def _set(db: Session, sql: str, **params: Any) -> set[str]:
@@ -160,6 +182,8 @@ def chain(db: Session, no: str) -> dict[str, Any] | None:
         "rfq": _rfqs(db, requests, pos, who, no if kind == "rfq" else None),
         "po": _orders(db, pos, who, focus),
         "goods_receipt": _receipts(db, pos, who),
+        "inspection": _inspections(db, pos, who),
+        "supplier_return": _returns(db, pos, who),
         "service_entry": _service_entries(db, pos, who),
         "invoice": _invoices(db, invoices, who),
         "payment": _payments(db, invoices, pos, who, payment_seeds),
@@ -395,6 +419,7 @@ def _receipts(db: Session, pos: set[str], who: People) -> list[dict[str, Any]]:
               qty=r["accepted"], amount=r["value"], who=who(r["received_by"]),
               detail=f"for {r['po_no']}"
               + (f"; {r['received']} received, {r['rejected']} rejected" if r["received"] is not None else "")
+              + (f"; {r['refused']} refused at the dock" if r["refused"] else "")
               + (f"; reversed on {r['reversed_on']:%d %b %Y}: {r['reversal_reason']}" if r["reversed_on"] else ""),
               sources=serves.get(r["no"])),
          "po_no": r["po_no"], "accepted_total": r["accepted_total"], "inspection_status": r["inspection_status"]}
@@ -405,12 +430,58 @@ def _receipts(db: Session, pos: set[str], who: People) -> list[dict[str, Any]]:
             "case when count(*) = 1 then max(l.qty_accepted) end as accepted, "
             "sum(coalesce(l.qty_accepted, 0)) as accepted_total, "
             "case when count(*) = 1 then max(coalesce(l.qty_rejected, 0)) end as rejected, "
+            "sum(coalesce(l.qty_refused, 0)) as refused, "
             "sum(round(coalesce(l.qty_accepted, 0) * pl.unit_price, 2)) as value from goods_receipt g "
             "join gr_line l on l.gr_no = g.no join po_line pl on pl.po_no = l.po_no and pl.line_no = l.po_line_no "
             "where g.po_no = any(:p) group by g.no order by g.gate_entry_at, g.no",
             p=list(pos),
         )
     ]  # fmt: skip
+
+
+def _inspections(db: Session, pos: set[str], who: People) -> list[dict[str, Any]]:
+    """What the inspection (or the gate check) of each receipt decided: accepted, rejected and why, under the receipt's
+    own number."""
+    out = []
+    for r in _rows(
+        db,
+        "select g.no, g.po_no, g.inspection_status, g.inspected_by, g.inspected_at, g.accepted_on, "
+        "sum(coalesce(l.qty_accepted, 0)) as accepted, sum(coalesce(l.qty_rejected, 0)) as rejected, "
+        "string_agg(distinct l.reject_reason, '; ') as reasons from goods_receipt g join gr_line l on l.gr_no = g.no "
+        "where g.po_no = any(:p) group by g.no "
+        "having g.inspected_at is not null or sum(coalesce(l.qty_rejected, 0)) > 0 order by g.gate_entry_at, g.no",
+        p=list(pos),
+    ):
+        said = f"for {r['po_no']}; {r['accepted']} accepted, {r['rejected']} rejected"
+        out.append(
+            {**_item(r["no"], r["inspected_at"] or r["accepted_on"], r["inspection_status"], qty=r["accepted"],
+                  who=who(r["inspected_by"]), detail=said + (f": {r['reasons']}" if r["reasons"] else "")),
+             "rejected": r["rejected"]}
+        )  # fmt: skip
+    return out
+
+
+def _returns(db: Session, pos: set[str], who: People) -> list[dict[str, Any]]:
+    """The goods sent back to the supplier on a return challan, with the supplier's outcome (replace or not)."""
+    return [
+        _item(
+            r["no"],
+            r["dispatched_on"] or r["created_at"],
+            r["status"],
+            qty=r["qty"],
+            who=who(r["dispatched_by"] or r["created_by"]),
+            detail=f"for {r['receipts']}; {r['reason']}"
+            + (f"; outcome: {str(r['outcomes']).replace('_', ' ')}" if r["outcomes"] else ""),
+        )
+        for r in _rows(
+            db,
+            "select r.no, r.status, r.reason, r.dispatched_on, r.created_at, r.dispatched_by, r.created_by, "
+            "sum(l.qty) as qty, string_agg(distinct l.gr_no, ', ') as receipts, string_agg(distinct l.outcome, ', ') as outcomes "
+            "from supplier_return r join supplier_return_line l on l.return_no = r.no "
+            "where l.po_no = any(:p) group by r.no order by r.created_at, r.no",
+            p=list(pos),
+        )
+    ]
 
 
 def _service_entries(db: Session, pos: set[str], who: People) -> list[dict[str, Any]]:
