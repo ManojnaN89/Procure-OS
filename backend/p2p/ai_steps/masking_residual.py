@@ -22,6 +22,8 @@ _SHAPES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("account", re.compile(r"(?i)(?:account|a/c|acct|\bac\b|iban)[^\n]{0,40}?(?<!\d)\d(?:[ \-]?\d){8,17}(?!\d)")),
     ("phone", re.compile(r"(?<![\w/.,\[])(?<!\d-)(?:(?:\+|00)91[\s\-.]*)?\(?0?[6-9]\d{9}(?!\d)")),
     ("phone", re.compile(r"\+91[\s\-.]*\(?0?\)?[\s\-.]*\d{5}[\s\-.]?\d{5}")),
+    ("phone", re.compile(r"(?<![\w/.,\[])(?<!\d-)[6-9]\d{4}[\s\-]\d{5}(?!\d)")),
+    ("phone", re.compile(r"(?<![\w/.,\[])(?<!\d-)\(?0\d{2,4}\)?[\s\-]\d{3,4}[\s\-]\d{3,4}(?!\d)")),
     ("phone", re.compile(r"(?<![\w/.,\[])(?<!\d-)\(?0\d{2,4}\)?[\s\-]\d{6,8}(?!\d)")),
 )
 # What an identity or bank document says about itself. The first group is enough alone; the others come in pairs.
@@ -65,11 +67,24 @@ def document_kind(text: str, filename: str = "", *, loose: bool = False) -> str 
     return None
 
 
+# a number after the country code, however it is grouped: nine or more digits behind "+91" is a phone number
+_INTERNATIONAL = re.compile(r"(?:\+|(?<!\d)00)91[\s\-.()]*\d[\d\s\-.()]{6,17}\d")
+
+
+def _international_phones(text: str) -> int:
+    return sum(
+        1
+        for m in _INTERNATIONAL.finditer(text)
+        if sum(c.isdigit() for c in m.group()) - (4 if m.group().startswith("00") else 2) >= 9
+    )
+
+
 def scan(text: str, dictionary: Dictionary | None = None) -> Counter[str]:
     """What is still in the text, as kinds and counts (never the values)."""
     found: Counter[str] = Counter()
     for kind, pattern in _SHAPES:
         found[kind] += sum(1 for _ in pattern.finditer(text))
+    found["phone"] += _international_phones(text)
     if dictionary is not None:
         found.update({kind.lower(): n for kind, n in dictionary.present(text).items()})
     if document_kind(text):

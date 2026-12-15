@@ -47,6 +47,10 @@ def _digits(value: str) -> int:
     return sum(c.isdigit() for c in value)
 
 
+def _after_country_code(value: str) -> bool:
+    return 9 <= _digits(value) - 2 - 2 * value.startswith("00") <= 12
+
+
 _EMAIL = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)+")
 _GSTIN = re.compile(r"(?<![A-Za-z0-9])\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]", re.I)  # may run into the next word
 _CIN = re.compile(r"(?<![A-Za-z0-9])[LU]\d{5}[A-Z]{2}\d{4}[A-Z]{3}\d{6}(?![A-Za-z0-9])", re.I)
@@ -76,6 +80,8 @@ _PHONE = re.compile(
     (?![\w]|[.,]\d)
     """
 )
+# a number written with the country code and any grouping (+91-80-2345-0000, +91 (0) 20 2765 4321): 9 to 11 digits follow it
+_PHONE_INTL = re.compile(r"(?<![\w/.,\[])(?:\+|(?<!\d)00)91[\s\-.()]*\d[\d\s\-.()]{6,17}\d")
 _PIN_LABELLED = re.compile(r"(?i)\b(?:pin(?:[\s\-]?code)?|post(?:al)?[\s\-]?code|zip)\b[\s:.\-#]*(\d{3}\s?\d{3})(?!\d)")
 _PIN_AFTER_PLACE = re.compile(rf"(?i)\b(?:{_STATES})\b[\s,.\-–]*([1-9]\d{{2}}\s?\d{{3}})(?!\d)")
 _HONORIFIC = re.compile(
@@ -93,14 +99,32 @@ _SIGNATURE = re.compile(
 )
 _NOT_NAMES = frozenset(
     "sir madam sirs team all supplier suppliers vendor customer colleagues buyer buyers finance accounts purchase "
-    "store stores everyone sales support procurement manager".split()
+    "store stores everyone sales support procurement manager details person information number name us now "
+    "quotation quote order invoice request item items payment delivery price prices date today tomorrow "
+    "monday tuesday wednesday thursday friday saturday sunday january february march april may june july august "
+    "september october november december please kindly again later back office plant warehouse unit account "
+    "mumbai pune delhi chennai kolkata nashik nagpur thane noida gurgaon bengaluru bangalore hyderabad ahmedabad "
+    "surat vadodara rajkot jaipur lucknow kanpur indore bhopal kochi patna ranchi maharashtra gujarat karnataka "
+    "kerala punjab haryana rajasthan telangana odisha bihar assam goa".split()
 )
-_DEAR = re.compile(r"(?i:\b(?:dear|hi|hello))[ \t]+([A-Z][a-z]+(?:[ \t]+[A-Z][a-z]+)?)[ \t]*[,\n]")
-_COMPANY_SUFFIX = re.compile(
-    r"\b(?:[A-Z][\w&.'\-]*[ \t]+){1,4}(?i:pvt\.?[ \t]*ltd\.?|private[ \t]+limited|limited|ltd\.?|llp|llc|inc\.?|"
-    r"corporation|corp\.?)(?!\w)"
+_FIRST = r"[A-Z][a-z]{2,}(?:[ \t]+[A-Z][a-z]{2,})?"
+_GREETED = re.compile(
+    r"(?i:\b(?:dear|hi|hello|thanks|thank you|regards|best regards|attn\.?|attention|kind attention|call|contact|ask|"
+    r"speak to|spoke with|spoke to|talk to|ping|cc))\b[ \t]*[,:\-\u2013]?[ \t]*(" + _FIRST + ")"
 )
-_MS = re.compile(r"\bM/s\.?[ \t]+[A-Z][\w&.'\-]*(?:[ \t]+[A-Z&][\w&.'\-]*){0,4}")
+_RING = re.compile(
+    r"\b([A-Z][a-z]{2,})(?=[ \t]+(?:on|at)[ \t]+(?:\+?91|\(?0\d{2,4}\)?[ \t\-]?\d|[6-9]\d{4}[ \t\-]?\d{5}|\d{10}|[\w.+\-]+@))"
+)
+# a word of a company name has no digit and no hyphen: PO-CKN-2627-00010 and item codes are not part of one
+_CO_WORD = r"(?:[A-Z][a-z][A-Za-z']*|[A-Z]{2,6}|&)"
+_LEGAL = (
+    r"(?i:pvt\.?[ \t]*ltd\.?|private[ \t]+limited|limited|ltd\.?|llp|llc|inc\.?|corporation|corp\.?|"
+    r"&[ \t]*(?:co\.?|sons)|and[ \t]+(?:co\.?|sons))(?!\w)"
+)
+_COMPANY_SUFFIX = re.compile(rf"\b(?:{_CO_WORD}[ \t]+){{1,4}}{_LEGAL}")
+_MS = re.compile(
+    rf"\bM/s\.?[ \t]+(?:(?:{_CO_WORD}[ \t]+){{0,4}}?{_LEGAL}|[A-Z][a-z][A-Za-z']*(?:[ \t]+[A-Z][a-z][A-Za-z']*){{0,3}})"
+)
 _ADDRESS_CUE = re.compile(
     r"(?i)\b(?:(?:plot|flat|door|house|shop|gala|survey|gat|khasra|bldg|building|wing|sector)[ \t]*(?:no\.?|number|#)?[ \t]*"
     r"[A-Za-z]?[\-/]?\d[\w\-/]*|h\.?[ \t]?no\.?[ \t]*\d[\w\-/]*)"
@@ -148,9 +172,14 @@ def _keyed(text: str) -> Iterator[Span]:
 def _names(text: str) -> Iterator[Span]:
     for m in _HONORIFIC.finditer(text):
         yield Span(m.start(), m.end(), "PERSON")
-    for pattern in (_LABELLED_NAME, _SIGNATURE, _DEAR):
+    for pattern in (_LABELLED_NAME, _SIGNATURE, _GREETED, _RING):
         for m in pattern.finditer(text):
-            if m.group(1).split()[0].lower() not in _NOT_NAMES:
+            words = m.group(1).split()
+            if words[0].lower() in _NOT_NAMES:
+                continue
+            if len(words) > 1 and words[1].lower() in _NOT_NAMES:  # "Call Suresh Quotation": the second word is not his
+                yield Span(m.start(1), m.start(1) + len(words[0]), "PERSON")
+            else:
                 yield Span(m.start(1), m.end(1), "PERSON")
 
 
@@ -200,6 +229,7 @@ DETECTORS: tuple[Detector, ...] = (
     _find(_ACCOUNT, "ACCOUNT", 1, check=lambda v: 9 <= _digits(v) <= 18),
     _find(_IFSC, "IFSC"),
     _find(_PHONE, "PHONE"),
+    _find(_PHONE_INTL, "PHONE", check=_after_country_code),
     _find(_PIN_LABELLED, "PIN", 1),
     _find(_PIN_AFTER_PLACE, "PIN", 1),
     _keyed,

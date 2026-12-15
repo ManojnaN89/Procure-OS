@@ -148,6 +148,62 @@ SENSITIVE: list[tuple[str, list[str]]] = [
     ),
 ]
 
+# landline and mobile spellings (the values that must not survive are the digits)
+SENSITIVE += [
+    (f"Tel {x}", [x])
+    for x in (
+        "+91-80-2345-0000", "+91 80 2345 0000", "080-23450000", "(080) 2345 0000", "0091 98450 00000", "98450-00000",
+        "9845000000", "+919845000000", "+91 (80) 2345-0000", "+91.80.2345.0000", "+91 98450 00000", "91 98450 00000",
+        "08023450000 ext 5",
+    )
+]  # fmt: skip
+
+# a bare first name in a sentence, a company name beside a document number (the number must survive)
+SENSITIVE += [
+    ("Call Suresh on 98450 00000", ["Suresh"]),
+    ("Dear Ravi, please confirm", ["Ravi"]),
+    ("Thanks, Priya", ["Priya"]),
+    ("Regards Ankit", ["Ankit"]),
+    ("Attn: Meena", ["Meena"]),
+    ("Contact Rahul at rahul@x.example", ["Rahul"]),
+    ("Ask Deepak about the delivery", ["Deepak"]),
+    ("Spoke with Farida yesterday", ["Farida"]),
+    ("Speak to Imran Khan before Friday", ["Imran Khan"]),
+    ("Hi Kavya, the order is ready", ["Kavya"]),
+    ("Hello Naveen,\nPO-1 is late", ["Naveen"]),
+    ("please ping Tarun if stuck", ["Tarun"]),
+    ("Anita on +91-80-2345-0000 will help", ["Anita"]),
+    ("Mohit at 98450 00000", ["Mohit"]),
+]
+
+# (text, what must not survive, what must stay)
+BESIDE_A_NAME: list[tuple[str, list[str], list[str]]] = [
+    (
+        "Call Suresh on 98450 00000 or +91-80-2345-0000 ... M/s Shree Engineering Pvt Ltd. PO-CKN-2627-00010, qty 150 @ Rs 905.00, HSN 7408",
+        ["Suresh", "98450 00000", "2345-0000", "Shree Engineering"],
+        ["PO-CKN-2627-00010", "qty 150 @ Rs 905.00", "HSN 7408"],
+    ),
+    (
+        "Order from Kalyani Hydro Pvt Ltd PO-2026-000123 for 4 nos",
+        ["Kalyani Hydro Pvt Ltd"],
+        ["PO-2026-000123", "4 nos"],
+    ),
+    ("Bharat Seals LLP INV/2026/00456 dated 12 Nov 2026", ["Bharat Seals LLP"], ["INV/2026/00456", "12 Nov 2026"]),
+    (
+        "M/s Tiwari Pumps Private Limited PO-CKN-2627-00011, bearing 6205",
+        ["Tiwari Pumps Private Limited"],
+        ["PO-CKN-2627-00011", "bearing 6205"],
+    ),
+    ("Rajan Castings Ltd. VLV-100-A rev C x 20", ["Rajan Castings Ltd"], ["VLV-100-A rev C x 20"]),
+    ("Supplier Mehta & Co. ITM-00157 at Rs 120.00", ["Mehta & Co"], ["ITM-00157 at Rs 120.00"]),
+    ("M/s Zorvex Traders PO-CKN-2627-00012 qty 10", ["Zorvex Traders"], ["PO-CKN-2627-00012", "qty 10"]),
+    (
+        "Invoice from Alpha Traders Pvt. Ltd., Invoice No 123456789 Rs 1,25,000.00",
+        ["Alpha Traders Pvt. Ltd"],
+        ["Invoice No 123456789", "Rs 1,25,000.00"],
+    ),
+]
+
 # what the product reads: none of it may change
 KEPT: list[str] = [
     "Item PMP-4500-SS Centrifugal pump 5 HP",
@@ -185,6 +241,13 @@ KEPT: list[str] = [
     "Ack No 112010000123456 dated 2026-11-05",
     "Vehicle MH12AB1234 left at 10:30",
     "Bank: HDFC Bank\nInvoice No 123456789 dated 01/11/2026",
+    "Contact Details are on page 2; Call Back later",
+    "Thanks for the quote; Regards\nPurchase Team",
+    "Dear Sir, please quote 20 nos Delivery at 10:30 on Monday",
+    "Contact Pune office; Call Monday about PO-2026-000123",
+    "Ask Quotation Number to be revised; Hello All",
+    "Delivery on 20 Nov at Gate 4, Shed 2",
+    "Call Maharashtra plant at the earliest",
 ]
 
 # ten digits that start like a mobile number: masked (it cannot be told apart), put back in the answer, and the check
@@ -284,3 +347,26 @@ def test_a_ten_digit_number_that_looks_like_a_mobile_is_masked_and_comes_back_in
     masked = session.mask(source)
     assert "[PHONE-1]" in masked and not scan(masked)
     assert session.restore(masked) == source
+
+
+@pytest.mark.parametrize(("source", "gone", "stays"), BESIDE_A_NAME, ids=[f"n{i}" for i in range(len(BESIDE_A_NAME))])
+def test_a_name_is_masked_and_the_numbers_beside_it_survive(source: str, gone: list[str], stays: list[str]) -> None:
+    session = MaskSession()
+    masked = session.mask(source)
+    for secret in gone:
+        assert secret not in masked, masked
+    for kept in stays:
+        assert kept in masked, masked
+    assert not scan(masked)
+
+
+def test_the_check_after_masking_catches_a_phone_with_the_country_code_however_it_is_grouped() -> None:
+    for number in (
+        "+91-80-2345-0000",
+        "+91 80 2345 0000",
+        "0091 98450 00000",
+        "+91 (80) 2345-0000",
+        "(080) 2345 0000",
+        "98450-00000",
+    ):
+        assert scan(f"Tel {number}").get("phone"), number
