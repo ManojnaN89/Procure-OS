@@ -5,9 +5,9 @@ oracle values each actual itself: accepted quantity x the order price the eval a
 the acceptance; an invoice's freight as entered; a service line's taxable value as invoiced. Which items are stocked
 comes from `master/item.csv`.
 
-Scenario (Apex Pumps): A0 and BG1's orders (MO-1: RM-01 50 at 650, RM-06 60 at 38, RM-08 40 at 880). On 25 November
+Scenario (Apex Pumps): A0 and BG1's orders (PRO-CKN-2627-00001: RM-01 50 at 650, RM-06 60 at 38, RM-08 40 at 880). On 25 November
 2026 the store receives the 40 kg of wire (accepted at once): one `budget_actual` row of Rs 35,200, source receipt,
-period 2026-11; MO-2's check moves Rs 35,200 from held by orders to spent, committed unchanged. The 60 bearings arrive
+period 2026-11; PRO-CKN-2627-00002's check moves Rs 35,200 from held by orders to spent, committed unchanged. The 60 bearings arrive
 (inspection required): nothing at gate entry; inspection accepts 58, rejects 2: Rs 2,204, the rejected 2 never; the
 line holds Rs 76 until its balance is closed, then 76 stays committed until the order closes (block 13 R2.7), and the
 pegged short-close goes to the purchase manager (R1.3). The wire's invoice (taxable 35,200, freight 500) is paid: one
@@ -44,9 +44,11 @@ FREIGHT = Decimal(500)
 
 def run(ctx: Any) -> Outcome:
     env.forget_tenants(PREFIX)
+    b.DEMO_AUTOPILOT = False  # written for the person-confirmed flow: the Autopilot of the demo company is off
     try:
         return _run(ctx)
     finally:
+        b.DEMO_AUTOPILOT = True
         env.forget_tenants(PREFIX)
 
 
@@ -66,8 +68,11 @@ def _run(ctx: Any) -> Outcome:  # one story, told in order
     items = b3.item_rows(apex.dataset)
     check(items["RM-08"]["stocked"] == "true" and items["SV-01"]["stocked"] != "true",
           "item.csv: RM-08 should be stocked and SV-01 not (the eval's premise)", "medium")  # fmt: skip
-    reqs = {label: b3.request_no(apex, label) for label in ("MO-1", "MO-2", b3.MRP)}
+    reqs = {label: b3.request_no(apex, label) for label in ("PRO-CKN-2627-00001", "PRO-CKN-2627-00002", b3.MRP)}
     values = {label: b3.a0_values(st, label) for label in reqs}
+    # the MRP request is stock from the ERP's plan: not budgeted since 8 Dec, so it holds nothing
+    values[b3.MRP] = {"1410": Z, "1420": Z}
+    apex.requester_may_receive()  # Operations asks and receives in November: the company's rule allows it from 1 Dec
     dept = b3.department_of(apex, reqs[b3.MRP]) or "PRD"
     lines = b3.bg1(apex, check, st)
     if not check({"RM-06", "RM-08"} <= set(lines), f"BG1 setup gave no orders for RM-06 and RM-08: {sorted(lines)}"):
@@ -75,22 +80,20 @@ def _run(ctx: Any) -> Outcome:  # one story, told in order
     actual: dict[str, Decimal] = {}
 
     def mo2_check(label: str, spent: Decimal) -> None:
-        now = apex.ordered_lines(reqs["MO-1"])
-        not_ordered = values["MO-1"]["1410"] - sum((b3.r2(D(ln["qty"]) * D(items[i]["standard_price"]))
+        now = apex.ordered_lines(reqs["PRO-CKN-2627-00001"])
+        not_ordered = values["PRO-CKN-2627-00001"]["1410"] - sum((b3.r2(D(ln["qty"]) * D(items[i]["standard_price"]))
                                                     for i, ln in lines.items() if gls.get(i) == "1410"), Z)  # fmt: skip
         want = b3.expect_groups(budgets, "1410", "2026-11", dept, hreq=values[b3.MRP]["1410"] + max(not_ordered, Z),
                                 hord=b3.held_by(now, gls, "1410", actual), spent=spent,
-                                requested=values["MO-2"]["1410"])  # fmt: skip
-        b3.compare_groups(check, label, apex.groups(reqs["MO-2"]), want)
-        if label.endswith("wire received"):
-            b3.compare_truth(check, label, apex, "BG1", b3.RECEIPT_DAY, "MO-2", apex.groups(reqs["MO-2"]), want,
-                             step="after_receipt")  # fmt: skip
+                                requested=values["PRO-CKN-2627-00002"]["1410"])  # fmt: skip
+        b3.compare_groups(check, label, apex.groups(reqs["PRO-CKN-2627-00002"]), want)
+        # no truth_budget comparison: its rows count the MRP request, which the budget no longer holds (8 Dec)
 
     wire, bearings = lines["RM-08"], lines["RM-06"]
     with b3.day(b3.AS_OF):
         for po in {str(wire["po_no"]), str(bearings["po_no"]), str(lines.get("RM-01", wire)["po_no"])}:
             apex.issue_po(po)
-        committed0 = D(apex.groups(reqs["MO-2"]).get(("1410", "department"), {}).get("committed"))
+        committed0 = D(apex.groups(reqs["PRO-CKN-2627-00002"]).get(("1410", "department"), {}).get("committed"))
 
     # ---- the wire: accepted at once ----
     seen = len(apex.actuals())
@@ -112,8 +115,8 @@ def _run(ctx: Any) -> Outcome:  # one story, told in order
     actual["RM-08"] = want_amt
     with b3.day(b3.RECEIPT_DAY):
         mo2_check("BG1 after the wire received", want_amt)
-        after = D(apex.groups(reqs["MO-2"]).get(("1410", "department"), {}).get("committed"))
-        check(after == committed0, f"wire receipt: MO-2's 1410 committed went from {committed0} to {after} (unchanged "
+        after = D(apex.groups(reqs["PRO-CKN-2627-00002"]).get(("1410", "department"), {}).get("committed"))
+        check(after == committed0, f"wire receipt: PRO-CKN-2627-00002's 1410 committed went from {committed0} to {after} (unchanged "
               "expected: the order's hold became spent)")  # fmt: skip
 
     # ---- the bearings: inspection ----
@@ -126,7 +129,7 @@ def _run(ctx: Any) -> Outcome:  # one story, told in order
     rejected = Decimal(2)
     accepted = D(bearings["qty"]) - rejected
     with b3.day(b3.RECEIPT_DAY):
-        r = apex.call(apex.role("quality"), "POST", f"/api/receipts/{gr}/inspect", {"lines": [{  # block 9: quality@
+        r = apex.call(apex.role("store"), "POST", f"/api/receipts/{gr}/inspect", {"lines": [{  # block 9: Operations inspects the goods (15 Dec)
             "line_no": int(bearings["line_no"]), "qty_accepted": str(accepted), "qty_rejected": str(rejected),
             "reason": "eval: cracked cage"}]})  # fmt: skip
     check(r.status_code == 200, f"inspecting {gr} answered {r.status_code} {r.text[:200]}")
@@ -151,7 +154,7 @@ def _run(ctx: Any) -> Outcome:  # one story, told in order
         check(r.status_code == 200, f"the purchase manager approving the short-close answered {r.status_code}: "
               f"{r.text[:200]}")  # fmt: skip
         mo2_check("BG1 after the bearings' balance closed", actual["RM-08"] + actual["RM-06"])
-        line_now = apex.ordered_lines(reqs["MO-1"]).get("RM-06")
+        line_now = apex.ordered_lines(reqs["PRO-CKN-2627-00001"]).get("RM-06")
         if line_now is not None:
             # R2.7: a short-closed line stays committed until its order closes
             check(b3.open_value(line_now, actual["RM-06"]) == D("76"), f"after close_balance the bearings line holds "
@@ -163,7 +166,9 @@ def _run(ctx: Any) -> Outcome:  # one story, told in order
     inv_wire, said = apex.invoice(str(wire["po_no"]), [(int(wire["line_no"]), D(wire["qty"]), D(wire["price"]))],
                                   b3.RECEIPT_DAY, "EV86-W1", [{"type": "freight", "amount": str(FREIGHT),
                                                               "gst_rate": "18"}])  # fmt: skip
-    check(inv_wire is not None and said.get("status") == "approved", f"the wire's invoice: {said}", "medium")
+    check(inv_wire is not None and said.get("status") == "approved", f"the wire's invoice: {said}; order line "
+          f"{apex.q('select unit_price, qty from po_line where po_no = :n and line_no = :l', n=str(wire['po_no']), l=int(wire['line_no']))}, "
+          f"invoiced at {wire['price']} x {wire['qty']}", "medium")
     inv_svc = None
     svc_value = D(items["SV-01"]["standard_price"])
     if svc:

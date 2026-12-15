@@ -1132,7 +1132,7 @@ class Co3(s2.Co):
         from sqlalchemy import text
 
         with b.on_day(on):
-            r = self.call(self.finance(), "POST", "/api/payment-runs", {"run_date": on.isoformat(), "window_days": 120})
+            r = self.call(self.finance(), "POST", "/api/payment-runs", {"run_date": on.isoformat(), "window_days": 60})
             run = js(r).get("run")
             if not run:
                 return f"no run: {r.status_code} {r.text[:200]}"
@@ -1160,7 +1160,8 @@ class Co3(s2.Co):
         line is put on CC-MNT as the company's owner before it is submitted (setup, not a rule under test)."""
         from sqlalchemy import text
 
-        asker = next(c for c, u in sorted(self.people.items()) if "production" in (u.get("designation") or "").lower())
+        production = [c for c, u in sorted(self.people.items()) if "production" in (u.get("designation") or "").lower()]
+        asker = production[0] if production else self.holders("requester")[0]  # the four-role Apex: Operations asks
         price = D(next(r for r in self.rows("master", "item") if r["code"] == "SV-01")["standard_price"])
         with b.on_day(on):
             r = self.call(asker, "POST", "/api/requisitions", {"lines": [{"item_code": "SV-01", "qty": "1"}],
