@@ -1821,6 +1821,57 @@ def _check_cancel_file(db: Session, payload: dict[str, Any], actor: Actor) -> No
         raise permissions.PermissionDenied("segregation of duties: the person who asked cannot also approve it")
 
 
+def after_credit_note(db: Session, note_no: str, actor: Actor, tenant: str | None) -> list[str]:
+    """A credit note was approved: the supplier's payment in the earliest run not yet filed is worked out again with it
+    (the run's total only falls), and Finance is told. A run already filed is not changed; Finance is told it will be
+    netted at the next run. Returns the runs changed. The caller commits."""
+    note = db.execute(text("select supplier_code, total from invoice where no = :n"), {"n": note_no}).first()
+    if note is None:
+        return []
+    supplier = str(note[0])
+    open_runs = db.execute(
+        text(
+            "select distinct r.no, r.run_date, r.status, r.proposed_by from payment_run r "
+            "join payment p on p.run_no = r.no where p.supplier_code = :s and p.type = 'invoice' "
+            "and r.status = any(:st) order by r.run_date, r.no"
+        ),
+        {"s": supplier, "st": ["proposed", "approved", "file_generated"]},
+    ).mappings().all()  # fmt: skip
+    changed: list[str] = []
+    netted = False
+    for run in open_runs:
+        run_no = str(run["no"])
+        if run["status"] == "file_generated" or netted:
+            words = "its bank file is made, so the credit note is netted at the next run"
+            if run["status"] != "file_generated":
+                words = "the credit note is netted in an earlier run of this supplier"
+            summary = f"Credit note {note_no} was approved after {run_no} was proposed: {words}."
+        else:
+            before = D(db.execute(text("select total from payment_run where no = :r"), {"r": run_no}).scalar_one())
+            for pay_no in db.execute(
+                text("select no from payment where run_no = :r and supplier_code = :s and type = 'invoice' and status = 'planned'"),
+                {"r": run_no, "s": supplier},
+            ).scalars().all():  # fmt: skip
+                _rebuild_payment(db, run_no, str(pay_no), actor, preview_tds=run["proposed_by"] == AUTOMATIC.id)
+            _after_shrink(db, run_no, actor)
+            after = D(db.execute(text("select total from payment_run where no = :r"), {"r": run_no}).scalar_one())
+            if after >= before:
+                continue
+            netted = True
+            changed.append(run_no)
+            summary = (
+                f"Credit note {note_no} was approved after {run_no} was proposed: the run is now {format_inr(after)} "
+                f"(was {format_inr(before)})."
+            )
+            audit.record(
+                db, actor, "payment_run.credit_netted", "payment_run", run_no,
+                before={"total": before}, after={"total": after, "credit_note": note_no}, reason=summary,
+            )  # fmt: skip
+        if tenant:
+            _notify_finance(db, tenant, run_no, summary)
+    return changed
+
+
 def run_page(db: Session, run_no: str) -> dict[str, Any]:
     """The run's steps and whether the caller may decide the current one."""
     run = db.execute(text("select * from payment_run where no = :n"), {"n": run_no}).mappings().first()

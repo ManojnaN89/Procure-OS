@@ -109,6 +109,10 @@ def approve(db: Session, invoice_no: str, user_id: int) -> dict[str, Any]:
     db.commit()
     if inv["type"] == "credit_note":  # the credit now counts: an invoice held for its price may be within tolerance
         rematch.after_credit_note(db, invoice_no)
+        from p2p.invoices import runs  # noqa: PLC0415 - runs build on payments, which build on this module
+
+        runs.after_credit_note(db, invoice_no, user(user_id), invoices.tenant_of(db))  # a run proposed before this one
+        db.commit()
     return {"invoice": invoice_no, "status": "approved"}
 
 

@@ -81,3 +81,35 @@ def test_a_bank_file_is_not_taken_back_once_a_payment_in_it_is_recorded(ledger: 
         runs.request_cancel_file(ledger, run_no, "wrong file", finance)
 
 
+def test_a_credit_note_approved_after_a_run_was_proposed_lowers_the_run_and_tells_finance(
+    ledger: Session, outbox: Outbox  # noqa: F811
+) -> None:  # fmt: skip
+    # given a credit note on an invoice that is entered (not yet approved) and a run proposed for that invoice
+    pin_today(date(2026, 11, 12))
+    finance, approver, _ = _people(ledger)
+    _, inv_no = _two_suppliers(ledger)
+    _due_on(ledger, inv_no, date(2026, 11, 12))
+    note = _credit_note(ledger, inv_no, "2", "100")
+    run_no = _propose(ledger, finance, date(2026, 11, 12))
+    before = D(ledger.execute(text("select total from payment_run where no = :r"), {"r": run_no}).scalar_one())
+    credit = D(_row(ledger, note)["total"])
+    assert credit > 0
+
+    # when a second person approves the credit note
+    notes.approve(ledger, note, approver)
+
+    # then the run is worked out again with it, the payment shows the lower amount, and Finance is told
+    ledger.rollback()
+    after = D(ledger.execute(text("select total from payment_run where no = :r"), {"r": run_no}).scalar_one())
+    assert after == before - credit
+    paid = D(ledger.execute(text("select amount from payment where run_no = :r"), {"r": run_no}).scalar_one())
+    assert paid == after
+    changed = ledger.execute(
+        text("select reason from audit_event where action = 'payment_run.credit_netted' and entity_id = :r"),
+        {"r": run_no},
+    ).scalar_one()
+    assert note in changed and run_no in changed
+    told = ledger.execute(
+        text("select count(*) from notification where user_id = :u and body like :b"), {"u": finance, "b": f"%{note}%"}
+    ).scalar_one()
+    assert told == 1
