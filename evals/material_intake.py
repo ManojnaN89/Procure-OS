@@ -227,6 +227,7 @@ def confirm_one(
     checks, problems = proposed(db, [mr_no])
     if problems:
         return [], problems
+    store_user_id = _second_store(db, slug, store_user_id, [mr_no])  # the asker never confirms its own check (D-4)
     try:
         done = stock_check.confirm(db, user(store_user_id), checks[mr_no], tenant=slug)
     except stock_check.StockCheckError as exc:

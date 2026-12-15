@@ -16,6 +16,7 @@ none of it. Two rules are broken on purpose and the eval must notice each.
 """
 
 import csv
+import dataclasses
 import tempfile
 from contextlib import ExitStack
 from datetime import date, timedelta
@@ -26,6 +27,7 @@ from typing import Any
 import env
 import lib
 import material_intake
+import tiers
 from lib import D, Outcome
 from sqlalchemy import text
 
@@ -110,16 +112,38 @@ def _run(ctx: lib.Ctx, cleanup: ExitStack) -> Outcome:  # noqa: C901 - one scena
     lib.capture_mail()
     slug = env.slug("e50")
     folder = Path(tempfile.mkdtemp(prefix="e50_"))
-    demo.reset_company(demo.company("apex"), folder / "dataset", credentials=None, slug=slug)
+    # the four-role Apex has one Manager: this eval needs four different people above the buyer's work (one who stores and
+    # sends a contract, one who prices, one who activates), so it runs on Apex with a purchase manager and a director
+    apex = demo.company("apex")
+    demo.ensure_dataset(folder / "dataset", apex)
+    tiers.patch(folder / "dataset")
+    apex = dataclasses.replace(  # and written for the person-confirmed flow: the Autopilot policy is published off
+        apex,
+        approver_roles=[*apex.approver_roles, *tiers.CHAIN_ROLES],
+        data={
+            **apex.data,
+            "autopilot_policy": {**apex.data["autopilot_policy"], "enabled": False},
+            # Apex's Manager does not store contracts (the Buyer does); here the managers do, so that three of them
+            # differ: who stores and sends a version, who prices it and who activates it (roles are data)
+            "role_permissions_revoked": {
+                **apex.data["role_permissions_revoked"],
+                "Manager": [p for p in apex.data["role_permissions_revoked"]["Manager"] if p != "contract.manage"],
+            },
+        },
+    )
+    demo.reset_company(apex, folder / "dataset", credentials=None, slug=slug)
     db = Session(routing.engine_for(slug))
     cleanup.callback(db.close)
     client = TestClient(app)
     cleanup.callback(client.close)
-    who = ("production", "buyer", "store", "planthead", "purchasemanager", "director")
-    uid = {k: int(users.user_id_by_email(slug, f"{k}@{DOMAIN}") or 0) for k in who}
-    role = {"production": "Requester", "buyer": "Buyer", "store": "Store"}
+    login = {
+        "production": "operations", "buyer": "buyer", "store": "operations", "planthead": "manager",
+        "purchasemanager": "purchasemanager", "director": "director",
+    }  # fmt: skip
+    uid = {k: int(users.user_id_by_email(slug, f"{v}@{DOMAIN}") or 0) for k, v in login.items()}
+    role = {"production": "Operations", "buyer": "Buyer", "store": "Operations"}
     h = {
-        k: {"Authorization": f"Bearer {create_access_token(v, slug, role.get(k, 'Approver'))}"} for k, v in uid.items()
+        k: {"Authorization": f"Bearer {create_access_token(v, slug, role.get(k, 'Manager'))}"} for k, v in uid.items()
     }
     standard = {r["code"]: D(r["standard_price"]) for r in lib.rows("master", "item")}
     base = f"/api/contracts/{CONTRACT}"
