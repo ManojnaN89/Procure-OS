@@ -176,6 +176,35 @@ def test_a_person_sees_and_decides_only_proposals_they_are_allowed_to(env: Env) 
     assert client.post(f"/api/admin/proposals/{pid}/approve", json={}, headers=env.as_finance).status_code == 409
 
 
+def test_the_proposal_list_leaves_out_what_the_caller_could_not_decide(env: Env) -> None:
+    # given a payment proposal from an agent, and one a finance user raised himself
+    waiting = _propose(env)
+    own = proposals.propose(
+        env.db,
+        Actor("user", str(env.finance)),
+        action="test.admin_release",
+        summary="Release INV-2",
+        payload={"invoice": "INV-2"},
+        required_permission="payment.approve",
+        document="payment_run",
+        value=Decimal(50000),
+    )
+    capped, peer = env.user("Finance"), env.user("Finance")
+    users.set_limit(env.slug, capped, "payment_run", Decimal("10000"))  # below the 50,000 asked
+    users.set_limit(env.slug, peer, "payment_run", Decimal("1000000"))
+    as_capped, as_peer = env.auth(capped, "Finance"), env.auth(peer, "Finance")
+
+    def listed(headers: dict[str, str]) -> set[int]:
+        return {p["id"] for p in client.get("/api/admin/proposals", headers=headers).json()}
+
+    # when each person asks for the list, then it holds only what the decide route would let them decide
+    assert listed(env.as_finance) == {waiting}  # not the one he raised himself
+    assert listed(as_peer) == {waiting, own}
+    assert listed(as_capped) == set()  # above his limit
+    assert client.post(f"/api/admin/proposals/{own}/approve", json={}, headers=env.as_finance).status_code == 403
+    assert client.post(f"/api/admin/proposals/{waiting}/approve", json={}, headers=as_capped).status_code == 403
+
+
 def test_a_proposal_can_be_edited_or_rejected_through_the_api(env: Env) -> None:
     edited, rejected = _propose(env), _propose(env)
 
