@@ -1708,7 +1708,8 @@ class AwardResult:
     awarded: dict[int, str]  # line to supplier(s), comma separated for a split
     overridden: list[int]
     complete: bool  # every line of the RFQ now has a selection
-    proposal_id: int | None = None  # too few counting quotes above the route's limit: waits for the purchase manager
+    proposal_id: int | None = None  # the award waits for an approver (the proposal)
+    why: str = ""  # for the screen: who it waits for and why, in words
     decision: Any = None  # a period RFQ: the award waiting for the band's approver (award_approval.Proposed)
 
 
@@ -1922,12 +1923,16 @@ def award(
             required_permission=short_award.LATE_PERMISSION if call.decider == small_formulas.OPERATIONS
             else "sourcing.route_approve",
         )  # fmt: skip
-        return AwardResult(rfq_no, {}, overridden, False, proposal_id=pid)
+        who = "Operations" if call.decider == small_formulas.OPERATIONS else "the Manager"
+        return AwardResult(
+            rfq_no, {}, overridden, False, proposal_id=pid, why=f"Waiting for {who}: {small_decisions.reasons(call)}"
+        )
     if call is not None and call.uses_limit:
         small_rules.require_reason(reason)
         failing = []  # inside the buyer's limit: the buyer decides, and it is on the Manager's monthly review
     # Too few quotes goes to the Manager above the buying route's limit; a quote failing a must-have always does.
-    needs = ", ".join(dict.fromkeys(failing)) or (_needs_agreement(db, rfq_no, chosen, as_of) if short else "")
+    agreement = _needs_agreement(db, rfq_no, chosen, as_of) if short else ""
+    needs = ", ".join(dict.fromkeys(failing)) or agreement
     if (short or failing or above) and not agreed and (needs or above):
         short_award.mark_proposed(db, rfq_no)  # committed with the proposal
         manager_always = [
@@ -1951,7 +1956,10 @@ def award(
             },
             required_permission="sourcing.route_approve",
         )  # fmt: skip
-        return AwardResult(rfq_no, {}, overridden, False, proposal_id=pid)
+        too_few = [f"too few counting quotes ({'; '.join(short)}; {agreement})"] if agreement else []
+        return AwardResult(
+            rfq_no, {}, overridden, False, proposal_id=pid, why="Waiting for the Manager: " + "; ".join(manager_always + too_few)
+        )
     if rfq[2] == "period":  # the band's approver decides; no order is made from a period award
         from p2p.sourcing import award_approval  # noqa: PLC0415 - sourcing builds on orders
 

@@ -110,6 +110,17 @@ def test_the_buyer_page_shows_the_waiting_award_and_withdraws_it_through_the_awa
     assert _status(db_, rfq) == "sent"
 
 
+def test_the_award_answer_says_the_real_reason_it_waits_for_the_manager(short: tuple[Session, str]) -> None:
+    db_, rfq = short
+    buyer = _headers(db_.info["slug"], db_.info["buyer"], "Buyer")
+
+    # too few counting quotes: that is the reason said
+    few = client.post(f"/api/rfqs/{rfq}/award", json={"choices": {"1": "S1"}, "reason": "only one replied"}, headers=buyer)
+    assert few.status_code == 200 and few.json()["status"] == "waiting"
+    assert few.json()["message"].startswith("Waiting for the Manager: too few counting quotes (line 1: only 1 quote")
+    assert client.post(f"/api/rfqs/{rfq}/award/withdraw", json={}, headers=buyer).status_code == 200
+
+
 def test_approving_makes_the_award_and_its_order(short: tuple[Session, str]) -> None:
     db_, rfq = short
     order_setup(db_)  # states, GST registrations, the PO number series and the order approval rules

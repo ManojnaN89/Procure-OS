@@ -516,6 +516,7 @@ def test_a_price_above_the_walk_away_with_a_reason_waits_for_the_manager_and_is_
         "pending",
     )
     assert always == "a price above the walk-away (line 1: Bravo Supplies ₹ 910.00 is above the walk-away ₹ 900.90)"
+    assert got.why == f"Waiting for the Manager: {always}"  # the screen is told the real reason, not "too few quotes"
     assert shop.execute(text("select status from rfq where no = :n"), {"n": rfq}).scalar_one() == "award_proposed"
 
     proposals.approve(shop, got.proposal_id, _logins(shop)["procurement"])

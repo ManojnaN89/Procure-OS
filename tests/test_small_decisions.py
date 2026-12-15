@@ -189,6 +189,7 @@ def test_exactly_five_percent_is_inside_and_a_paisa_over_goes_to_the_manager(wor
     got = _award(world, over, reason="Terms")
 
     assert got.proposal_id is not None and got.awarded == {}
+    assert got.why.startswith("Waiting for the Manager: ") and "too few" not in got.why  # the real reason, in words
     row = world.execute(
         text("select required_permission, summary from proposal where id = :i"),
         {"i": got.proposal_id},
