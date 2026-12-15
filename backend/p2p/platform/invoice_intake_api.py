@@ -104,8 +104,10 @@ def get_draft(draft_id: int, db: Db, ctx: Ctx) -> dict[str, Any]:
 def upload_invoice(file: UploadFile, db: Db, ctx: Book, supplier_code: str | None = None) -> dict[str, Any]:
     """An AP clerk uploads an invoice document: it is read now, and the draft is returned."""
     name = file.filename or "invoice"
-    if not name.lower().endswith(reading.SUPPORTED):
-        raise HTTPException(422, "upload a PDF or an image (png, jpg, tif, bmp)")
+    if not name.lower().endswith((*reading.SUPPORTED, *reading.TEXT_FORMATS)):
+        raise HTTPException(
+            422, "upload a PDF, an image (png, jpg, tif, bmp), an Excel or CSV file, or a text or HTML file"
+        )
     data = file.file.read(files.MAX_BYTES + 1)
     if len(data) > files.MAX_BYTES:
         raise HTTPException(413, "File is too large")
