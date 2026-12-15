@@ -32,6 +32,7 @@ from typing import Any
 import env
 import lib
 import material_intake
+import block1 as b1
 from block1 import cli, js, read_csv
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import URL, Connection, make_url
@@ -271,10 +272,16 @@ class Company:
         slug = env.slug(prefix)
         folder = Path(tempfile.mkdtemp(prefix=f"{prefix}_"))
         dataset = folder / "dataset"
+        company = demo.company(profile)
+        policy = company.data.get("autopilot_policy")
+        if not b1.DEMO_AUTOPILOT and policy:  # an eval of the person-confirmed flow: the Autopilot is published off
+            import dataclasses
+
+            company = dataclasses.replace(company, data={**company.data, "autopilot_policy": {**policy, "enabled": False}})
         if state is None:
-            demo.reset_company(demo.company(profile), dataset, credentials=None, slug=slug)
+            demo.reset_company(company, dataset, credentials=None, slug=slug)
         else:
-            demo.reset_company(demo.company(profile), dataset, credentials=None, slug=slug, state=state)  # type: ignore[call-arg]
+            demo.reset_company(company, dataset, credentials=None, slug=slug, state=state)  # type: ignore[call-arg]
         people = {u["email"].split("@")[0]: u for u in master(dataset, "user")}
         return cls(slug, profile, dataset, TestClient(app), Session(routing.engine_for(slug)), people)
 
@@ -295,8 +302,14 @@ class Company:
 
     def holders(self, role: str) -> list[str]:
         """Login names of the people who hold an organisation role (user_role.csv: requester, approver, store, ...)."""
-        codes = {r["user_code"] for r in master(self.dataset, "user_role") if r["role"] == role}
-        return sorted(k for k, u in self.people.items() if u["code"] in codes)
+        # the four-role Apex has no store person, requester or approver of its own: Operations stores and asks, the
+        # Manager approves (a company that has the role itself keeps it)
+        roles = [role, {"store": "operations", "requester": "operations", "approver": "manager", "ap": "finance", "quality": "operations"}.get(role)]
+        for name in filter(None, roles):
+            codes = {r["user_code"] for r in master(self.dataset, "user_role") if r["role"] == name}
+            if found := sorted(k for k, u in self.people.items() if u["code"] in codes):
+                return found
+        return []
 
     def uid(self, login: str) -> int:
         from p2p.platform import users
