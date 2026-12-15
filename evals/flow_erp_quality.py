@@ -7,6 +7,8 @@ number comes from the platform's code.
 """
 
 import csv
+import itertools
+import os
 import shutil
 from pathlib import Path
 from typing import Any
@@ -24,6 +26,20 @@ COLUMNS = {
     "open_pos.csv": "po_no,supplier_code,location_code,item_code,qty,uom,price,promised_date,status",
     "production_plan.csv": "order_no,product_code,qty,need_by,location_code,reason",
 }
+
+
+_STAMPS = itertools.count(1)
+
+
+def _stamp(path: Path) -> None:
+    """An export is dated by its file: put it a little before the pinned business day's 09:00 (the clock the sync
+    reads), later than the file written before it, so the machine's own date never makes an export "in the future"."""
+    from datetime import timedelta
+
+    from p2p.formulas.calendar import business_now
+
+    when = (business_now() - timedelta(hours=2) + timedelta(seconds=next(_STAMPS))).timestamp()
+    os.utime(path, (when, when))
 
 
 def check(out: lib.Outcome, ok: bool, message: str, severity: str = "high") -> bool:
@@ -70,6 +86,7 @@ def write(
             writer = csv.DictWriter(f, fieldnames=fields)
             writer.writeheader()
             writer.writerows(rows)
+        _stamp(erp / name)
     return Path(where)
 
 
