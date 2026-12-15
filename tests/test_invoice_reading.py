@@ -25,6 +25,7 @@ from p2p.ai_steps.adapters import ServerError
 from p2p.ai_steps.evidence import numbers_in
 from p2p.ai_steps.gateway import Gateway
 from p2p.ai_steps.invoice_reading import InvoiceReading, ReadLine
+from p2p.formulas import charge_rows
 from p2p.invoices import einvoice, notes, reading
 from p2p.invoices import service as invoices
 from p2p.main import app
@@ -325,6 +326,50 @@ def test_a_qr_code_that_does_not_fit_the_text_falls_back_to_the_model_which_must
 
     assert provider.calls == ["cheap"] and draft["path"] == "model" and draft["status"] == "pending"
     assert draft["qr"]["irn_ok"] is True  # the code is kept with the draft for the person to see
+
+
+@pytest.mark.parametrize(
+    ("description", "expected"),
+    [
+        ("Freight charges", "freight"),
+        ("FREIGHT", "freight"),
+        ("Transportation charges", "freight"),
+        ("Packing & Forwarding", "packing_forwarding"),
+        ("Packing and forwarding charges", "packing_forwarding"),
+        ("Insurance premium", "insurance"),
+        ("Loading and unloading charges", "other"),
+        ("Round off", "round_off"),
+        ("Packing tape 50mm", None),  # one word beyond the list: a product
+        ("Freight forwarder software licence", None),
+        ("Copper winding wire", None),
+        ("Premium bearings", None),
+        ("", None),
+    ],
+)
+def test_a_row_is_a_charge_only_when_every_word_of_its_description_is_on_the_closed_list(
+    description: str, expected: str | None
+) -> None:
+    assert charge_rows.charge_type(description) == expected
+
+
+def test_a_freight_row_the_model_read_as_an_item_becomes_a_charge_with_its_rate(
+    ledger: Session, outbox: Outbox
+) -> None:  # noqa: F811
+    po_no, _ = _goods(ledger)
+    spec = _spec(po_no, freight=D(100))
+    page = [
+        ln if not ln.startswith("Freight") else "2 Freight charges   1   100.00   100.00   18"
+        for ln in docs.text_lines(spec)
+    ]
+    goods = ReadLine(description="Bearing", qty=D(10), unit_price=D(100), gst_rate=D(18), taxable=D(1000))
+    freight = ReadLine(description="Freight charges", qty=D(1), unit_price=D(100), gst_rate=D(18), taxable=D(100))
+    gw, provider = _gateway(_says(spec, freight=None, lines=[goods, freight]))
+
+    draft = _draft(ledger, _read(ledger, docs.pdf(page), gw))
+
+    assert draft["path"] == "model" and (draft["status"], draft["problems"]) == ("pending", [])
+    assert draft["proposal"]["charges"] == [{"type": "freight", "amount": "100.00", "rate": "18"}]
+    assert [(ln["description"], ln["qty"]) for ln in draft["proposal"]["lines"]] == [("Bearing", "10")]
 
 
 # ---- a document without a code: the model, checked ---------------------------------------------

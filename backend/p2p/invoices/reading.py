@@ -29,11 +29,12 @@ from p2p.ai_steps.gateway import Gateway
 from p2p.ai_steps.invoice_reading import InvoiceReading, ReadLine
 from p2p.ai_steps.quote_reading import RfqLine, match_line
 from p2p.ai_steps.runner import run_step
-from p2p.formulas import matching
+from p2p.formulas import charge_rows, matching
 from p2p.formulas.calendar import IST
 from p2p.formulas.gst import Registration
 from p2p.formulas.money import format_inr
 from p2p.formulas.orders import charge_rate, line_amounts
+from p2p.formulas.words import charge_words
 from p2p.invoices import einvoice
 from p2p.invoices import service as invoices
 from p2p.platform import audit, tasks, worker
@@ -685,6 +686,25 @@ def draft_from_qr(
     return _finish(db, d, pool, qr.total)
 
 
+def _without_charge_rows(d: Draft, lines: list[ReadLine]) -> list[ReadLine]:
+    """The lines that are products. A freight, packing, insurance or loading row the model read as an item goes into the
+    draft's charges instead, with its GST rate (the closed list of words in formulas/charge_rows.py decides, not the
+    model); a round off row is left out. A row whose amount is unclear stays a line for a person."""
+    keep: list[ReadLine] = []
+    for ln in lines:
+        kind = charge_rows.charge_type(ln.description)
+        amount = charge_rows.row_amount(ln.qty, ln.unit_price, ln.taxable) if kind else None
+        if kind is None or (amount is None and kind != charge_rows.ROUND_OFF):
+            keep.append(ln)
+        elif kind == charge_rows.ROUND_OFF:
+            d.assumptions.append(f"'{ln.description}' is a round off, not an item")
+        elif not any(c["type"] == kind and D(c["amount"]) == amount for c in d.charges):  # not read twice
+            rate = f"{ln.gst_rate.normalize():f}" if ln.gst_rate is not None else None
+            d.charges.append({"type": kind, "amount": str(amount), "rate": rate})
+            d.assumptions.append(f"'{ln.description}' was read as a {charge_words(kind).lower()} charge, not an item")
+    return keep
+
+
 def draft_from_reading(
     db: Session,
     supplier: str,
@@ -741,7 +761,7 @@ def draft_from_reading(
             "gst_rate": ln.gst_rate, "po_no": ln.po_no if ln.po_no and any(c.po_no == ln.po_no for c in pool) else None,
             "po_line_no": None,
         }
-        for ln in reading.lines
+        for ln in _without_charge_rows(d, reading.lines)
     ]  # fmt: skip
     setup = (
         _bill_setup(db, supplier, reading.invoice_date, pool)
