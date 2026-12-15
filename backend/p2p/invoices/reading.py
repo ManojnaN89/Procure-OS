@@ -295,6 +295,7 @@ class DraftLine:
     unit_price: str
     gst_rate: str | None
     taxable: str | None
+    unmatched: bool = False  # read, but no order line was found: AP maps it to one (confirm_draft `edits`)
 
 
 @dataclass
@@ -485,7 +486,7 @@ def _finish(db: Session, d: Draft, pool: list[Candidate], printed_total: Decimal
         d.problems.append("the invoice number could not be read")
     if not d.invoice_date:
         d.problems.append("the invoice date could not be read")
-    if d.doc_type == "invoice" and not d.lines:
+    if d.doc_type == "invoice" and all(ln.unmatched for ln in d.lines):
         d.problems.append("no line of the invoice could be matched to an order line")
     if problem := _missing_note_ref(d.doc_type, d.ref_invoice_no):
         d.problems.append(problem)
@@ -504,7 +505,7 @@ def _finish(db: Session, d: Draft, pool: list[Candidate], printed_total: Decimal
     if d.supplier_code and d.doc_type == "invoice" and not (d.irn or "").strip():
         if _supplier_facts(db, d.supplier_code)[2] and _supplier_facts(db, d.supplier_code)[0] == "regular":
             d.assumptions.append("this supplier must issue e-invoices and the document shows no IRN")
-    if printed_total is not None and d.lines:
+    if printed_total is not None and d.lines and not any(ln.unmatched for ln in d.lines):
         expected = _expected_total(db, d)
         if expected is None:  # a total that cannot be checked is not a clean draft
             d.assumptions.append("the total could not be checked against the lines (the buyer's GSTIN was not read)")
@@ -540,12 +541,14 @@ def _build_lines(
                 )
             else:
                 d.problems.append(problem or f"could not map '{r['description']}'")
+            _keep_unmatched(d, r)
             continue
         key = (hit.po_no, hit.po_line_no)
         if key in seen:
             d.problems.append(
                 f"{hit.po_no} line {hit.po_line_no} appears twice on the invoice ('{seen[key]}' and '{r['description']}')"
             )
+            _keep_unmatched(d, r)  # which order line the second row is, AP says
             continue
         seen[key] = r["description"]
         if assumed:
@@ -574,6 +577,18 @@ def _build_lines(
                 str(taxable) if taxable is not None else None,
             )
         )
+
+
+def _keep_unmatched(d: Draft, r: dict[str, Any]) -> None:
+    """A row no order line was found for stays on the draft, marked, so AP picks its order line (by its position in
+    `edits`) instead of keying the whole invoice again. A quantity or price not read is 0 until AP enters it."""
+    qty, price, taxable, rate = r.get("qty"), r.get("unit_price"), r.get("taxable"), r.get("gst_rate")
+    d.lines.append(
+        DraftLine(
+            None, None, r["description"], str(qty if qty is not None else 0), str(price if price is not None else 0),
+            str(rate) if rate is not None else None, str(taxable) if taxable is not None else None, True,
+        )
+    )  # fmt: skip
 
 
 def _build_free_lines(d: Draft, rows: list[dict[str, Any]]) -> None:

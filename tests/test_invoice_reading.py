@@ -392,6 +392,34 @@ def test_an_invoice_line_with_no_order_line_to_go_to_leaves_the_draft_for_a_pers
     assert any("Gasket kit" in p for p in draft["problems"])
 
 
+def test_a_row_with_no_order_line_stays_on_the_draft_marked_so_ap_can_map_it_by_position(
+    ledger: Session,
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    po_no, _ = _goods(ledger)
+    spec = _spec(po_no, rows=[Row("Bearing", D(10), D(100)), Row("Gasket kit", D(2), D(50))])
+    draft_id = _read(ledger, docs.make(spec), _gateway(_says(spec))[0])
+
+    draft = _draft(ledger, draft_id)
+
+    assert draft["status"] == "needs_person"
+    rows = [(ln["description"], ln["po_line_no"], ln["unmatched"]) for ln in draft["proposal"]["lines"]]
+    assert rows == [("Bearing", 1, False), ("Gasket kit", None, True)], draft["problems"]  # keeps what was read
+    assert draft["proposal"]["lines"][1]["qty"] == "2" and draft["proposal"]["lines"][1]["unit_price"] == "50"
+    with pytest.raises(invoices.InvoiceInputError, match="needs its order number and line number"):
+        reading.confirm_draft(
+            ledger, draft_id, 1, as_of=TODAY, edits={"invoice_number": draft["proposal"]["invoice_number"]}
+        )
+    ledger.rollback()
+    done = reading.confirm_draft(
+        ledger, draft_id, 1, as_of=TODAY, edits={"lines": {"1": {"po_no": po_no, "po_line_no": 1}}}
+    )  # AP picks the order line of the second row by its position
+    assert (
+        ledger.execute(text("select count(*) from invoice_line where invoice_no = :n"), {"n": done.no}).scalar_one()
+        == 2
+    )
+
+
 def test_the_only_open_line_is_assumed_and_said_so_and_a_person_still_decides(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
     po_no, _ = _goods(ledger)
     spec = _spec(po_no, rows=[Row("Hex shaft coupling", D(10), D(100))])
