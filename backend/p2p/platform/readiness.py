@@ -96,6 +96,7 @@ SEPARATION = (
     Separation("SEP-17", "an invoice price variance accepted", "invoice.book", "chain:price_variance", ("invoices/release.py",)),
     Separation("SEP-18", "a payment recorded by the person who approved its run", "payment.record", "chain:payment_run", ("invoices/settlement.py",)),
     Separation("SEP-19", "a payment settled by the person who approved its run", "chain:payment_run", "payment.record", ("invoices/settlement.py", "invoices/bank_statement.py")),
+    Separation("SEP-20", "a changed bank account checked with the supplier", "supplier.propose", "payment.propose", ("invoices/bank_cooling.py",)),
 )  # fmt: skip
 # modules with a segregation-of-duties refusal that another check covers
 COVERED_ELSEWHERE = {
@@ -104,6 +105,7 @@ COVERED_ELSEWHERE = {
     "receiving/services.py": "duties (requester, receiver and invoice approver differ)",
     "receiving/reversal.py": "duties (neither the buyer, an approver nor the requester reverses a receipt)",
     "receiving/batches.py": "duties (the receiver never releases a batch, and a certificate is verified by someone who did not upload it)",
+    "invoices/service.py": "duties (the one who asked, confirmed, received or inspected cannot approve the invoice, or withdraw its approval)",
 }
 
 

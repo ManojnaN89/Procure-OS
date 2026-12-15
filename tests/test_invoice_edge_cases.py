@@ -263,7 +263,7 @@ def test_the_request_approver_may_approve_the_run_that_pays_it_and_it_is_logged(
 
 
 def test_invoice_before_receipt_is_due_from_the_acceptance_date(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
-    # given terms of 30 days from acceptance and an invoice taken in on 2 Nov before the goods
+    # given the order's terms of 45 days from acceptance and an invoice taken in on 2 Nov before the goods
     ledger.execute(text("update payment_terms set baseline = 'acceptance'"))
     ledger.commit()
     po_no, _ = _sent(ledger)
@@ -273,10 +273,10 @@ def test_invoice_before_receipt_is_due_from_the_acceptance_date(ledger: Session,
     # when the goods are accepted on 6 Nov and the invoice is matched again
     _receive(ledger, po_no, "10")
 
-    # then it is due 30 days from 6 Nov, not from the day it arrived
+    # then it is due 45 days from 6 Nov, not from the day it arrived
     row = _row(ledger, early.no)
     assert row["status"] == "approved"
-    assert row["due_date"] == date(2026, 12, 6)
+    assert row["due_date"] == date(2026, 12, 21)
 
 
 def test_the_acceptance_that_covers_the_invoice_is_its_day() -> None:
@@ -408,7 +408,7 @@ def test_an_einvoice_credit_note_without_irn_blocks(ledger: Session, outbox: Out
 
 
 def test_an_invoice_due_on_a_saturday_at_a_mon_sat_plant_keeps_that_saturday(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
-    # given the main stock location working Monday to Saturday, and net 30 from the invoice date
+    # given the main stock location working Monday to Saturday, and the order's net 45 from the invoice date
     ledger.execute(text("update location set working_days = 'Mon-Sat' where code = 'WH-BLR'"))
     ledger.commit()
     po_no, _ = _goods(ledger)
@@ -418,9 +418,9 @@ def test_an_invoice_due_on_a_saturday_at_a_mon_sat_plant_keeps_that_saturday(led
     )
     ledger.commit()
 
-    # when an invoice dated Thursday 5 Nov is booked (due Saturday 5 Dec)
+    # when an invoice dated Wednesday 4 Nov is booked (due Saturday 19 Dec)
     data = invoices.InvoiceIn(
-        supplier_code="S1", supplier_invoice_no="SAT-1", invoice_date=date(2026, 11, 5), supplier_gstin=S1_GSTIN,
+        supplier_code="S1", supplier_invoice_no="SAT-1", invoice_date=date(2026, 11, 4), supplier_gstin=S1_GSTIN,
         buyer_gstin=BUYER_GSTIN, lines=[invoices.InvLine(po_no, 1, D("10"), D("100"))],
     )  # fmt: skip
     done = invoices.enter_invoice(ledger, data, 1, as_of=TODAY)
@@ -428,7 +428,7 @@ def test_an_invoice_due_on_a_saturday_at_a_mon_sat_plant_keeps_that_saturday(led
     # then it is paid by that Saturday, not the Friday before
     row = _row(ledger, done.no)
     assert done.status == "approved", (done.status, row)
-    assert (row["due_date"], row["pay_by"]) == (date(2026, 12, 5), date(2026, 12, 5))
+    assert (row["due_date"], row["pay_by"]) == (date(2026, 12, 19), date(2026, 12, 19))
 
 
 def test_an_invoice_above_the_order_price_is_not_invoiced_not_received_on_the_books(

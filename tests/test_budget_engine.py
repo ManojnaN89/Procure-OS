@@ -30,6 +30,7 @@ from p2p.sourcing import service as sourcing
 
 D = Decimal
 client = TestClient(app)
+CARTONS_GL, CARTONS = "1420", D("1350.00")  # PK-01: 30 export cartons at Rs 45, a safe reorder
 FIELDS = ("budget", "held_by_requests", "held_by_orders", "spent", "committed", "requested", "used_pct", "status")
 
 
@@ -75,6 +76,10 @@ def _same_as_truth(r: Run, request_no: str, scenario: str, step: str) -> None:
         cut = plan.get(key[0], D(0))
         expected["held_by_requests"] -= cut
         expected["committed"] -= cut
+        # the truth leaves the cartons with the buyer; a replenishment order is now made at once
+        if key[0] == CARTONS_GL:
+            expected["held_by_requests"] -= CARTONS
+            expected["held_by_orders"] += CARTONS
         expected["used_pct"] = ((expected["committed"] + expected["requested"]) * 100 / expected["budget"]).quantize(
             D("0.01"), ROUND_HALF_UP
         )
@@ -189,7 +194,7 @@ def test_the_order_price_replaces_the_estimate_and_stock_is_spent_when_accepted(
     pin_today(date(2026, 11, 27))
     _same_as_truth(r, mo2, "BG1", "after_payment")
 
-    # a cancelled order gives the estimate back to its request line (PK-01 is still with the buyer: no order)
+    # the variance view adds up: what requests and orders hold, plus what is spent, is taken from the budget
     variance = client.get("/api/budgets/variance", headers=_headers(r, "U05")).json()
     loc = next(x for x in variance["locations"] if (x["location"], x["gl_code"]) == ("PLT-CKN", "1410"))
     held = D(loc["held_by_requests"]) + D(loc["held_by_orders"]) + D(loc["spent"])
