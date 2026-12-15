@@ -63,6 +63,16 @@ const FinKit = {
     return text && !/\/api\/|Traceback|^\s*[[{]/.test(text) ? text : fallback;
   },
 
+  /** The holder's name on a bank document against the supplier's legal name: the tone of its callout and its words. */
+  nameVerdict(check) {
+    const words = {
+      match: ["success", "The name on the document matches the legal name"],
+      partial: ["info", "The name on the document only partly matches the legal name"],
+      mismatch: ["warning", "The name on the document does not match the legal name"],
+    }[check?.verdict];
+    return { tone: words?.[0] || "warning", words: words?.[1] || "No account holder name was found on the document", against: check?.against || "" };
+  },
+
   /** A short trail under a record header: one-line steps; `now` is the current step (-1 for none). */
   trail(steps, now, label = "Progress") {
     return UI.recordTrail({ label, steps, now, compact: true, plain: true });

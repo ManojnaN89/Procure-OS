@@ -726,6 +726,8 @@ const PaymentsView = {
       <form class="form-grid u-mt-2" data-bank-reject><label>Rejection reason<input name="reason" required maxlength="500"></label>
         <button type="submit" class="btn btn-danger">Reject change</button><div role="status"></div>
       </form></details></div>` : "";
+    const documentCheck = candidate && canReview && row.evidence_id && Auth.can("supplier.verify_bank")
+      ? '<button type="button" class="btn btn-sm" data-doc-check>Check the document</button><div data-doc-check-result role="status"></div>' : "";
     const current = row.currentBank;
     const accounts = `<div class="card-grid">
       ${UI.card({ title: "Current account", body: current
@@ -749,6 +751,7 @@ const PaymentsView = {
         ["Number to call", this.esc(row.contactPhone || "")]],
       items: accounts, body: UI.card({ title: "Checks", body: UI.facts([
         ["Proof of account", proof],
+        ["Document check", documentCheck],
         ["Call-back to the number on file", callback ? UI.statusChip("Done", "approved", { act: false })
           : UI.statusChip("Call the supplier", "waiting")],
       ]) }) + UI.card({ title: "Payments held for bank verification",
@@ -763,6 +766,17 @@ const PaymentsView = {
       ],
       footer: UI.card({ title: candidate ? "Record the call-back and verify" : "Verify bank account", body: form }) + reject,
     };
+  },
+
+  /** Finance's reading of a pending change against its document: the account and IFSC are on it or not, and the name's verdict. */
+  documentCheckHtml(result) {
+    const yes = (found) => (found ? "Yes" : "No");
+    const verdict = FinKit.nameVerdict(result.name_check);
+    const word = { match: "Match", partial: "Partial", mismatch: "Mismatch" }[result.name_check?.verdict] || "Not found";
+    const facts = UI.facets([["Account on document", yes(result.account_on_document)], ["IFSC on document", yes(result.ifsc_on_document)],
+      ["Name", this.esc(word)], ["Compared with", this.esc(verdict.against)]]);
+    const clean = result.account_on_document && result.ifsc_on_document && result.name_check?.verdict === "match";
+    return clean ? facts : UI.callout("warning", "The document does not fully agree", facts);
   },
 
   wireBankReview(host, row, container, { href = "#/payments/bank-verification", reload = () => this.bankVerification(container) } = {}) {
@@ -785,6 +799,15 @@ const PaymentsView = {
           return;
         }
         await done("Bank change rejected");
+      });
+    };
+    const check = host.querySelector("[data-doc-check]");
+    if (check) check.onclick = () => {
+      const out = host.querySelector("[data-doc-check-result]");
+      void this.guarded(check, out, async () => {
+        const response = await API.postJSON(`/api/suppliers/${encodeURIComponent(row.supplier.id)}/bank-candidates/${row.candidate_id}/document-check`, {});
+        out.innerHTML = response.ok ? this.documentCheckHtml(response.data)
+          : `<span class="field-error">${this.esc(FinKit.errorText(response, "The document could not be checked."))}</span>`;
       });
     };
     const form = host.querySelector("[data-verify-account]");
@@ -1203,6 +1226,9 @@ const PaymentsView = {
       if (preview) add('<button type="button" class="btn" id="showFile">Show bank file</button>');
       add('<button type="button" class="btn" id="downloadFile">Download bank file</button>', { download: true, id: "downloadFile", label: "Download bank file", icon: "file-download" });
     }
+    if (run.status === "file_generated" && this.canPropose()) {
+      add('<button type="button" class="btn" id="cancelFile">Take back bank file</button>', { id: "cancelFile", label: "Take back bank file", icon: "arrow-back-up" });
+    }
     if (run.can_cancel && this.canPropose()) {
       reasons.push('<label class="field" data-reason-field="cancelRun">Cancellation reason<input id="cancelReason"></label>');
       add('<button type="button" class="btn btn-danger" id="cancelRun">Cancel run</button>', { id: "cancelRun", label: "Cancel run", icon: "circle-x", danger: true });
@@ -1302,7 +1328,7 @@ const PaymentsView = {
           ...base, status: this.runStatus(run), amount: UI.wholeMoney(run.total),
           owner: this.runOwner(run), nextStep: this.runNext(run.status, this.pendingApprover(run), run.awaiting_review, this.returnedCount(run)),
           items: this.runPayments(run, { includeActions: false }), insight: this.runInsight(run), activity: '<div data-run-history></div>',
-          body: this.runStage(run) + this.runTaxHold(run) + this.runTotals(run) + this.bankFilePanel(run)
+          body: this.runStage(run) + this.runTaxHold(run) + this.bankChecks(run) + this.runTotals(run) + this.bankFilePanel(run)
             + '<div data-payment-decisions></div><div data-record-activity></div>',
           footer: UI.decisionBar({ label: "Payment run actions", ...controls })
             + this.statementImport(run)
@@ -1387,6 +1413,7 @@ const PaymentsView = {
       })}
       ${this.runStage(run)}
       ${this.runTaxHold(run)}
+      ${this.bankChecks(run)}
       ${decisionBar}
       <div id="runNote" class="field-error text-sm" role="status"></div>
       ${run.cancel_reason ? UI.callout("warning", "Run cancelled",
@@ -1476,6 +1503,14 @@ const PaymentsView = {
         },
       });
     };
+    on("cancelFile", async () => {
+      const values = await InvoicesView.decisionDialog(`Take back the bank file of ${id}?`, { required: true });
+      if (!values) return;
+      const res = await API.postJSON(`/api/payment-runs/${encodeURIComponent(id)}/cancel-file`, { reason: values.text });
+      if (!res.ok) { note.textContent = FinKit.errorText(res, "The request was not sent."); return; }
+      this.showFileTakeBack(container, note, id, values.text);
+      UI.actionToast({ number: id, outcome: "Take-back asked for", next: { message: "Waiting for a second person's approval" }, href: this.runHref(id) });
+    });
     on("makeFile", async () => {
       const res = await API.postJSON(`/api/payment-runs/${encodeURIComponent(id)}/file`, {});
       if (res.ok) { done("Bank file ready", res.data, "Finance can download the file"); return; }
@@ -1519,10 +1554,15 @@ const PaymentsView = {
       if (!file) { out.textContent = "Choose the statement file first."; return; }
       out.textContent = "";
       const importButton = form.querySelector("#importStmt");
-      const res = await API.uploadFiles([file], async () => API.postJSON("/api/payment-runs/statement", { csv: await file.text() }), {
-        inputs: [input], buttons: [importButton], href,
-        success: (data) => `Bank statement imported · ${plural((data.settled || []).length, "payment")} settled`,
-      });
+      const send = () => {
+        const body = new FormData();
+        body.append("file", file, file.name);
+        return API.uploadFiles([file], () => API.postForm("/api/payment-runs/statement", body), {
+          inputs: [input], buttons: [importButton], href, quiet: StatementColumns.needed,
+          success: (data) => `Bank statement imported · ${plural((data.settled || []).length, "payment")} settled`,
+        });
+      };
+      const res = await StatementColumns.upload(StatementColumns.BANK, file, "", send);
       if (!form.isConnected) return;
       if (!res.ok) {
         out.innerHTML = UI.callout("danger", "Bank statement import failed", `<p>${this.esc(FinKit.errorText(res, "The statement was not read."))}</p>`);
@@ -1533,7 +1573,8 @@ const PaymentsView = {
       out.innerHTML = `<div>${plural((data.settled || []).length, "payment")} settled${(data.runs_paid || []).length ? `, ${plural((data.runs_paid || []).length, "run")} paid` : ""}.</div>
         ${(data.already_paid || []).length ? `<div>${plural((data.already_paid || []).length, "line")} had already settled.</div>` : ""}
         ${(data.for_a_person || []).length ? `<div class="field-error">${plural((data.for_a_person || []).length, "line")} needs a person in Reconciliation → Bank lines:<ul style="margin:4px 0 0 18px;">${(data.for_a_person || []).slice(0, 10).map((line) => `<li>${this.esc(line.why || "")}${line.utr ? ` · ${this.esc(line.utr)}` : ""}</li>`).join("")}</ul></div>` : ""}
-        ${(data.returns || []).length ? `<div class="field-error">${plural((data.returns || []).length, "credit line")} may be a bank return; none was applied automatically.</div>` : ""}`;
+        ${(data.returns || []).length ? `<div class="field-error">${plural((data.returns || []).length, "credit line")} may be a bank return; none was applied automatically.</div>` : ""}
+        ${StatementColumns.skippedHtml(data)}`;
       const report = out.innerHTML;
       await refresh(data);
       const refreshed = container.querySelector("#stmtResult");
@@ -1560,6 +1601,7 @@ const PaymentsView = {
     const note = this.paymentNote(payment, run);
     return `<details><summary><strong>${this.esc(payment.supplier)}</strong>
       ${payment.msme ? UI.pill("MSME", "info") : ""}
+      ${this.bankChip(payment)}
       ${Number(payment.discount) > 0 ? UI.pill(`${UI.wholeMoney(payment.discount)} discount`, "done") : ""}
       <span class="cell-muted">${ref}${payment.account_mask ? ` · ${this.esc(payment.account_mask)}` : ""}${payment.invoices?.length > 1 ? ` · ${plural(payment.invoices.length, "invoice")}` : ""}</span></summary>
       <div class="u-stack u-mt-2">${this.docNo(payment.id)}${note ? `<p class="help">${this.esc(note)}</p>` : ""}
@@ -1593,8 +1635,55 @@ const PaymentsView = {
     }
   },
 
+  /** The take-back of a bank file is a proposal: say so where the buttons were, and take the action away. */
+  showFileTakeBack(container, note, id, reason) {
+    let slot = container.querySelector("[data-run-notice]");
+    if (!slot) {
+      slot = document.createElement("div");
+      slot.dataset.runNotice = "";
+      note.before(slot);
+    }
+    slot.innerHTML = UI.callout("info", "Waiting for a second person's approval", `<p>Taking back the bank file of ${this.esc(id)}: ${this.esc(reason)}</p>`);
+    container.querySelectorAll("#cancelFile").forEach((button) => { button.hidden = true; });
+    note.textContent = "";
+  },
+
+  /** A payment to a bank account changed a few days ago: when it changed, from when it may be paid, who checked it and why. */
+  bankChanged(payment) { return payment.bank_changed || null; },
+  checkedBy(flag) { return flag.checked_by_name || UI.person(flag.checked_by, "", "Finance"); },
+  bankChip(payment) {
+    const flag = this.bankChanged(payment);
+    if (!flag) return "";
+    const tip = [`Paid from ${UI.date(flag.paid_from)}`, flag.checked ? `checked with the supplier by ${this.checkedBy(flag)}: ${flag.reason}` : "not yet checked with the supplier"].join(" · ");
+    return UI.statusChip(`Bank changed ${UI.date(flag.changed_on, { short: true })}`, "waiting", { act: !flag.checked, reason: tip });
+  },
+  bankChecks(run) {
+    const flagged = (run.payments || []).filter((payment) => this.bankChanged(payment));
+    if (!flagged.length) return "";
+    const waiting = flagged.some((payment) => !payment.bank_changed.checked);
+    const items = flagged.map((payment) => {
+      const flag = payment.bank_changed;
+      const state = flag.checked ? `Checked by ${this.esc(this.checkedBy(flag))}: ${this.esc(flag.reason)}`
+        : `Not checked yet${run.can_verify_bank ? ` <button type="button" class="btn btn-sm" data-bank-verify="${this.esc(payment.id)}">Verified with supplier</button>` : ""}`;
+      return `<li>${this.esc(payment.supplier)} <span class="cell-muted">${this.esc(flag.account || "")}</span> · Bank changed ${UI.date(flag.changed_on)}, paid from ${UI.date(flag.paid_from)} · ${state}</li>`;
+    }).join("");
+    return UI.callout(waiting ? "warning" : "info", waiting ? "Bank account changed recently" : "Changed bank accounts checked", `<ul class="u-plain-list">${items}</ul>`);
+  },
+  wireBankChecks(container, run, note, reload) {
+    container.querySelectorAll("[data-bank-verify]").forEach((button) => button.addEventListener("click", () => this.guarded(button, note, async () => {
+      const payment = (run.payments || []).find((entry) => entry.id === button.dataset.bankVerify);
+      const values = await InvoicesView.decisionDialog(`Account of ${payment.supplier} checked with the supplier?`, { required: true });
+      if (!values) return;
+      const res = await API.postJSON(`/api/payment-runs/${encodeURIComponent(run.id)}/payments/${encodeURIComponent(payment.id)}/bank-verified`, { reason: values.text });
+      if (!res.ok) { note.textContent = FinKit.errorText(res, "The check was not recorded."); return; }
+      UI.actionToast({ number: payment.id, outcome: "Bank account checked", next: { message: "The run can go on" }, href: this.runHref(run.id) });
+      reload();
+    })));
+  },
+
   wirePaymentActions(container, run, note, reload) {
     FinanceDisplay.bindDownloads(container, this.runHref(run.id));
+    this.wireBankChecks(container, run, note, reload);
     container.querySelectorAll("form[data-payment-form]").forEach((form) => form.addEventListener("submit", async (event) => {
       event.preventDefault();
       const payment = form.dataset.payment;

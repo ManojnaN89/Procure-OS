@@ -686,6 +686,7 @@ a.stage:hover { background: var(--color-hover); color: var(--color-text); }
   border: 1px solid var(--color-border); border-radius: var(--radius-xl);
   background: var(--color-surface); color: var(--color-text); box-shadow: var(--shadow-lg);
 }
+.suite-confirm-wide { width: min(46rem, calc(100% - 2rem)); overflow: auto; }
 .suite-confirm::backdrop { background: var(--suite-scrim); }
 .suite-confirm-body { padding: var(--space-5); overflow-wrap: anywhere; }
 .suite-confirm-body h2 { margin: 0; font-size: var(--text-lg); }
