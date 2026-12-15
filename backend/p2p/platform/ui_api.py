@@ -2999,6 +2999,8 @@ def _po_person(people: People, actor: str | int | None) -> str | None:
     kind, _, name = str(actor or "").partition(":")
     if kind in {"rule", "agent"} or (kind in {"service", "system"} and name.startswith("autopilot")):
         return "Autopilot"
+    if kind == "buyer":  # the approval of a catalog order is the buyer's own issue (orders/workflow.py)
+        return f"{people.display(people(name)) or name} (buyer's issue)"
     return people.display(people(actor))
 
 

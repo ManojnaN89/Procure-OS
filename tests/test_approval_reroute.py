@@ -91,7 +91,9 @@ def test_buyer_resubmits_an_unchanged_sent_back_order_using_todays_rules(monkeyp
 
     # Then the same order version enters a new round, with the current rules, a task, and an audit row.
     assert result == {"status": "submitted"}
-    find_rule.assert_called_once_with(db, "po", Decimal("100.00"), TODAY)
+    find_rule.assert_called_once_with(
+        db, "po", Decimal("100.00"), TODAY, spend_type="non_catalog"
+    )  # no live line: not catalog
     assert resolve.call_args.kwargs["exclude"] == {"BUYER", "SUBMITTER"}
     assert resolve.call_args.kwargs["on_date"] == TODAY
     step = next(

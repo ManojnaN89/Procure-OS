@@ -67,7 +67,7 @@ class Company:
                 Band(r["rule_code"], Decimal(r["min_value"]), Decimal(r["max_value"]),
                      () if r["approver_chain"] == "auto" else tuple(r["approver_chain"].split(">")))
                 for r in rows
-                if r["document"] == "po"
+                if r["document"] == "po" and r["spend_type"] not in ("catalog", "non_catalog")  # one kind of order, not a band
             ),
             key=lambda b: b.low,
         )  # fmt: skip

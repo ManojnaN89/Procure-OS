@@ -22,7 +22,6 @@ from p2p.approvals import budget, rules
 from p2p.erp import freshness
 from p2p.formulas import touchless as tl
 from p2p.formulas.orders import approval_value
-from p2p.formulas.touchless import PRICE_LIST
 from p2p.orders import contracts as contract_usage
 from p2p.orders import dispatch
 from p2p.platform import audit
@@ -133,6 +132,35 @@ def buyer_tier_top(db: Session, today: date) -> Decimal | None:
     return lowest.max_value if lowest.is_automatic else None
 
 
+def spend_type_of(db: Session, po_no: str) -> str:
+    """The order's spend type for the `po` approval rows: catalog (every live line on a contract or a safe reorder) or not."""
+    return tl.spend_type(
+        [
+            tl.route_of(r[0], r[1])
+            for r in db.execute(
+                text("select source, source_ref from po_line where po_no = :n and status <> 'cancelled'"), {"n": po_no}
+            )
+        ]
+    )
+
+
+def buyer_may_issue(db: Session, po_no: str) -> bool:
+    """Whether the buyer's own issue can approve an order the touchless tests did not pass: none of the tests that need
+    a person failed (supplier, contract room, budget, advance, a line a person directed, a revision), and the buyer did
+    not ask for any of its goods. Read from the tests `decide` kept on the order."""
+    row = db.execute(text("select buyer, touchless_checks from po where no = :n"), {"n": po_no}).one()
+    failed = {c["test"] for c in row[1] or [] if not c["passed"]}
+    if not row[0] or failed & tl.PERSON_TESTS:
+        return False
+    return not db.execute(
+        text(
+            "select exists (select 1 from po_line_source s join request r on r.no = s.request_no "
+            "where s.po_no = :n and s.status <> 'cancelled' and r.requester = :b)"
+        ),
+        {"n": po_no, "b": row[0]},
+    ).scalar_one()
+
+
 def facts(db: Session, po_no: str, rule: rules.ApprovalRule, today: date) -> tl.Facts:
     """What our own records say about the order, for the tests."""
     po = (
@@ -150,11 +178,7 @@ def facts(db: Session, po_no: str, rule: rules.ApprovalRule, today: date) -> tl.
     lines = tuple(
         tl.OrderLine(
             r["description"] or r["item_code"] or f"line {r['line_no']}",
-            ("price_list" if r["source_ref"] in (None, PRICE_LIST) else "contract")
-            if r["source"] == "contract"
-            else str(r["source_ref"])
-            if r["source"] == "direct"
-            else "quotation",
+            tl.route_of(r["source"], r["source_ref"]),
             Decimal(r["unit_price"]),
             None if r["est_price"] is None else Decimal(r["est_price"]),
         )

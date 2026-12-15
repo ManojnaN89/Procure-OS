@@ -18,6 +18,25 @@ PRICE_LIST = (
     "price_list"  # a supplier's listed price with no contract behind it: bought like one, never touchless (DF-09)
 )
 TOUCHLESS_ROUTES = ("contract", "reorder")  # single source, emergency and quotation lines always wait for a buyer
+# An order's spend type in the `po` approval rows: catalog when every line is on a contract or a safe reorder, else not
+CATALOG, NON_CATALOG = "catalog", "non_catalog"
+# The tests whose failure needs a person above the buyer: the buyer's own issue never covers them
+PERSON_TESTS = frozenset({
+    "touchless.supplier", "touchless.contract", "touchless.budget", "touchless.advance", "touchless.directed",
+    "touchless.revision",
+})  # fmt: skip
+
+
+def route_of(source: str, source_ref: str | None) -> str:
+    """How a purchase order line was bought: contract, price_list, reorder, single_source, emergency or quotation."""
+    if source == "contract":
+        return "price_list" if source_ref in (None, PRICE_LIST) else "contract"
+    return str(source_ref) if source == "direct" else "quotation"
+
+
+def spend_type(routes: list[str]) -> str:
+    """CATALOG when there are lines and every one is on a contract or a safe reorder, else NON_CATALOG."""
+    return CATALOG if routes and all(r in TOUCHLESS_ROUTES for r in routes) else NON_CATALOG
 
 
 @dataclass(frozen=True)

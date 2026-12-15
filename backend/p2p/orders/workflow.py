@@ -18,6 +18,7 @@ from p2p.approvals.workflow import ApprovalError, name_of, notify_person, org_co
 from p2p.formulas.calendar import business_today
 from p2p.formulas.money import format_inr
 from p2p.formulas.orders import approval_value
+from p2p.formulas.touchless import CATALOG
 from p2p.orders import approved_versions, dispatch, small_decisions, touchless
 from p2p.platform import audit, notifications, otp, permissions, proposals, settings, task_lifecycle, tasks, users
 from p2p.platform.sod import Actor
@@ -135,12 +136,19 @@ def _chain(
         rule = _above(db, rule, today)
 
 
+def order_rule(db: Session, po: dict[str, Any], value: Decimal, today: date) -> rules.ApprovalRule:
+    """The `po` row for an order at this value. The rows may name the order's spend type (catalog: every line on a
+    contract or a safe reorder; else non_catalog), so an order from a quotation can need the Manager where a catalog
+    order of the same value needs only the buyer's issue."""
+    return rules.find_rule(db, "po", value, today, spend_type=touchless.spend_type_of(db, po["no"]))
+
+
 def people_for(
     db: Session, po: dict[str, Any], total: Decimal, today: date, also: frozenset[str] = frozenset()
 ) -> tuple[rules.ApprovalRule, list[rules.Step]]:
     """The band and people who would approve an order at this total, never one of its makers (nor `also`): the excess
     revision asks the person the `po` rows name for the new total (9.3.1, OP-6). A band with nobody moves up."""
-    return _chain(db, po, rules.find_rule(db, "po", total, today), today, also)
+    return _chain(db, po, order_rule(db, po, total, today), today, also)
 
 
 def refuse_outside_band(db: Session, po: dict[str, Any], person: str | None, today: date | None = None) -> None:
@@ -148,7 +156,7 @@ def refuse_outside_band(db: Session, po: dict[str, Any], person: str | None, tod
     is the approver's limit for that decision, from the same rule rows that approve the order (DF-08)."""
     refuse_maker(db, po, person)
     today = today or business_today()
-    rule, steps = _chain(db, po, rules.find_rule(db, "po", approval_value(po), today), today)
+    rule, steps = _chain(db, po, order_rule(db, po, approval_value(po), today), today)
     allowed = {s.approver for s in steps} | {s.delegate for s in steps if s.delegate}
     while rule.max_value is not None:
         try:
@@ -244,7 +252,7 @@ def submit(
     # supplier), but it is never issued: approving and sending it are refused (D-03 R5)
     own = approval_value(po)
     judged, earlier, split_rule = small_decisions.split_judged(db, po, own, today)  # same item and supplier, 7 days
-    first = rules.find_rule(db, "po", judged, today)
+    first = order_rule(db, po, judged, today)
     if judged != own:
         audit.record(
             db, actor, "po.split_check", "po", po_no, after={"own": str(own), "judged": str(judged), "orders": earlier},
@@ -260,8 +268,11 @@ def submit(
             audit.record(db, actor, "po.resubmit_requested", "po", po_no)
         return _hold_for_budget(db, tenant, po_no, budget.summary(checks), actor)
     round_no = int(po["approval_round"]) + 1
-    if not sent_back and not release and first.is_automatic and touchless.decide(db, po_no, first, today):
-        return _approve_by_rule(db, tenant, po_no, po, first, round_no, actor, budget_note)
+    if not sent_back and not release and first.is_automatic:
+        if touchless.decide(db, po_no, first, today):
+            return _approve_by_rule(db, tenant, po_no, po, first, round_no, actor, budget_note)
+        if _buyer_issues(db, po_no, first):
+            return _approve_by_buyer_issue(db, po_no, po, first, round_no, actor, budget_note)
     submitter = org_code_of(db, int(actor.id)) if actor.kind == "user" and str(actor.id).isdigit() else None
     try:
         rule, steps = _chain(db, po, first, today, frozenset({submitter}) if submitter else frozenset())
@@ -363,6 +374,52 @@ def _approve_by_rule(
     )
     db.commit()
     touchless.issue(db, po_no, tenant)
+    return "approved"
+
+
+def _buyer_issues(db: Session, po_no: str, rule: rules.ApprovalRule) -> bool:
+    """Whether the buyer's own issue is this order's approval: the company's row for a catalog order in the buyer's band
+    says 'buyer', and the order is such an order that no test needing a person stopped (touchless.buyer_may_issue)."""
+    return rule.chain == "buyer" and rule.spend_type == CATALOG and touchless.buyer_may_issue(db, po_no)
+
+
+def _approve_by_buyer_issue(
+    db: Session,
+    po_no: str,
+    po: dict[str, Any],
+    rule: rules.ApprovalRule,
+    round_no: int,
+    actor: Actor,
+    budget_note: str,
+) -> str:
+    """A catalog order in the buyer's band the touchless tests did not pass: the rule approves it, on the condition that
+    the buyer issues it, so it waits approved for the buyer to send (the company's autonomy gate sends nothing here)."""
+    reason = (
+        f"Approved under rule {rule.code} v{rule.version} (up to {format_inr(rule.max_value)}): every line is on a "
+        f"contract or a safe reorder, so the buyer's own issue is the approval. The buyer sends it."
+        f"{budget_note}"
+    )
+    audit.record(
+        db, actor, "po.submit", "po", po_no,
+        before={"status": "draft"}, after={"rule": rule.code, "version": rule.version, "approvers": []},
+        rule_version=f"{rule.code}:v{rule.version}",
+    )  # fmt: skip
+    db.execute(
+        text(
+            "update po set status = 'approved', approved_at = now(), rule_code = :rc, rule_version = :rv, "
+            "decision_reason = :why, approval_round = :r where no = :n"
+        ),
+        {"rc": rule.code, "rv": rule.version, "why": reason, "r": round_no, "n": po_no},
+    )
+    version = approved_versions.record(
+        db, po_no, approved_by=f"buyer:{po['buyer']}", rule_code=rule.code, rule_version=rule.version,
+        band=approved_versions.band_max(db, rule),
+    )  # fmt: skip
+    audit.record(
+        db, Actor("rule", rule.code), "po.buyer_issue_approved", "po", po_no, after={"version": version},
+        reason=reason, rule_version=f"{rule.code}:v{rule.version}",
+    )  # fmt: skip
+    db.commit()
     return "approved"
 
 

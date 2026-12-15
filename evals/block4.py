@@ -284,6 +284,7 @@ class Oracle:
             for r in self.rules
             if r["document"] == document
             and not r["approver_chain"].startswith("+")
+            and r.get("spend_type") not in ("catalog", "non_catalog")  # rows for one kind of order, not value bands
             and r["effective_from"] <= on.isoformat()
             and (not r.get("effective_to") or r["effective_to"] >= on.isoformat())
         ]

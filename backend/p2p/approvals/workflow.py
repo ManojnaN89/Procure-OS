@@ -686,8 +686,9 @@ def _acting(db: Session, no: str, user_id: int) -> tuple[dict[str, Any], dict[st
         raise ApprovalError("this login is not linked to a person in the organisation, so it cannot approve")
     if not users.is_active(user_id):
         raise ApprovalError("this login is deactivated, so it cannot approve")
+    decider = dict(step)
     if me not in (step["approver"], step["delegate"]):
-        step = _stand_in(db, req, dict(step), me)
+        decider = _stand_in(db, req, decider, me)
     if me == req["requester"]:
         raise ApprovalError("segregation of duties: the requester cannot approve their own request")
     if _decided_in_round(db, no, int(req["approval_round"]), me):
@@ -696,7 +697,7 @@ def _acting(db: Session, no: str, user_id: int) -> tuple[dict[str, Any], dict[st
         )
     if not permissions.can_anywhere(db, user_id, "request.approve"):
         raise permissions.PermissionDenied("this role may not approve requests")
-    return req, dict(step), me
+    return req, decider, me
 
 
 def _stand_in(db: Session, req: dict[str, Any], step: dict[str, Any], me: str) -> dict[str, Any]:

@@ -114,6 +114,10 @@ cost_centres:
 # new ones. A price above the order is the buyer's to accept or reject, any size, from 1 Dec 2026 (VAR-01 v2, owner
 # decision 9 Dec, re-confirmed 11 Dec; it starts with the run limit, so the demo day 4 Dec shows the buyer and the eval
 # date 6 Nov stays on the Manager's v1).
+# Purchase orders (owner, 15 Dec): the buyer's own issue is the approval up to Rs 1,00,000 only for a catalog order (every
+# line on a contract or a safe reorder: PO-04); every other order, any value, is the Manager's (PO-03), and any order above
+# Rs 1,00,000 (PO-05, PO-02). PO-01 v2 and PO-02 stay for what asks the band without the order's lines (the touchless
+# band, the award's value limit).
 approval_rules: |
   rule_code,document,min_value,max_value,category_code,department_code,location_code,spend_type,approver_chain,version,effective_from,effective_to
   REQ-01,request,0.00,10000.00,ANY,ANY,ANY,ANY,auto,1,2025-04-01,2026-10-31
@@ -128,6 +132,9 @@ approval_rules: |
   PO-01,po,0.00,100000.00,ANY,ANY,ANY,ANY,auto,1,2025-04-01,2026-10-31
   PO-01,po,0.00,100000.00,ANY,ANY,ANY,ANY,buyer,2,2026-11-01,
   PO-02,po,100000.01,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-04-01,
+  PO-03,po,0.00,999999999.00,ANY,ANY,ANY,non_catalog,manager,1,2026-11-01,
+  PO-04,po,0.00,100000.00,ANY,ANY,ANY,catalog,buyer,1,2026-11-01,
+  PO-05,po,100000.01,999999999.00,ANY,ANY,ANY,catalog,manager,1,2026-11-01,
   POA-01,po_amendment,0.00,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-04-01,
   VAR-01,price_variance,0.00,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-04-01,2026-11-30
   VAR-01,price_variance,0.00,999999999.00,ANY,ANY,ANY,ANY,buyer,2,2026-12-01,
