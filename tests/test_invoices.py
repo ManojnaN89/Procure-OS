@@ -239,7 +239,8 @@ def test_an_invoice_that_agrees_with_the_order_and_the_receipt_is_approved_and_b
         D("1180.00"),
     )
     assert (row["payment_block"], row["fy"], row["dedupe_key"]) == ("none", "2026-27", "INV1")
-    assert row["due_date"] == date(2026, 12, 6) and row["booked_at"] is not None  # net 30 from the invoice date
+    # net 45 from the invoice date: the order's terms (from its contract), not the supplier master's net 30
+    assert row["due_date"] == date(2026, 12, 21) and row["booked_at"] is not None
     assert ledger.execute(text("select invoiced_qty from po_line")).scalar_one() == D("10")
     assert ledger.execute(text("select amount, base from tds_entry")).one() == (D("0.00"), D("0.00"))
     results = ledger.execute(text("select result, reason_codes from match_result")).all()
@@ -739,7 +740,7 @@ def test_ap_enters_an_invoice_over_the_api_and_sees_it_matched_and_the_others_ca
     assert (detail["total"], detail["status"], detail["due_date"], detail["can_enter"], detail["can_act"]) == (
         "1180.00",
         "approved",
-        "2026-12-06",
+        "2026-12-21",  # the order's net 45, not the supplier master's net 30
         True,
         False,
     )

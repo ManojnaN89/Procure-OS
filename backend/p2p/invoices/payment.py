@@ -59,6 +59,19 @@ def _terms(db: Session, code: str | None) -> dict[str, Any] | None:
     return dict(row) if row else None
 
 
+def terms_code(db: Session, invoice_no: str, supplier_terms: str | None) -> str | None:
+    """The payment terms an invoice is due by: those of the order it bills (the ones the supplier accepted; the first
+    line's order if it bills several), else the supplier master's, as for a bill without an order."""
+    on_order = db.execute(
+        text(
+            "select po.payment_terms_code from invoice_line il join po on po.no = il.po_no "
+            "where il.invoice_no = :n and po.payment_terms_code is not null order by il.line_no limit 1"
+        ),
+        {"n": invoice_no},
+    ).scalar()
+    return str(on_order) if on_order else supplier_terms
+
+
 # ---- booking ----------------------------------------------------------------------------------
 
 
@@ -203,11 +216,10 @@ def automatic_candidates(db: Session, on: date, through: date) -> list[dict[str,
     rows = (
         db.execute(
             text(
-                "select i.*, s.msme_category, s.msme_agreement, s.agreed_payment_days, t.baseline, t.days, "
+                "select i.*, s.msme_category, s.msme_agreement, s.agreed_payment_days, s.payment_terms_code, "
                 "exists (select 1 from match_result m where m.invoice_no = i.no and m.result = 'blocked' "
                 "and m.resolved_at is null and :price = any(coalesce(m.reasons, array[m.reason_codes]))) as price_block "
                 "from invoice i join supplier s on s.code = i.supplier_code "
-                "left join payment_terms t on t.code = s.payment_terms_code "
                 "where i.type = 'invoice' and i.status not in ('paid', 'cancelled') and i.received_on <= :on "
                 "and (coalesce(i.pay_by, i.due_date) is null or coalesce(i.pay_by, i.due_date) <= :through) "
                 "order by i.no for update of i"
@@ -230,7 +242,8 @@ def automatic_candidates(db: Session, on: date, through: date) -> list[dict[str,
                     accepted, bool(inv["msme_agreement"]), inv["agreed_payment_days"], limits
                 )
             if pay_by is None:
-                due = _invoice_due(inv, inv, inv if inv["days"] is not None else None, accepted, limits)
+                terms = _terms(db, terms_code(db, inv["no"], inv["payment_terms_code"]))
+                due = _invoice_due(inv, inv, terms, accepted, limits)
                 pay_by = rules.pay_by(due, calendar)
         if pay_by <= through:
             candidates.append({**inv, "pay_by": pay_by, "msme_deadline": deadline})
@@ -241,7 +254,7 @@ def automatic_candidates(db: Session, on: date, through: date) -> list[dict[str,
 
 def invoice_due(db: Session, invoice: dict[str, Any], limits: rules.MsmeLimits) -> date:
     """The terms-based due date, including for an invoice awaiting resolution of a hold."""
-    terms = _terms(db, invoice["payment_terms_code"])
+    terms = _terms(db, terms_code(db, invoice["no"], invoice["payment_terms_code"]))
     return _invoice_due(invoice, invoice, terms, accepted_on(db, invoice), limits)
 
 
@@ -251,7 +264,7 @@ def book_invoice(db: Session, no: str) -> None:
     if inv["type"] != "invoice" or inv["booked_at"] is not None:
         return
     sup = db.execute(text("select * from supplier where code = :c"), {"c": inv["supplier_code"]}).mappings().one()
-    terms = _terms(db, sup["payment_terms_code"])
+    terms = _terms(db, terms_code(db, no, sup["payment_terms_code"]))
     due = _invoice_due(dict(inv), dict(sup), terms, accepted_on(db, dict(inv)), msme_limits(db))
     used_g, used_t = _use_advances(db, dict(inv))
     booked_on = _booked_on(db, inv["invoice_date"])

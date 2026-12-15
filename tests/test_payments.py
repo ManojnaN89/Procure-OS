@@ -14,9 +14,10 @@ from test_orders import _logins, shop  # noqa: F401 - fixtures
 from test_receiving import store  # noqa: F401 - fixtures
 from test_sourcing import PASSWORD, Outbox, db, outbox  # noqa: F401 - fixtures
 
+from p2p.formulas import payment as rules
 from p2p.invoices import payment, runs, settlement
 from p2p.main import app
-from p2p.platform import demo, users
+from p2p.platform import demo, reference, users
 
 D = Decimal
 client = TestClient(app)
@@ -141,13 +142,16 @@ def test_a_small_suppliers_interest_runs_from_the_msmed_deadline_not_an_earlier_
     # given a micro supplier with a written 45-day agreement whose Net 30 terms fall due earlier,
     # when it is paid on the statutory deadline, then nothing is late and no interest is due;
     # one day after the deadline the interest starts
-    _, inv_no = _two_suppliers(ledger)
+    po_no, _ = _goods(ledger, qty="10", price="100")
+    ledger.execute(text("update po set payment_terms_code = 'NET30' where no = :p"), {"p": po_no})
     ledger.execute(
         text(
             "update supplier set msme_category = 'micro', msme_agreement = true, agreed_payment_days = 45 "
             "where code = 'S1'"
         )
     )
+    ledger.commit()
+    inv_no = _invoice(ledger, po_no, "10", "100", number="S1-1").no
     ledger.execute(text("insert into ref_rbi_bank_rate (effective_from, rate_pct) values ('2024-11-01', 5.75)"))
     ledger.commit()
     inv = ledger.execute(text("select * from invoice where no = :n"), {"n": inv_no}).mappings().one()
@@ -156,6 +160,56 @@ def test_a_small_suppliers_interest_runs_from_the_msmed_deadline_not_an_earlier_
 
     assert payment.payable(ledger, inv_no, deadline).interest == D("0")
     assert payment.payable(ledger, inv_no, deadline + timedelta(days=1)).interest > D("0")
+
+
+def test_an_invoice_against_an_order_is_due_by_the_orders_terms_not_the_supplier_masters(ledger: Session) -> None:
+    # given an order the supplier accepted at Net 30 while the supplier master says Net 45,
+    # when its invoice is booked, then it is due 30 days from the invoice date (a business day on or before)
+    po_no, _ = _goods(ledger, qty="10", price="100")
+    ledger.execute(text("update po set payment_terms_code = 'NET30' where no = :p"), {"p": po_no})
+    ledger.execute(text("update supplier set payment_terms_code = 'NET45' where code = 'S1'"))
+    ledger.commit()
+
+    inv = _invoice(ledger, po_no, "10", "100", number="S1-T30")
+
+    row = _row(ledger, inv.no)
+    assert row["due_date"] == TODAY + timedelta(days=30)
+    assert row["pay_by"] == rules.pay_by(row["due_date"], reference.company_calendar(ledger))
+    master = {
+        **row,
+        "msme_category": None,
+        "msme_agreement": False,
+        "agreed_payment_days": None,
+        "payment_terms_code": "NET45",
+    }
+    assert payment.invoice_due(ledger, master, payment.msme_limits(ledger)) == row["due_date"]
+
+
+def test_a_small_suppliers_order_terms_set_the_due_date_but_the_msmed_deadline_is_unchanged(ledger: Session) -> None:
+    # given a micro supplier with a written 45-day agreement, an order at Net 30 and a master at Net 45,
+    # then the invoice is due on the order's 30 days, and the statutory deadline is still acceptance plus 45
+    po_no, _ = _goods(ledger, qty="10", price="100")
+    ledger.execute(text("update po set payment_terms_code = 'NET30' where no = :p"), {"p": po_no})
+    ledger.execute(
+        text(
+            "update supplier set payment_terms_code = 'NET45', msme_category = 'micro', msme_agreement = true, "
+            "agreed_payment_days = 45 where code = 'S1'"
+        )
+    )
+    ledger.commit()
+
+    inv = _invoice(ledger, po_no, "10", "100", number="S1-M30")
+
+    row = _row(ledger, inv.no)
+    assert row["due_date"] == TODAY + timedelta(days=30)
+    accepted = payment.accepted_on(ledger, row)
+    assert rules.msme_deadline(accepted, True, 45, payment.msme_limits(ledger)) == accepted + timedelta(days=45)
+
+
+def test_a_bill_without_an_order_is_due_by_the_supplier_masters_terms(ledger: Session) -> None:
+    # given an invoice number with no order lines, when the terms are looked up, then the master's code is used
+    assert payment.terms_code(ledger, "PI-NO-ORDER", "NET45") == "NET45"
+    assert payment.terms_code(ledger, "PI-NO-ORDER", None) is None
 
 
 # ---- TDS at booking ---------------------------------------------------------------------------

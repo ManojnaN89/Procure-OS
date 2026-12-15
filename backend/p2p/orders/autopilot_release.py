@@ -21,7 +21,7 @@ from p2p.orders import approved_versions, contracts, dispatch, quotes, small_dec
 from p2p.platform import audit, notifications, outbox, permissions, routing, tasks, worker
 from p2p.platform.rows import rows
 from p2p.platform.sod import Actor
-from p2p.sourcing import documents
+from p2p.sourcing import documents, price_history
 
 JOB = "autopilot_po_release"
 UNDO_RIGHTS = ("po.create", "sourcing.route_approve")
@@ -276,6 +276,22 @@ def schedule(tenant: str, no: str, version: int, at: datetime) -> None:
     worker.enqueue(tenant, JOB, {"po_no": no, "version": version}, run_at=at, key=f"{no}:{version}:{at.isoformat()}")
 
 
+def _baseline(db: Session, po: dict[str, Any], line: dict[str, Any], today: date) -> tuple[Any, str]:
+    """What the price check compares a line with: the last price paid for the item here by another order (ours or the
+    old system's history), else the request estimate. A contract line's estimate is the contract price itself, so it
+    cannot be the baseline of a contract that has jumped."""
+    paid = (
+        price_history.last_paid_at(
+            db, line["item_code"], po["ship_to_location"], line["uom"], today, excluding=po["no"]
+        )
+        if line["item_code"]
+        else None
+    )
+    if paid is not None and paid.price > 0:
+        return paid.price, "last_paid"
+    return line["est_price"], "estimate"
+
+
 def _facts(db: Session, po: dict[str, Any], row: dict[str, Any], now: datetime) -> dict[str, Any]:
     from p2p.sourcing.service import contract_options
 
@@ -292,7 +308,7 @@ def _facts(db: Session, po: dict[str, Any], row: dict[str, Any], now: datetime) 
     """,
         n=no,
     )
-    prices = quotes.last_prices(db, [r["item_code"] for r in lines if r["item_code"]])
+    baselines = {r["line_no"]: _baseline(db, po, r, today) for r in lines}
     supplier = po["supplier_code"]
     active = db.execute(text("select status from supplier where code = :s for share"), {"s": supplier}).scalar()
     band = _band(db, po, today)
@@ -367,8 +383,8 @@ def _facts(db: Session, po: dict[str, Any], row: dict[str, Any], now: datetime) 
         "price": [
             {
                 "line_no": r["line_no"],
-                "baseline_unit_price": prices.get(r["item_code"], r["est_price"]),
-                "baseline_source": "last_paid" if r["item_code"] in prices else "estimate",
+                "baseline_unit_price": baselines[r["line_no"]][0],
+                "baseline_source": baselines[r["line_no"]][1],
                 "proposed_unit_price": r["unit_price"],
             }
             for r in lines

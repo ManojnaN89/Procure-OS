@@ -142,6 +142,42 @@ def test_po_approval_tiers_split_on_the_paisa_of_the_gst_inclusive_total(shop, g
     assert band.code == tier
 
 
+def _last_paid_in_history(shop, no, price):
+    """The old system's order for the item of this order, at its place, 30 days before."""
+    shop.execute(
+        text(
+            "insert into order_history (po_no, line_no, item_code, location_code, ordered_on, qty, uom, unit_price) "
+            "select 'OLD-ORDER-1', 1, l.item_code, p.ship_to_location, :on, l.qty, l.uom, :price "
+            "from po p join po_line l on l.po_no = p.no where p.no = :n and l.line_no = 1"
+        ),
+        {"on": TODAY - timedelta(days=30), "price": price, "n": no},
+    )
+    shop.commit()
+
+
+@pytest.mark.parametrize(
+    ("last_paid", "state", "reason"),
+    [
+        ("800.0000", "stopped", "price_jump"),  # contract 25% above the last price paid
+        ("826.4463", "stopped", "price_jump"),  # 21% above
+        ("909.0910", "releasing", "undo_expired"),  # a hair inside the 10% check
+        ("950.0000", "releasing", "undo_expired"),
+        (None, "releasing", "undo_expired"),  # never bought: the estimate is the baseline, as before
+    ],
+)
+def test_a_contract_price_is_checked_against_the_last_price_paid_not_the_estimate(
+    shop, outbox, last_paid, state, reason
+):
+    # Given a held order at the contract price (its estimate is that price) and the old system's last price paid
+    no = _draft(shop, "1000.0000")
+    if last_paid:
+        _last_paid_in_history(shop, no, last_paid)
+    # When the hold ends and the Autopilot judges the price again
+    result = autopilot_release.release_due(shop, shop.info["slug"], no, 1, now=NOW + timedelta(minutes=120))
+    # Then a jump over price_check_pct stops it with the price reason; within it, the order goes on (its hold is over)
+    assert (result.state, result.reason_code) == (state, reason)
+
+
 def test_live_supplier_suspension_stops_at_the_release_boundary(shop, outbox):
     # Given a held order with a supplier that was active at draft
     no = _draft(shop)
