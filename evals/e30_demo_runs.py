@@ -2506,21 +2506,11 @@ def run(ctx: Any) -> Outcome:
                     f"{name}: stopped after '{last}': {type(exc).__name__}: {message}",
                 )
                 out.notes.append(traceback.format_exc(limit=4))
-            # The buyer reads an invoice's price variance only while its price hold is theirs to decide (tests/test_r2_close.py: back
-            # to a refusal once they accept), yet their invoice page asks again after the accept: the refusal and the browser's
-            # console line for it are known (listed as a product nit), not new.
-            known = [p_ for p_ in d.problems if re.search(r": 403 GET /api/invoices/[^/]+/price-variance", p_)]
-            leftover = list(d.problems)
-            for p_ in known:
-                leftover.remove(p_)
-                console = next((x for x in leftover if "console error" in x and "403" in x), None)
-                if console:
-                    leftover.remove(console)
-            serious = [p_ for p_ in leftover if " 5" in p_[:14] or "page error" in p_ or "console error" in p_]
+            serious = [p_ for p_ in d.problems if " 5" in p_[:14] or "page error" in p_ or "console error" in p_]
             if serious:
                 out.find("medium", f"{name}: the browser reported: {serious[:3]}")
-            elif leftover:
-                out.find("low", f"{name}: the browser saw refused requests: {leftover[:3]}")
+            elif d.problems:
+                out.find("low", f"{name}: the browser saw refused requests: {d.problems[:3]}")
             if c.failed and verdict == "passed":
                 verdict = "FAILED"
             d.write_transcript(c.facts, verdict)
