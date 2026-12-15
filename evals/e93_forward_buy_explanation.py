@@ -36,7 +36,7 @@ PREFIX = "e93"
 WIRE = "RM-08"
 SPEC_SENTENCE = (
     "Copper winding wire costs Rs 828.00 a kg on the market now (Pune wire bulletin 2026-11 (mid-month), verified by "
-    "Sanjay Rao), 8.36% below its 12-month trend of Rs 903.50, which rises about Rs 2.41 a month. Buying 746 kg more with "
+    "Vikram Joshi), 8.36% below its 12-month trend of Rs 903.50, which rises about Rs 2.41 a month. Buying 746 kg more with "
     "the January delivery covers February to April 2027 at about 248.71 kg a month. Saving Rs 63,511.45 before holding, "
     "Rs 18,529.09 to hold the stock at 1.5% a month: Rs 44,982.36 net. Risks: the price may fall further; Rs 6,86,320.00 "
     "is tied up until April 2027."
@@ -81,9 +81,11 @@ def norm(text_: str) -> str:
 
 def run(ctx: Any) -> Outcome:
     env.forget_tenants(PREFIX)
+    b.DEMO_AUTOPILOT = False  # written for the person-confirmed flow: the Autopilot of the demo company is off
     try:
         return _run(ctx)
     finally:
+        b.DEMO_AUTOPILOT = True
         env.forget_tenants(PREFIX)
 
 
@@ -135,7 +137,7 @@ def _run(ctx: Any) -> Outcome:  # one story, told in order
     check(apex.audit_count("forward_buy.create") >= create0 + 1, "no forward_buy.create audit row", "medium")
 
     # the checker itself: a changed quantity and a made-up date are caught (the mutation checks)
-    for bad in (SPEC_SENTENCE.replace("746 kg", "750 kg"), SPEC_SENTENCE + " Prices recover by 15 March 2027."):
+    for bad in (SPEC_SENTENCE.replace("746 kg", "750 kg"), SPEC_SENTENCE + " Prices recover by 28 March 2027."):
         check(bool(b3.invented(bad, allowed)), f"the number check accepts an invented figure (mutation check): "
               f"{bad[-80:]}", "medium")  # fmt: skip
     check(D(rec.get("qty")) == w.qty, f"the record's quantity {rec.get('qty')}, the oracle {w.qty}")

@@ -59,7 +59,7 @@ SPEC: dict[str, dict[str, str]] = {
              "rule": "PO-02", "approver": "U07"},
     "P1v2": {"taxable": "90500.00", "cgst": "8145.00", "sgst": "8145.00", "igst": "0.00", "total": "106790.00"},
     "P4v1": {"taxable": "124000.00", "cgst": "11160.00", "sgst": "11160.00", "igst": "0.00", "total": "146320.00",
-             "rule": "PO-02", "approver": "U07"},
+             "rule": "PO-02", "approver": "U09"},  # Brightwave's CFO is U09 in the regenerated dataset (it was U07)
     "P4v2": {"taxable": "124000.00", "cgst": "0.00", "sgst": "0.00", "igst": "22320.00", "total": "146320.00",
              "buyer_gstin": "36BRTCB0000T1ZC"},
     "P5v1": {"taxable": "1800.00", "cgst": "45.00", "sgst": "45.00", "igst": "0.00", "total": "1890.00", "rule": "PO-01"},

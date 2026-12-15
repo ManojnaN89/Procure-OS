@@ -64,6 +64,14 @@ def _csv(header: list[str], rows: list[list[str]]) -> bytes:
     return out.getvalue().encode("utf-8")
 
 
+# how the upload screen words each kind of refusal ("Quantity must be more than zero.", "Fill in Start date.")
+SAYINGS = {"above zero": ("above zero", "more than zero"), "required": ("required", "fill in")}
+
+
+def _says(word: str, reason: str) -> bool:
+    return any(w in reason.lower() for w in SAYINGS.get(word, (word,)))
+
+
 def _file(kind: str) -> bytes:
     return (lib.DATASET / "inputs" / f"{kind}.csv").read_bytes()
 
@@ -98,8 +106,8 @@ def run(ctx) -> Outcome:
     if not (lib.DATASET / "inputs" / "production_order.csv").is_file():
         out.notes.append(f"{lib.DATASET.name} has no production orders: the production files were not checked")
         return out
-    a = lib.build_world("e35a", with_stock=False)
-    b = lib.build_world("e35b", with_stock=False)
+    a = lib.go_live(lib.build_world("e35a", with_stock=False))
+    b = lib.go_live(lib.build_world("e35b", with_stock=False))
     client = TestClient(app)
     store = a.headers("Store")
 
@@ -225,7 +233,7 @@ def run(ctx) -> Outcome:
                 out.find("high", f"a clean planted line was left out: {reasons[line]}")
         elif line not in reasons:
             out.find("high", f"planted line {line} (expected: {word}) was loaded")
-        elif word not in reasons[line].lower():
+        elif not _says(word, reasons[line]):
             out.find(
                 "medium",
                 f"planted line {line} was left out for '{reasons[line]}', expected a reason about {word}",
@@ -301,7 +309,7 @@ def brightwave(out: Outcome) -> None:  # noqa: C901 - one scenario, step by step
     """The IT services company's joiner kits and joiner plan, loaded through the upload screen's API."""
     from p2p.main import app
 
-    w = lib.build_world("e35bw", with_stock=False, dataset=BRIGHTWAVE)
+    w = lib.go_live(lib.build_world("e35bw", with_stock=False, dataset=BRIGHTWAVE))
     client = TestClient(app)
     store = w.headers("Store")
 
@@ -372,7 +380,8 @@ def brightwave(out: Outcome) -> None:  # noqa: C901 - one scenario, step by step
         out.find("high", f"Brightwave: the store check answered {resp.status_code}: {resp.text[:200]}")
     else:
         w.db.rollback()
-        mr_nos = [str(c["no"]) for c in resp.json()["checked"]]
+        # the demand import proposed the checks already, so the answer lists nothing under "checked"
+        mr_nos = [str(r[0]) for r in w.db.execute(text("select no from material_request where source_kind = 'joiner'"))]
         _, proposal_problems = material_intake.proposed(w.db, mr_nos)
         for problem in proposal_problems:
             out.find("high", f"Brightwave: the store check was not a D-4 proposal: {problem}")
@@ -385,7 +394,9 @@ def brightwave(out: Outcome) -> None:  # noqa: C901 - one scenario, step by step
             r[0]: r[1]
             for r in w.db.execute(
                 text(
-                    "select m.order_no, r.department_code from request r join material_request m on m.no = r.source_ref"
+                    "select distinct m.order_no, r.department_code from material_request_buy b "
+                    "join material_request_line l on l.id = b.mr_line_id join material_request m on m.no = l.mr_no "
+                    "join request r on r.no = b.request_no"
                 )
             )
         }
@@ -413,7 +424,7 @@ def brightwave(out: Outcome) -> None:  # noqa: C901 - one scenario, step by step
         if word is None:
             if line in reasons:
                 out.find("high", f"Brightwave: a clean planted joiner row was left out: {reasons[line]}")
-        elif line not in reasons or word not in reasons[line].lower():
+        elif line not in reasons or not _says(word, reasons[line]):
             out.find("high", f"Brightwave: planted joiner row {line} (expected: {word}) gave {reasons.get(line)}")
         else:
             caught += 1

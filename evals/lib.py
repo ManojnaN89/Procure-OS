@@ -154,6 +154,19 @@ class World:
 
         return {"Authorization": f"Bearer {create_access_token(self.org_logins[code], self.slug, 'Approver')}"}
 
+    def org_login(self, code: str) -> int:
+        """The login of an organisation person the rules name (the payment approver, Finance): made the first time it
+        is asked for, under an address of this company's own, like the approvers above."""
+        if code not in self.org_logins:
+            person = next((p for p in rows("master", "user") if p["code"] == code), None)
+            if person is None:
+                return self.logins["Approver"]
+            own = f"{code.lower()}.{uuid.uuid4().hex[:5]}@eval.example"
+            self.db.execute(text("update org_user set email = :e where code = :c"), {"e": own, "c": code})
+            self.db.commit()
+            self.org_logins[code] = users.create_user(self.slug, own, PASSWORD, person["name"], "Finance")
+        return self.org_logins[code]
+
     def role_headers(self, role: str) -> dict[str, str]:
         """A token for a role whose work an eval drives but whose login the world above does not make (the Planner):
         made the way the platform makes one, once."""
@@ -204,6 +217,16 @@ def build_world(prefix: str = "ev", *, with_stock: bool = True, dataset: Path = 
     return World(name, db, logins, emails, org_logins, round(time.monotonic() - started, 2))
 
 
+def go_live(world: World) -> World:
+    """Demand files load only at cutover or after go-live (D-04): a bare eval company goes live as a demo company does."""
+    from p2p.platform import audit, company_state
+
+    company_state.move(
+        world.slug, "live", actor=audit.SYSTEM, reason="eval company made from its dataset", path="demo"
+    )
+    return world
+
+
 @contextlib.contextmanager
 def owner_session(slug: str) -> Iterator[Session]:
     """A session on a company's database as its owner (the app never signs in as the owner): for an eval that does what
@@ -238,6 +261,10 @@ def approve_run(world: World, run: str) -> None:
             "on conflict (key) do update set value = '999999999.00'"
         )
     )
+    # a company whose one finance person signs a run is always asked for a code (the Apex setting): the eval has no
+    # mailbox, so for these approvals the run goes to the person its rule names, who is asked for no code
+    single = db.execute(text("select value from org_setting where key = 'payment_run_single_signer'")).scalar()
+    db.execute(text("update org_setting set value = 'false' where key = 'payment_run_single_signer'"))
     db.commit()
     try:
         for _ in range(5):
@@ -245,14 +272,33 @@ def approve_run(world: World, run: str) -> None:
             step = page["current"]
             if step is None:
                 break
-            uid = world.org_logins.get(str(step["approver"])) or world.logins["Approver"]
-            runs.approve_step(db, run, uid, None)
+            uid = world.org_login(str(step["approver"]))
+            runs.approve_step(db, run, uid, run_code(db, run, uid))
             db.commit()
         if db.execute(text("select status from payment_run where no = :r"), {"r": run}).scalar_one() != "approved":
             raise AssertionError(f"{run} was not approved by the people its rule names")
     finally:
         db.execute(text("update org_setting set value = '0.00' where key = 'payment_run_otp_above'"))
+        if single is not None:
+            db.execute(text("update org_setting set value = :v where key = 'payment_run_single_signer'"), {"v": single})
         db.commit()
+
+
+def run_code(db: Session, run: str, user_id: int) -> str | None:
+    """The one-time code a run's step asks for (always, with the single-signer setting): asked for as the person would,
+    and read from the mail it would send, without disturbing a mail box the eval has captured."""
+    from p2p.invoices import runs
+
+    row = db.execute(text("select * from payment_run where no = :r"), {"r": run}).mappings().one()
+    if not runs.needs_signoff_code(db, dict(row)):
+        return None
+    mine, kept = Outbox(), mail.send_email
+    mail.send_email = mine.send_email  # type: ignore[assignment]
+    try:
+        runs.send_code(db, run, user_id)
+    finally:
+        mail.send_email = kept  # type: ignore[assignment]
+    return str(mine.sent[-1]["body"]).split("code is ")[1][:6]
 
 
 def confirm_tds(world: World) -> int:

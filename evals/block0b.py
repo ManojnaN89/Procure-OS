@@ -184,7 +184,7 @@ def cli(*args: str) -> tuple[int, str]:
 class Company:
     """A demo company (`demo reset`) in a tenant of its own; its people act through the API with their own logins."""
 
-    def __init__(self, profile: str, prefix: str, client: Any) -> None:
+    def __init__(self, profile: str, prefix: str, client: Any, tiered: bool = False) -> None:
         from p2p.platform import demo, routing
         from sqlalchemy.orm import Session
 
@@ -192,7 +192,26 @@ class Company:
         self.folder = Path(tempfile.mkdtemp(prefix=f"{prefix}_{profile}_"))
         self.dataset = self.folder / "dataset"
         self.slug = env.slug(prefix)
-        demo.reset_company(demo.company(profile), self.dataset, credentials=None, slug=self.slug)
+        company = demo.company(profile)
+        policy = company.data.get("autopilot_policy")
+        if not _block1.DEMO_AUTOPILOT and policy:  # an eval of the person-confirmed flow: the Autopilot is published off
+            import dataclasses
+
+            company = dataclasses.replace(company, data={**company.data, "autopilot_policy": {**policy, "enabled": False}})
+        if tiered:  # Apex with a purchase manager and a director above the buyer (tiers.py)
+            import dataclasses
+
+            import tiers
+
+            demo.ensure_dataset(self.dataset, company)
+            tiers.patch(self.dataset)
+            revoked = {**company.data.get("role_permissions_revoked", {}), "Manager": []}  # the managers also buy (tiers.py)
+            company = dataclasses.replace(
+                company,
+                approver_roles=[*company.approver_roles, *tiers.CHAIN_ROLES],
+                data={**company.data, "role_permissions_revoked": revoked},
+            )
+        demo.reset_company(company, self.dataset, credentials=None, slug=self.slug)
         self.db = Session(routing.engine_for(self.slug))
         self.client = client
         self.password = demo.DEV_PASSWORD
@@ -200,6 +219,9 @@ class Company:
             (lib.ROOT / "datagen" / "catalog" / profile / "company.yaml").read_text(encoding="utf-8")
         )
         self.people = {u["code"]: u for u in self.rows("master", "user")}
+        self.roles: dict[str, set[str]] = {}
+        for r in self.rows("master", "user_role"):
+            self.roles.setdefault(r["user_code"], set()).add(r["role"])
         self.code_of_name = {u["name"]: c for c, u in self.people.items()}
         self._headers: dict[str, dict[str, str]] = {}
 
@@ -298,13 +320,31 @@ class Company:
         }
         return role in roles.get(code, [])
 
-    def holders(self, role: str) -> list[str]:
-        """Codes of the people who hold an organisation role (user_role.csv: buyer, store, ...)."""
-        return sorted({r["user_code"] for r in self.rows("master", "user_role") if r["role"] == role})
+    # the four-role Apex: Operations stores and asks, the Manager approves (as block 1 reads it)
+    ROLE_STANDS_IN = _block1.Company.ROLE_STANDS_IN
+    holders = _block1.Company.holders
+    confirm_held_demand = _block1.Company.confirm_held_demand
 
     # a stocked need asks the store first (D-4): the same intake helper as block 1
     purchase_request = _block1.Company.purchase_request
     with_free_stock = _block1.Company.with_free_stock
+
+    def quote_every_buy(self, admin: str) -> None:
+        """Apex buys a repeat of an item it bought before (the old system's history counts) straight from its supplier:
+        the safe reorder of D37. An eval of quotations wants every buy quoted, so the company's reorder limit is set to
+        nothing (a rule is data)."""
+        route = next(
+            (v for v in pick(js(self.call(admin, "GET", "/api/setup/buying-route")), "versions", default=[])
+             if v.get("in_force") and v.get("category") in (None, "")),
+            None,
+        )  # fmt: skip
+        values = {k: v for k, v in ((route or {}).get("values") or {}).items() if v is not None}
+        r = self.call(
+            admin, "POST", "/api/setup/buying-route",
+            {"values": {**values, "reorder_below": "0"}, "category": None, "effective_from": lib.TODAY.isoformat(),
+             "reason": "eval: quotation on every buy"},
+        )  # fmt: skip
+        assert r.status_code == 200, f"the buying route could not be changed: {r.status_code} {r.text[:200]}"
 
     # the flow, as people do it
     def request(self, by: str, item: str, qty: str, location: str, need_by: str = "2026-12-15") -> str:
@@ -325,6 +365,8 @@ class Company:
                 break
             for s in waiting:
                 self.call(self.code_of_name[s["name"]], "POST", f"/api/requisitions/{no}/approve", {})
+        # a company that does not source by itself (setting auto_source_requests off): the buyer chooses when
+        self.call(buyer, "POST", f"/api/requisitions/{no}/source", {})
         return no
 
     def line(self, by: str, no: str) -> dict[str, Any]:
@@ -359,8 +401,10 @@ class Company:
             body["reason"] = reason
         return self.call(by, "POST", f"/api/rfqs/{rfq}/award", body)
 
-    def approve_po(self, po: str, reader: str = "U06") -> str:
-        """Approve an order by whoever it waits for, step by step; returns its status."""
+    def approve_po(self, po: str, reader: str | None = None) -> str:
+        """Approve an order by whoever it waits for, step by step; returns its status. The order is read by the Manager
+        in Apex (the administrator no longer reads amounts there), by the administrator in Brightwave."""
+        reader = reader or ("U07" if self.name == "apex" else "U06")
         status = ""
         for _ in range(4):
             d = js(self.call(reader, "GET", f"/api/purchase-orders/{po}"))

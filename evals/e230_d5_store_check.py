@@ -131,9 +131,15 @@ def _inputs() -> list[dict[str, str]]:
 
 
 def _check(client: Any, world: lib.World) -> dict[str, dict[str, dict[str, Any]]]:
-    """Run the store check (the button) and read the proposals back as the storekeeper sees them."""
+    """Run the store check and read the proposals back as the storekeeper sees them. The button leaves a check that is
+    waiting for the storekeeper as it is; a known change (the order the eval plants) replaces it, as the event does."""
+    from p2p.platform import audit
+    from p2p.requests import material
+
     asked = client.post("/api/material-requests/check", headers=world.headers("Store"), json={})
     assert asked.status_code == 200, asked.text
+    material.store_check(world.db, audit.SYSTEM, tenant=world.slug, trigger="event")
+    world.db.commit()
     listed = client.get("/api/store-checks", headers=world.headers("Store"))
     assert listed.status_code == 200, listed.text
     out: dict[str, dict[str, dict[str, Any]]] = {}

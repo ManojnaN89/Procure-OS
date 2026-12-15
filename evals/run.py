@@ -60,6 +60,24 @@ def render(results: list[dict], live: bool) -> str:
     return "\n".join(lines)
 
 
+def to_json(value: object) -> str:
+    """The results as JSON: a metric keyed by a tuple (a pair of ids) gets a text key, which JSON needs."""
+
+    def key(k: object) -> object:
+        if isinstance(k, tuple):
+            return ", ".join(map(str, k))
+        return k if isinstance(k, str | int | float | bool | None) else str(k)
+
+    def plain(v: object) -> object:
+        if isinstance(v, dict):
+            return {key(k): plain(x) for k, x in v.items()}
+        if isinstance(v, list | tuple):
+            return [plain(x) for x in v]
+        return v
+
+    return json.dumps(plain(value), indent=2, default=str)
+
+
 def keep_live(results: list[dict]) -> None:
     """A live run is kept in evals/results/live.json and live.md (plan 11b.7, D54 check 3): each eval's latest live
     result replaces its earlier one; the others stay."""
@@ -69,7 +87,7 @@ def keep_live(results: list[dict]) -> None:
     )
     ran = {r["id"] for r in results}
     merged = sorted([r for r in kept if r["id"] not in ran] + results, key=lambda r: int(str(r["id"])[1:]))
-    path.with_suffix(".json").write_text(json.dumps(merged, indent=2, default=str), encoding="utf-8")
+    path.with_suffix(".json").write_text(to_json(merged), encoding="utf-8")
     path.with_suffix(".md").write_text(render(merged, True), encoding="utf-8")
 
 
@@ -134,7 +152,7 @@ def main() -> int:
                 print(f"        {f.severity}: {f.text.splitlines()[0][:200]}")
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.with_suffix(".json").write_text(json.dumps(results, indent=2, default=str), encoding="utf-8")
+    out.with_suffix(".json").write_text(to_json(results), encoding="utf-8")
     out.with_suffix(".md").write_text(render(results, args.live), encoding="utf-8")
     if args.live:
         keep_live(results)

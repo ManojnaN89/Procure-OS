@@ -1,15 +1,16 @@
 """E183: the reconciliation gaps and the company boundary (block 13 RC1, RC2, TN1, R3).
 
-A supplier's statement covering February carries a January invoice and a real payment dated 2 March: both are matched, not
-left "only theirs", and each carries the note that it falls outside the statement's period. A separate unknown payment is
+A supplier's statement covering the second half of November carries an invoice dated 6 November and a real payment dated
+in December: both are matched, not left "only theirs", and each carries the note that it falls outside the statement's
+period. A separate unknown payment is
 only theirs and AP explains it. A bank charge nobody of ours paid is open until a person marks it "not ours" with a reason,
-which closes its task. The order trace shows the closure state, and nothing of one company is visible to the other.
+which closes its task. The order shows its closure state, the trace lists the order, and nothing of one company is visible to the other.
 
 Mutations this eval must catch: a payment dated outside the period left as only theirs; a closure query without the
 company in it.
 """
 
-from datetime import date
+from datetime import date, timedelta
 
 import blocks913 as b
 import lib
@@ -50,11 +51,11 @@ def run(ctx) -> Outcome:
     ])
     b.receive(client, world, po, [{"line": 1, "qty": 10}])
     inv = b.enter_invoice(
-        client, world, supplier_code="SUP-003", number="SWAE/2627/0301", on="2026-01-14",
+        client, world, supplier_code="SUP-003", number="SWAE/2627/0301", on=lib.TODAY,
         lines=[{"po_no": po, "po_line_no": 1, "qty": 10, "unit_price": "85.00", "gst_rate": 18}],
     )
     if inv.status_code not in (200, 201):
-        out.find("high", f"the January invoice was refused: {inv.status_code}")
+        out.find("high", f"the earlier invoice was refused: {inv.status_code}")
         return out
     no = inv.json().get("invoice")
     no = no.get("no") if isinstance(no, dict) else no
@@ -63,7 +64,11 @@ def run(ctx) -> Outcome:
     # A real payment dated outside the statement's period, settled through the bank service.
     from p2p.invoices import runs
 
-    paid_on = date(2026, 3, 2)
+    # the day it is due, but never inside the statement's period (10 to 30 November); the invoice is dated 6 November
+    due = b.one(world, "select due_date from invoice where no = :n", n=no)
+    paid_on = max(due or date(2026, 12, 1), date(2026, 12, 1))
+    while paid_on.weekday() >= 5:
+        paid_on += timedelta(days=1)
     b.at(paid_on)
     try:
         run_no = runs.propose_run(db, paid_on, world.logins["Finance"], window_days=0)["run"]
@@ -82,30 +87,30 @@ def run(ctx) -> Outcome:
 
     statement = (
         "date,type,document_no,amount,reference\n"
-        f"2026-01-14,invoice,SWAE/2627/0301,{total},\n"
-        f"2026-03-02,payment,NEFT,{amount},{payment_no}\n"
-        "2026-03-02,payment,NEFT,1000.00,PAY-UNKNOWN\n"
+        f"{lib.TODAY},invoice,SWAE/2627/0301,{total},\n"
+        f"{paid_on},payment,NEFT,{amount},{payment_no}\n"
+        f"{paid_on},payment,NEFT,1000.00,PAY-UNKNOWN\n"
     )
     uploaded = client.post(
-        "/api/reconciliation/vendor-statements?supplier=SUP-003&period_from=2026-02-01&period_to=2026-02-28",
-        files={"file": ("feb.csv", statement.encode(), "text/csv")},
+        "/api/reconciliation/vendor-statements?supplier=SUP-003&period_from=2026-11-10&period_to=2026-11-30",
+        files={"file": ("nov.csv", statement.encode(), "text/csv")},
         headers=b.person(world, "AP"),
     )
     if uploaded.status_code != 200:
-        out.find("high", f"the February statement was refused: {uploaded.status_code} {uploaded.text[:200]}")
+        out.find("high", f"the November statement was refused: {uploaded.status_code} {uploaded.text[:200]}")
         return out
     results = uploaded.json().get("results", [])
     out.metrics["statement rows"] = [(r.get("row_no"), r.get("outcome")) for r in results]
     first = next((r for r in results if r.get("row_no") == 2), None)
     if first is None or first.get("outcome") != "matched":
-        out.find("high", f"the January invoice inside a February statement is {first and first.get('outcome')}, not matched")
+        out.find("high", f"the invoice dated before the statement's period is {first and first.get('outcome')}, not matched")
     elif "period" not in str(first.get("flag", "")) + str(first.get("note", "")):
-        out.find("medium", f"the January line is not flagged as outside the period: {first}")
+        out.find("medium", f"the invoice line is not flagged as outside the period: {first}")
     payment = next((r for r in results if r.get("row_no") == 3), None)
     if payment is None or payment.get("outcome") != "matched":
         out.find(
             "high",
-            f"the real payment outside the February statement is {payment and payment.get('outcome')}, not matched",
+            f"the real payment outside the statement's period is {payment and payment.get('outcome')}, not matched",
         )
     elif "period" not in str(payment.get("flag", "")) + str(payment.get("note", "")):
         out.find("medium", f"the payment line is not flagged as outside the period: {payment}")
@@ -141,12 +146,16 @@ def run(ctx) -> Outcome:
         if b.audit_rows(world, "bank_statement.not_ours") < 1:
             out.find("high", "marking the line wrote no audit row")
 
+    # the reader's trace lists the order; the closure state is on the order itself (the trace keeps to number, date,
+    # status, quantity, amount and person since the permission-aware reader)
     trace = client.get(f"/api/trace/{no}", headers=b.person(world, "Finance"))
     if trace.status_code == 200:
         stage = next((x for x in trace.json().get("stages", []) if x.get("stage") == "po"), None)
-        item = (stage or {}).get("items", [{}])[0]
-        if "closure" not in item:
-            out.find("high", "the trace's order row carries no closure state")
+        if po not in [i.get("no") for i in (stage or {}).get("items", [])]:
+            out.find("high", "the trace of the invoice does not list its order")
+    opened = client.get(f"/api/purchase-orders/{po}", headers=b.person(world, "Finance"))
+    if opened.status_code != 200 or "closure" not in opened.json():
+        out.find("high", f"the order carries no closure state: {opened.status_code}")
 
     other = b.second_company(ctx)
     if client.get(f"/api/purchase-orders/{po}", headers=b.person(other, "Buyer")).status_code != 404:

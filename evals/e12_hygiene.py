@@ -47,7 +47,9 @@ SECRET_PATTERNS = [
 ]
 
 
-NOT_MONEY = {"calendar.py", "duplicates.py", "document.py", "rfq_document.py"}  # time, wording and PDF layout (colours, line widths)
+# time, wording, PDF layout (colours, line widths), and text-similarity scores (a bank-holder name match, a file column
+# header match): their 0-1 thresholds are not amounts
+NOT_MONEY = {"calendar.py", "duplicates.py", "document.py", "rfq_document.py", "bank_details.py", "column_match.py"}
 
 
 def float_uses() -> list[str]:

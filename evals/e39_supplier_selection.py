@@ -119,6 +119,16 @@ def setup(db) -> None:
     db.commit()
 
 
+def lapse(db, rfq_no: str, supplier: str, valid_in: int) -> None:
+    """Entering a quote already past its validity is refused (it is entered valid today); one that lapsed after entry
+    is made by setting its date back."""
+    if valid_in < 0:
+        db.execute(
+            text("update quote set valid_until = :v where rfq_no = :r and supplier_code = :s"),
+            {"v": lib.TODAY + timedelta(days=valid_in), "r": rfq_no, "s": supplier},
+        )
+
+
 def plant(db, i: int, qty: int, need_in: int, offers: list[Offer], buyer) -> tuple[str, str]:
     from p2p.orders import quotes
 
@@ -170,7 +180,7 @@ def plant(db, i: int, qty: int, need_in: int, offers: list[Offer], buyer) -> tup
             rfq_no,
             quotes.QuoteInput(
                 supplier_code=o.supplier,
-                valid_until=lib.TODAY + timedelta(days=o.valid_in),
+                valid_until=lib.TODAY + timedelta(days=max(o.valid_in, 0)),  # a lapsed quote cannot be entered; see below
                 freight=Decimal(o.freight) / 100,
                 lines=[
                     quotes.QuoteLineInput(
@@ -181,6 +191,8 @@ def plant(db, i: int, qty: int, need_in: int, offers: list[Offer], buyer) -> tup
             ),
             buyer,
         )  # fmt: skip
+        lapse(db, rfq_no, o.supplier, o.valid_in)
+    db.commit()
     return req_no, rfq_no
 
 
@@ -233,6 +245,13 @@ def run(ctx) -> Outcome:
     db = world.db
     buyer = sod.user(world.logins["Buyer"])
     setup(db)
+    # Apex compares on a weighted score (company.yaml); this eval is about the total-cost rule (E49 has the weighted one)
+    # and splits whenever the saving beats the extra freight (Apex's default of 2% and one supplier is a setting)
+    selection_rule.save_rule(
+        db, sod.user(1), effective_from=lib.TODAY, method="total_cost", split_min_saving_pct=Decimal(0),
+        max_suppliers=4, note="E39: total cost, split on any saving",
+    )  # fmt: skip
+    db.commit()
     registered = bool(next(r for r in rows("master", "location") if r["code"] == lib.location()).get("gstin"))
     rng = random.Random(39)
     bad: list[str] = []

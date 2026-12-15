@@ -51,6 +51,7 @@ def run(ctx) -> Outcome:
     copy = b.upload(client, world, "bill.pdf")
 
     def bill(number: str, on: date, *, reason: str | None = None, total: str = "15000.00") -> Any:
+        b.at(on)  # an invoice cannot be dated after the business day
         body: dict = {
             "kind": "non_po", "supplier_code": "SUP-010", "number": number, "date": str(on),
             "irn": b.irn_for("SUP-010", number, on),
@@ -110,10 +111,12 @@ def run(ctx) -> Outcome:
         world, supplier_code="SUP-001", lines=[{"item": "RM-05", "qty": 10, "price": "180.00", "rate": 5}]
     )
     b.receive(client, world, po, [{"line": 1, "qty": 10}])
+    b.at(first_on)
     po_invoice = b.enter_invoice(
         client, world, supplier_code="SUP-001", number="DCC/2627/0901", on=str(first_on),
         lines=[{"po_no": po, "po_line_no": 1, "qty": 10, "unit_price": "180.00", "gst_rate": 5}],
     )
+    b.at(inside)
     po_again = b.enter_invoice(
         client, world, supplier_code="SUP-001", number="DCC/2627/0902", on=str(inside),
         lines=[{"po_no": po, "po_line_no": 1, "qty": 10, "unit_price": "180.00", "gst_rate": 5}],

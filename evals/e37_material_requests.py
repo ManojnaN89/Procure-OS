@@ -105,11 +105,14 @@ def run(ctx) -> Outcome:
     if not (lib.DATASET / "inputs" / "production_order.csv").is_file():
         out.notes.append(f"{lib.DATASET.name} has no production orders: nothing to check")
         return out
-    world = lib.build_world("e37")
+    world = lib.go_live(lib.build_world("e37"))
     db = world.db
     client = TestClient(app)
     store = world.headers("Store")
     held_want, buy_want = expected(lib.TODAY)
+    system_needs_approval = next(
+        (r["value"] for r in rows("master", "setting") if r["key"] == "system_requests_need_approval"), "true"
+    ) != "false"
 
     # 1. the ERP's orders come in; each gets a material request
     made: list[str] = []
@@ -241,7 +244,10 @@ def run(ctx) -> Outcome:
             text("select role from approval_step where request_no = :n order by step limit 1"), {"n": pr_no}
         ).scalar()
         rule_role = first_approver(value, lib.TODAY)
-        if status != "submitted" or role != rule_role:
+        if not system_needs_approval:  # owner 9 Dec: a request the system makes is approved when it is made, at any value
+            if status != "approved" or role is not None:
+                out.find("high", f"{order}: {pr_no} is {status} with a step for {role}; the company's setting says a request the system makes needs no approval")
+        elif status != "submitted" or role != rule_role:
             out.find(
                 "high",
                 f"{order}: {pr_no} is {status} and went to {role}, the rule table says {rule_role}",

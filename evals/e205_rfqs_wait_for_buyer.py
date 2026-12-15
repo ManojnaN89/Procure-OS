@@ -57,7 +57,7 @@ def _run(out: Outcome, company: flow_mrp.Company) -> None:
         if r.get("contract_code") and r["valid_from"] <= lib.TODAY.isoformat() <= (r.get("valid_to") or "9999-12-31")
         and (not r.get("region_code") or r["region_code"] == "MH")
     }
-    expected_quotes = expected - contracts
+    categories = {r["code"]: r["category_code"] for r in lib.rows("master", "item")}
 
     # ---- the flow to an approved request ----------------------------------------------------------------------
     run = flow_mrp.run_mrp(company)
@@ -81,7 +81,26 @@ def _run(out: Outcome, company: flow_mrp.Company) -> None:
         .mappings()
         .all()
     )
-    flow_mrp.check(out, len(rfqs) == 2, f"sourcing made {len(rfqs)} RFQs for {request_no}, the design has two")
+    # each line takes its buying route (D37): only a line routed to quotation is asked for a quote (a contract line is
+    # bought on the contract, a safe reorder from the supplier it came from); the route itself is E36's to check
+    decisions = (
+        db.execute(
+            text(
+                "select l.item_code, d.route, d.rfq_no from sourcing_decision d join request_line l "
+                "on l.request_no = d.request_no and l.line_no = d.line_no where d.request_no = :n"
+            ),
+            {"n": request_no},
+        )
+        .mappings()
+        .all()
+    )
+    expected_quotes = {str(d["item_code"]) for d in decisions if d["route"] == "rfq"}
+    flow_mrp.check(out, expected <= {str(d["item_code"]) for d in decisions},
+                   f"no route for {sorted(expected - {str(d['item_code']) for d in decisions})}")  # fmt: skip
+    flow_mrp.check(out, bool(expected_quotes), "no line went to quotation, the RFQ cannot be looked at")
+    groups = {categories[code] for code in expected_quotes}
+    flow_mrp.check(out, len(rfqs) == len(groups),
+                   f"sourcing made {len(rfqs)} RFQs for {request_no}, one per category of the quoted items ({sorted(groups)})")  # fmt: skip
     flow_mrp.check(
         out,
         {str(r["no"]) for r in rfqs} == {str(no) for no in result.rfqs},
@@ -110,12 +129,17 @@ def _run(out: Outcome, company: flow_mrp.Company) -> None:
         )
         flow_mrp.check(out, pending == 1, f"{no} has {pending} waiting send proposals, the buyer must confirm one")
 
-        item_codes = (
-            db.execute(text("select item_code from rfq_line where rfq_no = :n order by line_no"), {"n": no})
-            .scalars()
-            .all()
-        )
-        asked |= {str(c) for c in item_codes}
+        item_by_line = {
+            int(r[0]): str(r[1])
+            for r in db.execute(text("select line_no, item_code from rfq_line where rfq_no = :n"), {"n": no})
+        }
+        item_codes = [item_by_line[n] for n in sorted(item_by_line)]
+        asked |= set(item_codes)
+        # a supplier's copy carries the lines it was asked for (rfq_supplier.line_nos), all of them when none is named
+        own_lines = {
+            str(r[0]): [int(n) for n in r[1]] if r[1] else sorted(item_by_line)
+            for r in db.execute(text("select supplier_code, line_nos from rfq_supplier where rfq_no = :n"), {"n": no})
+        }
         due = rfq["due_date"]
         people = {
             str(r[0]): (str(r[1]), str(r[2] or ""))
@@ -136,7 +160,7 @@ def _run(out: Outcome, company: flow_mrp.Company) -> None:
                     ("supplier name", name in text_),
                     ("GSTIN", bool(gstin) and gstin in text_),
                     ("reply-by date", f"{due:%d %b %Y}" in text_),
-                    *[(f"item {code}", code in text_) for code in item_codes],
+                    *[(f"item {item_by_line[n]}", item_by_line[n] in text_) for n in own_lines[str(supplier)]],
                 )
                 if not ok
             ]
@@ -145,7 +169,7 @@ def _run(out: Outcome, company: flow_mrp.Company) -> None:
     flow_mrp.check(
         out,
         asked == expected_quotes,
-        f"the RFQs ask for {sorted(asked)}, the non-contract short items are {sorted(expected_quotes)}",
+        f"the RFQs ask for {sorted(asked)}, the lines routed to quotation are {sorted(expected_quotes)}",
     )
     flow_mrp.check(
         out,

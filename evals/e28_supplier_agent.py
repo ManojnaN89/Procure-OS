@@ -729,7 +729,7 @@ def _mutations(
 
     def always_in_tolerance_date() -> Any:
         saved = rules.judge_date
-        rules.judge_date = lambda current, requested, tol: rules.Verdict(rules.IN_TOLERANCE, "mutated")
+        rules.judge_date = lambda current, requested, tol, calendar=None: rules.Verdict(rules.IN_TOLERANCE, "mutated")
         return lambda: setattr(rules, "judge_date", saved)
 
     def always_in_tolerance_qty() -> Any:
@@ -748,7 +748,7 @@ def _mutations(
 
         def mutated(db: Any, tenant: str, order: Any, contact: Any, reading: Any, mail: Any) -> Any:
             moved = reading.model_copy(update={"type": "date_change", "delay_days": 1})
-            return date_handler(db, tenant, order, "supplier", contact, moved, mail)
+            return date_handler(db, tenant, order, "supplier", contact, moved, mail, on=lib.TODAY)
 
         supplier_comms._for_a_person = mutated
         return lambda: setattr(supplier_comms, "_for_a_person", saved)

@@ -10,6 +10,7 @@ import re
 from collections import Counter
 
 from p2p.ai_steps.adapters import ModelError
+from p2p.ai_steps.masking import PLACEHOLDER
 from p2p.ai_steps.masking_dictionary import Dictionary
 
 _SHAPES: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -81,7 +82,9 @@ def _international_phones(text: str) -> int:
 
 
 def scan(text: str, dictionary: Dictionary | None = None) -> Counter[str]:
-    """What is still in the text, as kinds and counts (never the values)."""
+    """What is still in the text, as kinds and counts (never the values). Our own placeholders ([PERSON-1]) are not
+    looked at: a person called "Person" must not make every masked payload unsafe."""
+    text = PLACEHOLDER.sub(" ", text)
     found: Counter[str] = Counter()
     for kind, pattern in _SHAPES:
         found[kind] += sum(1 for _ in pattern.finditer(text))

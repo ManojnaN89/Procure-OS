@@ -1,16 +1,19 @@
-"""E33: the main demo company (Apex Pumps, `apex`) completes the whole purchase flow with its role logins, and nobody
-does two jobs of one case.
+"""E33: the main demo company (Apex Pumps, `apex`) completes the whole purchase flow with its role logins (Operations,
+Buyer, Manager, Finance and the Administrator), and nobody does two jobs the company's rules hold apart.
 
 Not a replay of history: the company starts with its master data and stock, and nothing open. One click of "Check
-stock levels" makes a request for the V-belts; the production manager asks for impellers, seals and copper wire. The run
-goes through approval by value (the request above Rs 1,00,000 to the director), a contract price and two quotation
-requests (one with a single quote, awarded with a reason), four orders with GST (one interstate, one above the purchase
-manager's threshold, the contract one issued and sent touchless), receipt with an inspection, four matched invoices, one payment run approved by the director, the
-bank file and "the bank has paid". Every figure that a decision used is checked against what the dataset's own files say
-(stock, reorder levels, item prices, approval bands, the suppliers asked, GST by state, payment terms), not against the
-platform's formulas.
+stock levels" makes a request for the spares (a request the system makes needs no approval); Operations asks for
+impellers, seals and copper wire, the Manager confirms what the need check holds and approves the request (above Rs 50,000
+it is the Manager's). The run goes through a contract price and two quotation requests (one with a single quote, awarded
+with a reason), four orders with GST (one interstate; the contract one issued and sent touchless, every awarded one approved
+by the Manager), receipt with an inspection, four matched invoices, one payment run signed by Finance alone (its single
+signer, with an emailed code), the bank file and "the bank has paid". Every figure that a decision used is checked against
+what the dataset's own files say (stock, reorder levels, item prices, approval bands, the suppliers asked, GST by state,
+payment terms), not against the platform's formulas. The company starts with no loaded order history, so every line that
+is not on a contract goes to quotation (with the old system's orders loaded the buying route also makes safe reorders).
 """
 
+import dataclasses
 import re
 import tempfile
 from datetime import date, timedelta
@@ -26,22 +29,27 @@ from lib import Outcome
 
 ID = "E33"
 # Block 13 (spec 10.1): an order is received after supply and closes only on settlement, with closed_at (D-12).
-TITLE = "The main demo company completes the whole flow, from low stock to a paid invoice, with separate people for each job"
+TITLE = "The main demo company completes the whole flow, from low stock to a paid invoice, keeping apart the duties its rules hold apart"
 REQUIREMENT = (
     "Phase 1: request, store confirmation, approval, price or quotation, order with GST, receipt, invoice match, "
-    "payment run, closing; requester, approver, receiver, invoice enterer and payer differ for the same case; "
-    "Rs 10,000 approves itself, up to Rs 1,00,000 the plant head, above that the director; orders above Rs 1,00,000 the "
-    "purchase manager; payment runs the director"
+    "payment run, closing; the duties the company's segregation rules hold apart are not one person's for the same "
+    "case; a request the system makes and one up to Rs 50,000 approve themselves, above it the Manager; a contract "
+    "order in the buyer's band is touchless, every other order the Manager's; a payment run Finance signs alone "
+    "up to Rs 5,00,000"
 )
 
 TODAY = date(2026, 11, 6)
-PAY_DAY = date(2026, 12, 21)  # the day the payment run is made: after every invoice of the run is due
+# Operations may receive the goods it asked for, with a reason, from 1 Dec 2026 (SOD-10 v2; until 30 Nov it is blocked): the
+# goods come in and are invoiced on the 4th, and the payment run is made after every invoice of the run is due
+RECEIPT_DAY = date(2026, 12, 4)
+PAY_DAY = date(2027, 1, 18)  # 45 days on: the micro supplier's own deadline, paid on it (no interest)
 CENT = Decimal("0.01")
 ASKED = 3  # suppliers asked for a quotation (the platform's default `rfq_supplier_count`)
 # what the production manager asks for: impellers (on the castings contract), seals (inspected on arrival) and copper
 # winding wire (enough to go above the plant head's limit)
 WANTED = {"RM-03": Decimal(100), "RM-07": Decimal(100), "RM-08": Decimal(170)}
-QUOTES = {  # the buyer types these in: supplier -> item -> price
+QUOTES = {  # the buyer types these in: supplier -> item -> price (only for the lines the supplier was asked about)
+    "SUP-001": {"RM-07": "99", "RM-08": "930"},
     "SUP-002": {"RM-07": "94"},
     "SUP-003": {"RM-07": "97", "RM-08": "915"},
     "SUP-005": {"RM-07": "99", "RM-08": "905"},
@@ -75,9 +83,17 @@ def _run(ctx: Any) -> Outcome:
     folder = Path(tempfile.mkdtemp(prefix="e33_"))
     dataset, credentials = folder / "dataset", folder / "credentials"
     slug = env.slug("e33")
-    made = demo.reset_company(demo.company("apex"), dataset, credentials=credentials, slug=slug)
+    apex = demo.company("apex")
+    # written for the person-confirmed flow: the demo company's Autopilot is published off from the start
+    apex = dataclasses.replace(
+        apex, data={**apex.data, "autopilot_policy": {**apex.data["autopilot_policy"], "enabled": False}}
+    )
+    made = demo.reset_company(apex, dataset, credentials=credentials, slug=slug)
     out.metrics["people / master rows loaded"] = f"{len(made.logins)} / {made.report.rows_loaded if made.report else 0}"
     db = Session(routing.engine_for(slug))
+    with lib.owner_session(slug) as owner:  # no loaded order history: the route would make safe reorders, not quotations
+        owner.execute(text("delete from order_history"))
+        owner.commit()
     checks = 0
 
     def check(ok: bool, message: str, severity: str = "high") -> None:
@@ -92,7 +108,7 @@ def _run(ctx: Any) -> Outcome:
         found = re.match(r"^(\S+@\S+)\s+(\S+)\s+#\s*(.+) \((\w+)\)$", line)
         if found:
             people[found.group(3)] = (found.group(1), found.group(2))
-    check(len(people) == 12, f"expected 12 logins (nine roles, quality, planner and a second administrator), found {len(people)}")
+    check(len(people) == 5, f"expected 5 logins (Operations, Buyer, Finance, Admin and the Manager), found {sorted(people)}")
     tokens: dict[str, dict[str, str]] = {}
 
     def who(designation: str) -> dict[str, str]:
@@ -103,16 +119,10 @@ def _run(ctx: Any) -> Outcome:
             tokens[designation] = {"Authorization": "Bearer " + r.json()["access_token"]}
         return tokens[designation]
 
-    REQUESTER, STORE, BUYER, AP, FINANCE, ADMIN, QUALITY = (
-        "Production Manager",
-        "Storekeeper",
-        "Buyer",
-        "AP Executive",
-        "Finance Manager",
-        "System Administrator",
-        "Quality Inspector",
-    )
-    PLANT_HEAD, PURCHASE_MANAGER, DIRECTOR = "Plant Head", "Purchase Manager", "Director"
+    # the four working roles: Operations asks, keeps the store and inspects; Finance enters invoices and pays
+    REQUESTER = STORE = QUALITY = "Operations"
+    BUYER, MANAGER, ADMIN = "Buyer", "Manager", "Admin"
+    AP = FINANCE = "Finance"
 
     def call(
         designation: str, method: str, path: str, body: dict[str, Any] | None = None, *, expect: int | None = 200
@@ -204,8 +214,8 @@ def _run(ctx: Any) -> Outcome:
             f"the stock request is {created[0]['total_value']}, the dataset's reorder levels give {belts_value}",
         )
         check(
-            created[0]["outcome"] == ("approved" if chain("request", belts_value) == "auto" else "submitted"),
-            f"a stock request of {belts_value} should follow the rule '{chain('request', belts_value)}'",
+            created[0]["outcome"] == "approved",
+            f"a request the system makes needs no approval (owner, 15 Dec), it is {created[0]['outcome']}",
         )
 
     # ---- 2. the production manager's request, approved by the person the band names -------------
@@ -230,22 +240,47 @@ def _run(ctx: Any) -> Outcome:
             "reason": "Materials for the November pumps",
         },
     ).json()
+    # typed demand for stocked items: the Manager confirms what the need check holds, Operations (the store) confirms the
+    # store check, and the shortfall becomes the purchase request, which the buyer submits
+    mr_nos = [str(n) for n in raised.get("material_request_nos") or []]
     request_no = str(raised.get("id") or "")
     if not request_no:
-        mr_nos = [str(n) for n in raised.get("material_request_nos") or []]
-        requests, problems = material_intake.confirm_intake(
-            db, slug, int(users.user_id_by_email(slug, "store@apexpumps.example") or 0), mr_nos
-        )
+        db.rollback()
+        held = db.execute(
+            text(
+                "select id, source_revision from autopilot_demand_line where source_kind = 'manual' and status = 'held' "
+                "order by id"
+            )
+        ).all()
+        written: set[str] = set()
+        for line_id, revision in held:
+            for _ in range(2):  # the first answer may say the figures changed: read the new check and confirm
+                r = call(
+                    MANAGER, "POST", f"/api/demand-lines/{line_id}/need-decision",
+                    {"revision": revision, "decision": "confirm", "reason": "Needed for the November pumps"}, expect=None,
+                )  # fmt: skip
+                if r.status_code != 409 or "figures have changed" not in r.text:
+                    break
+                db.rollback()
+                revision = db.execute(
+                    text("select source_revision from autopilot_demand_line where id = :i"), {"i": line_id}
+                ).scalar_one()
+            written |= set(r.json().get("request_nos") or [])
+        if len(written) == 1:
+            requests, problems = sorted(written), []
+        else:
+            call(STORE, "POST", "/api/material-requests/check", {}, expect=None)
+            requests, problems = material_intake.confirm_intake(
+                db, slug, int(users.user_id_by_email(slug, "operations@apexpumps.example") or 0), mr_nos
+            )
         for problem in problems:
             check(False, f"the store confirmation failed: {problem}")
         if len(requests) != 1:
             check(False, f"the stocked request raised {requests}, expected one shortfall draft")
             return out
         request_no = requests[0]
-    if not request_no:
-        check(False, "the production request made neither a purchase request nor a material request")
-        return out
-    call(BUYER, "POST", f"/api/requisitions/{request_no}/submit", {})
+    if q("select status from request where no = :n", n=request_no)[0][0] in ("draft", "returned"):
+        call(BUYER, "POST", f"/api/requisitions/{request_no}/submit", {})
     stored = q("select total_value, status from request where no = :n", n=request_no)
     check(
         bool(stored) and money(stored[0][0]) == money(value),
@@ -253,18 +288,22 @@ def _run(ctx: Any) -> Outcome:
     )
     band = chain("request", value)
     pending = q("select approver from approval_step where request_no = :n and status = 'pending'", n=request_no)
-    director_code = next(u["code"] for u in lib.rows("master", "user", dataset) if u["designation"] == DIRECTOR)
+    manager_code = next(u["code"] for u in lib.rows("master", "user", dataset) if u["designation"] == "Manager")
     check(
-        band == "director" and [p[0] for p in pending] == [director_code],
-        f"a request of {value} (rule '{band}') should wait for the director only: {[p[0] for p in pending]}",
+        band == "manager" and [p[0] for p in pending] == [manager_code],
+        f"a request of {value} (rule '{band}') should wait for the Manager only: {[p[0] for p in pending]}",
     )
-    for designation in (REQUESTER, BUYER, ADMIN, PLANT_HEAD, PURCHASE_MANAGER):  # not their step
+    for designation in (REQUESTER, ADMIN, FINANCE):  # not their step
         refused(designation, "POST", f"/api/requisitions/{request_no}/approve", {})
-    call(DIRECTOR, "POST", f"/api/requisitions/{request_no}/approve", {})
+    call(MANAGER, "POST", f"/api/requisitions/{request_no}/approve", {})
     check(
         all(r[0] in ("approved", "closed") for r in q("select status from request")),
         "every request should be approved by now",
     )
+    # Apex's buyer chooses when an approved request is bought (auto_source_requests is off)
+    for no in (belts_request, request_no):
+        if no:
+            call(BUYER, "POST", f"/api/requisitions/{no}/source", expect=None)
     work()  # the worker decides how each line is bought
 
     # ---- 3. sourcing: the contract line becomes an order; the rest are quotation requests ---------
@@ -291,13 +330,16 @@ def _run(ctx: Any) -> Outcome:
         n: [x[0] for x in q("select supplier_code from rfq_supplier where rfq_no = :n order by 1", n=n)]
         for n in (raw_rfq, belts_rfq)
     }
-    want_raw = sorted(asked_for("RAW", ["RM-07", "RM-08"]))
+    # a quotation request asks the first `rfq_supplier_count` suppliers of each line (prices on file first): the union
+    want_raw = sorted({s for item in ("RM-07", "RM-08") for s in asked_for("RAW", [item])})
     check(invited[raw_rfq] == want_raw, f"raw materials: asked {invited[raw_rfq]}, the dataset gives {want_raw}")
-    want_mro = sorted(asked_for("MRO", list(restock)))
+    want_mro = sorted({s for item in restock for s in asked_for("MRO", [item])})
     check(invited[belts_rfq] == want_mro, f"spares: asked {invited[belts_rfq]}, the dataset gives {want_mro}")
-    contacts = {c["supplier_code"]: c["email"] for c in lib.rows("master", "supplier_contact", dataset)}
+    contacts: dict[str, set[str]] = {}
+    for c in lib.rows("master", "supplier_contact", dataset):
+        contacts.setdefault(c["supplier_code"], set()).add(c["email"])
     check(
-        all(any(m.get("to") == contacts[s] for m in box.sent) for s in want_raw + want_mro),
+        all(any(m.get("to") in contacts[s] for m in box.sent) for s in want_raw + want_mro),
         "every supplier asked should have its quotation email",
     )
 
@@ -307,7 +349,29 @@ def _run(ctx: Any) -> Outcome:
         for n in (raw_rfq, belts_rfq)
     }
 
+    # the company compares on landed cost, as the dataset's prices are worded (a new rule version from the day; the demo
+    # company's own method is a weighted score)
+    call(
+        ADMIN, "POST", "/api/setup/supplier-selection",
+        {"effective_from": TODAY.isoformat(), "method": "total_cost",
+         "weights": {"price": "40", "delivery": "30", "quality": "20", "payment_terms": "10"},
+         "tie_break": ["delivery", "vendor_score"], "input_credit": True, "reason": "E33: compare on landed cost"},
+    )  # fmt: skip
+    # a supplier is asked only for the lines it can supply (or every line when it has nothing for any): it quotes those
+    asked_lines = {(r[0], r[1]): r[2] for r in q("select rfq_no, supplier_code, line_nos from rfq_supplier")}
+    entered: dict[str, dict[str, str]] = {}
+
     def quote(rfq: str, supplier: str, offer: dict[str, str]) -> None:
+        scope = asked_lines.get((rfq, supplier))
+        mine = {
+            item: price
+            for item, price in offer.items()
+            if item in lines_of[rfq] and (scope is None or lines_of[rfq][item] in scope)
+        }
+        if not mine:
+            return
+        for item, price in mine.items():
+            entered.setdefault(item, {})[supplier] = price
         body = {
             "supplier_code": supplier,
             "valid_until": "2026-12-31",
@@ -320,8 +384,7 @@ def _run(ctx: Any) -> Outcome:
                     "gst_rate": str(rate(item)),
                     "delivery_days": 7,
                 }
-                for item, price in offer.items()
-                if item in lines_of[rfq]
+                for item, price in mine.items()
             ],
         }
         refused(REQUESTER, "POST", f"/api/rfqs/{rfq}/quotes", body)
@@ -331,17 +394,21 @@ def _run(ctx: Any) -> Outcome:
         quote(raw_rfq, supplier, offer)
     quote(belts_rfq, BELT_QUOTE[0], {"SP-01": BELT_QUOTE[1]})
     cheapest = {
-        item: min((s for s in QUOTES if item in QUOTES[s]), key=lambda s: Decimal(QUOTES[s][item]))
-        for item in ("RM-07", "RM-08")
+        item: min(entered[item], key=lambda s: Decimal(entered[item][s])) for item in ("RM-07", "RM-08") if item in entered
     }
     page = call(BUYER, "GET", f"/api/rfqs/{raw_rfq}").json()
     item_of = {n: i for i, n in lines_of[raw_rfq].items()}
     rec = {item_of.get(ln["rfq_line_no"]): ln["recommended"] for ln in page["comparison"]["lines"]}
     out.metrics["recommended by the comparison (seal / copper wire)"] = f"{rec.get('RM-07')} / {rec.get('RM-08')}"
+    out.metrics["quotes entered (item: supplier -> price)"] = entered
     check(rec == cheapest, f"the comparison should recommend the cheapest quote per line {cheapest}, says {rec}")
     choices = {str(lines_of[raw_rfq][i]): s for i, s in cheapest.items()}
     refused(REQUESTER, "POST", f"/api/rfqs/{raw_rfq}/award", {"choices": choices})
-    call(BUYER, "POST", f"/api/rfqs/{raw_rfq}/award", {"choices": choices})
+    awarded = call(BUYER, "POST", f"/api/rfqs/{raw_rfq}/award", {"choices": choices}, expect=None)
+    if awarded.status_code == 409 and "a reason is required" in awarded.text:  # a line with fewer quotes than wanted
+        call(BUYER, "POST", f"/api/rfqs/{raw_rfq}/award", {"choices": choices, "reason": "The suppliers asked for the line quoted"})
+    else:
+        check(awarded.status_code == 200, f"awarding the raw materials gave {awarded.status_code}: {awarded.text[:160]}")
     belts_choice = {str(lines_of[belts_rfq]["SP-01"]): BELT_QUOTE[0]}
     # one quote where two are wanted: an award needs the buyer's reason
     refused(BUYER, "POST", f"/api/rfqs/{belts_rfq}/award", {"choices": belts_choice})
@@ -378,11 +445,12 @@ def _run(ctx: Any) -> Outcome:
             (lib.D(po[6]) > 0) == interstate,
             f"{po[0]}: {'IGST' if interstate else 'CGST and SGST'} expected for {suppliers[supplier]['state_code']} -> 27",
         )
-        band = chain("po", lib.D(po[7]))
-        # touchless (D35): the company's profile turns po.issue on; a contract line in the buyer's band goes out alone
-        touchless = band == "auto" and supplier == contract["supplier_code"] and touchless_on
-        want = "sent" if touchless else "submitted"  # never approved by the buyer who made it (v1.1)
-        check(po[2] == want, f"{po[0]} of {po[7]} should be {want} (rule '{band}', touchless {touchless})")
+        # touchless (D35): the company's profile turns po.issue on; a contract line in the buyer's band (up to Rs 1,00,000
+        # before GST, rows PO-01 and PO-04) goes out alone; every order from an award is the Manager's (PO-03)
+        in_band = taxable <= lib.D(max(r["max_value"] for r in rules if r["rule_code"] == "PO-04"))
+        touchless = in_band and supplier == contract["supplier_code"] and touchless_on
+        want = "sent" if touchless else "submitted"
+        check(po[2] == want, f"{po[0]} of {po[7]} should be {want} (touchless {touchless})")
     sent_alone = [r[0] for r in orders.values() if r[2] == "sent"]
     out.metrics["orders issued touchless"] = len(sent_alone)
     for no in sent_alone:
@@ -390,16 +458,16 @@ def _run(ctx: Any) -> Outcome:
         check(tuple(flag) == (True, "buyer"), f"{no} was sent without a buyer but is not marked touchless: {flag}")
         refused(BUYER, "POST", f"/api/purchase-orders/{no}/send")  # already out
     waiting_pos = [r[0] for r in orders.values() if r[2] == "submitted"]
-    out.metrics["orders waiting for the purchase manager"] = len(waiting_pos)
+    out.metrics["orders waiting for the Manager"] = len(waiting_pos)
     check(
         len(waiting_pos) == len(orders) - len(sent_alone),
-        f"every order that is not touchless waits for the purchase manager: {waiting_pos}",
+        f"every order that is not touchless waits for the Manager: {waiting_pos}",
     )
     for no in waiting_pos:
-        refused(BUYER, "POST", f"/api/purchase-orders/{no}/approve", {})
+        refused(BUYER, "POST", f"/api/purchase-orders/{no}/approve", {})  # the buyer made it
         refused(REQUESTER, "POST", f"/api/purchase-orders/{no}/approve", {})
         refused(BUYER, "POST", f"/api/purchase-orders/{no}/send")  # not approved yet
-        call(PURCHASE_MANAGER, "POST", f"/api/purchase-orders/{no}/approve", {"comment": "ok"})
+        call(MANAGER, "POST", f"/api/purchase-orders/{no}/approve", {"comment": "ok"})
     check(
         all(r[0] == "approved" or r[1] in sent_alone for r in q("select status, no from po")),
         "every order should be approved",
@@ -409,7 +477,7 @@ def _run(ctx: Any) -> Outcome:
         if no in sent_alone:
             call(BUYER, "POST", f"/api/purchase-orders/{no}/acknowledge", {"note": "Confirmed by phone"})
             continue
-        refused(PURCHASE_MANAGER, "POST", f"/api/purchase-orders/{no}/send")  # the approver does not send
+        refused(MANAGER, "POST", f"/api/purchase-orders/{no}/send")  # the approver does not send
         call(BUYER, "POST", f"/api/purchase-orders/{no}/send")
         call(BUYER, "POST", f"/api/purchase-orders/{no}/acknowledge", {"note": "Confirmed by phone"})
     check(all(r[0] == "acknowledged" for r in q("select status from po")), "every order should be acknowledged")
@@ -419,15 +487,17 @@ def _run(ctx: Any) -> Outcome:
     )
 
     # ---- 6. goods receipt by the storekeeper; the seals wait for inspection --------------------------
+    pin_today(RECEIPT_DAY)
     for no in order_nos:
         lines = q("select line_no, qty from po_line where po_no = :n order by line_no", n=no)
         body = {
             "challan": f"DC-{no[-5:]}",
             "vehicle": "MH12AB1234",
             "lines": [{"line_no": ln[0], "qty_received": str(ln[1])} for ln in lines],
+            "sod_reason": "Operations raised the request and keeps the store",  # asked for these goods, receives them
         }
         refused(BUYER, "POST", f"/api/purchase-orders/{no}/receive", body)
-        refused(AP, "POST", f"/api/purchase-orders/{no}/receive", body)
+        refused(ADMIN, "POST", f"/api/purchase-orders/{no}/receive", body)
         call(STORE, "POST", f"/api/purchase-orders/{no}/receive", body)
     inspected = [c for c, it in items.items() if it["inspection_required"] == "true" and c in WANTED]
     waiting_gr = q("select no, po_no from goods_receipt where inspection_status = 'pending'")
@@ -438,9 +508,9 @@ def _run(ctx: Any) -> Outcome:
     for gr, po_no in waiting_gr:
         lines = q("select line_no, qty from po_line where po_no = :n order by line_no", n=po_no)
         decisions = [{"line_no": ln[0], "qty_accepted": str(ln[1]), "qty_rejected": "0"} for ln in lines]
-        refused(AP, "POST", f"/api/receipts/{gr}/inspect", {"lines": decisions})
-        refused(STORE, "POST", f"/api/receipts/{gr}/inspect", {"lines": decisions})  # the receiver cannot inspect
-        call(QUALITY, "POST", f"/api/receipts/{gr}/inspect", {"lines": decisions})  # block 9 (spec 9.1, 10.1)
+        refused(FINANCE, "POST", f"/api/receipts/{gr}/inspect", {"lines": decisions})
+        refused(BUYER, "POST", f"/api/receipts/{gr}/inspect", {"lines": decisions})
+        call(QUALITY, "POST", f"/api/receipts/{gr}/inspect", {"lines": decisions})  # Operations inspects goods (owner, 15 Dec)
     check(q("select count(*) from goods_receipt")[0][0] == 4, "four goods receipts expected")
     check(
         all(r[0] == "received" for r in q("select status from po")),
@@ -462,14 +532,14 @@ def _run(ctx: Any) -> Outcome:
         body = {
             "supplier_code": supplier,
             "number": f"INV-{supplier[-3:]}-2627",
-            "date": TODAY.isoformat(),
+            "date": RECEIPT_DAY.isoformat(),
             "supplier_gstin": suppliers[supplier]["gstin"],
             "buyer_gstin": plant_gstin,
             "lines": [{"po_no": po[0], "po_line_no": line[0], "qty": str(line[1]), "unit_price": str(line[2])}],
         }
         if suppliers[supplier]["e_invoice_applicable"] == "true":
             body["irn"] = "A" * 64
-        for designation in (STORE, BUYER, REQUESTER):
+        for designation in (STORE, BUYER, MANAGER):
             refused(designation, "POST", "/api/invoices", body)
         r = call(AP, "POST", "/api/invoices", body)
         if r.status_code == 200:
@@ -487,9 +557,9 @@ def _run(ctx: Any) -> Outcome:
             abs(lib.D(inv[1]) - lib.D(po[7])) <= Decimal("0.50"),
             f"{no}: invoice total {inv[1]} differs from the order's {po[7]} by more than the rupee round-off",
         )
-        due = TODAY + timedelta(days=terms[suppliers[supplier]["payment_terms_code"]])
+        due = RECEIPT_DAY + timedelta(days=terms[suppliers[supplier]["payment_terms_code"]])
         if suppliers[supplier]["msme_category"] in ("micro", "small") and suppliers[supplier]["agreed_payment_days"]:
-            due = min(due, TODAY + timedelta(days=min(45, int(suppliers[supplier]["agreed_payment_days"]))))
+            due = min(due, RECEIPT_DAY + timedelta(days=min(45, int(suppliers[supplier]["agreed_payment_days"]))))
         check(
             inv[2] == due,
             f"{no}: due date {inv[2]}, expected {due} from the supplier's terms ({suppliers[supplier]['payment_terms_code']})",
@@ -500,7 +570,8 @@ def _run(ctx: Any) -> Outcome:
 
     # ---- 8. the payment run: planned by finance, approved by the director -----------------------------
     pin_today(PAY_DAY)
-    refused(AP, "POST", "/api/payment-runs", {"run_date": PAY_DAY.isoformat(), "window_days": 7})
+    refused(BUYER, "POST", "/api/payment-runs", {"run_date": PAY_DAY.isoformat(), "window_days": 7})
+    refused(STORE, "POST", "/api/payment-runs", {"run_date": PAY_DAY.isoformat(), "window_days": 7})
     plan_run = call(FINANCE, "POST", "/api/payment-runs", {"run_date": PAY_DAY.isoformat(), "window_days": 7}).json()
     run_no = plan_run.get("run") or plan_run.get("id") or plan_run.get("no")
     check(bool(run_no), f"no run number in {plan_run}")
@@ -510,23 +581,24 @@ def _run(ctx: Any) -> Outcome:
         f"one payment per supplier expected: {[tuple(r) for r in rows]}",
     )
     check(
-        chain("payment_run", Decimal(1)) == "director", "the dataset's rule for payment runs should name the director"
+        chain("payment_run", Decimal(1)) == "finance",
+        "the dataset's rule for payment runs up to Rs 5,00,000 should name Finance (PAY-01)",
     )
     refused(FINANCE, "POST", f"/api/payment-runs/{run_no}/file")  # not approved yet
-    # the director approves on the run's page, with the code mailed to them
-    sent = call(DIRECTOR, "POST", f"/api/payment-runs/{run_no}/code")
+    # Finance is the run's single signer (setting payment_run_single_signer): it signs with the code mailed to it
+    sent = call(FINANCE, "POST", f"/api/payment-runs/{run_no}/code")
     code = None
     for mail in reversed(box.sent):
         found = re.search(r"Your one-time code is (\d{6})", str(mail.get("body", "")))
         if found:
             code = found.group(1)
             break
-    check(sent.status_code == 200 and code is not None, "the director was not sent a code for the run")
-    refused(FINANCE, "POST", f"/api/payment-runs/{run_no}/approve", {"code": code})
-    refused(AP, "POST", f"/api/payment-runs/{run_no}/approve", {"code": code})
-    refused(ADMIN, "POST", f"/api/payment-runs/{run_no}/approve", {"code": code})
-    call(DIRECTOR, "POST", f"/api/payment-runs/{run_no}/approve", {"code": code})
-    refused(AP, "POST", f"/api/payment-runs/{run_no}/file")
+    check(sent.status_code == 200 and code is not None, "Finance was not sent a code for the run")
+    refused(FINANCE, "POST", f"/api/payment-runs/{run_no}/approve", {})  # the code is always asked
+    for designation in (BUYER, STORE, ADMIN, MANAGER):
+        refused(designation, "POST", f"/api/payment-runs/{run_no}/approve", {"code": code})
+    call(FINANCE, "POST", f"/api/payment-runs/{run_no}/approve", {"code": code})
+    refused(BUYER, "POST", f"/api/payment-runs/{run_no}/file")
     bank_file = call(FINANCE, "POST", f"/api/payment-runs/{run_no}/file").json()
     lines = [ln for ln in bank_file["file"].splitlines() if ln.strip()]
     check(len(lines) >= 5, f"the bank file should list four payments below its header: {len(lines)} lines")
@@ -600,9 +672,17 @@ def _run(ctx: Any) -> Outcome:
     out.metrics["people per step (audit log)"] = {k: len(v) for k, v in steps.items()}
     named = {k: v for k, v in steps.items() if v}
     check(len(named) >= 5, f"the audit log should name who did each step; only {sorted(named)} were found")
-    approvals_of_run = {r[0] for r in q("select approved_by from payment_run")} - {None}
-    proposers_of_run = {r[0] for r in q("select proposed_by from payment_run")} - {None}
-    check(not (approvals_of_run & proposers_of_run), "the person who planned the payment run also approved it")
+    # the duties the company's rules in force on the payment day hold apart (SOD-01, 03, 04, 05, 07: with the payer)
+    payers = actors("payment_run.propose", "payment_run.create", "payment_run.approve", "payment.settle", "payment.remit")
+    others = {
+        "requester": actors("request.create"),
+        "order maker": actors("po.send", "po.create"),
+        "order approver": actors("po.approve"),
+        "receiver": actors("goods.receive", "grn.post", "receipt.create"),
+    }
+    check(bool(payers), "the audit log does not name who paid")
+    for duty, people_ in others.items():
+        check(not (payers & people_), f"the payer also held the duty '{duty}' of this case: {payers & people_}")
     received_by = {r[0] for r in q("select received_by from goods_receipt")} | {
         r[0] for r in q("select posted_by from goods_receipt")
     }

@@ -127,7 +127,9 @@ def run(ctx) -> Outcome:
         out.find("high", f"the 24 Dec run was refused: {day.status_code} {day.text[:200]}")
     elif not b.all_rows(world, "select 1 from payment_allocation where invoice_no = :n", n=no):
         out.find("high", "the invoice due on Christmas Day is not in the 24 Dec run")
-    for bad in ("2026-12-25", "2026-12-26"):
+    # Sat 26 Dec is a working day on the company calendar (the plant works Mon-Sat), so it is left to the owner whether a
+    # run on the 4th Saturday, when banks close, is refused; the closed days checked here are a holiday and a Sunday
+    for bad in ("2026-12-25", "2026-12-27"):
         refused = client.post("/api/payment-runs", json={"run_date": bad, "window_days": 0},
                               headers=b.person(world, "Finance"))
         if refused.status_code != 422:

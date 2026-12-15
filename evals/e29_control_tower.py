@@ -287,20 +287,15 @@ def tower_oracle(db: Any, today: date) -> dict[str, list[dict[str, Any]]]:
     first_line: dict[str, str] = {}
     for l in q(db, "select invoice_no, po_no from invoice_line order by invoice_no, line_no"):
         first_line.setdefault(l["invoice_no"], l["po_no"])
-    for i in q(db, "select no, type, status, payment_block, total, received_on, booked_at from invoice"):
+    for i in q(db, "select no, type, status, payment_block, total, received_on, due_date from invoice"):
         if i["type"] != "invoice":
             continue
         loc = location_of.get(first_line.get(i["no"], ""))
         if i["status"] == "blocked" and i["payment_block"] != "duplicate":
             add("invoice_blocked", i["no"], loc, i["total"], i["received_on"])
-        if i["status"] == "approved":
-            add(
-                "awaiting_payment",
-                i["no"],
-                loc,
-                i["total"],
-                ist_date(i["booked_at"]) if i["booked_at"] else i["received_on"],
-            )
+        if i["status"] == "approved" and i["due_date"]:
+            # since the 4 Dec KPI change an approved invoice ages from its due date ("review the overdue invoice")
+            add("awaiting_payment", i["no"], loc, i["total"], i["due_date"])
     return items
 
 
@@ -607,13 +602,30 @@ def run_alerts(world: Any, holidays: set[date], out: Outcome, wrong: list[str]) 
     # routed: each person with a role in the alert has exactly one notification for it, nobody else has any
     role_of = {uid: role for role, uid in world.logins.items()}
     routed_wrong = 0
+    def roles_for(a: dict[str, Any]) -> set[str]:
+        """A blocked invoice held for a price above the order is the buyer's to clear (owner 9 and 11 Dec); any other hold is AP's."""
+        if a["rule"] != "invoice_blocked":
+            return ROLES_FOR[a["rule"]]
+        # the match's own record: a price above the order, and no other reason that comes before it in the hold's cause
+        found = q(
+            db,
+            "select invoice_line_no, result, reason_codes from match_result where invoice_no = :n "
+            "and id in (select max(id) from match_result where invoice_no = :n group by invoice_line_no)",
+            n=a["key"].split(":", 1)[-1],
+        )
+        codes = " ".join(f"{r['result']} {r['reason_codes']}" for r in found)
+        earlier = ("service_not_confirmed", "qty_over_received", "gst_mismatch")
+        header = any(r["invoice_line_no"] is None and r["reason_codes"] for r in found)
+        return {"Buyer"} if "price_variance" in codes and not header and not any(w in codes for w in earlier) else {"AP"}
+
     for a in rows_:
-        wanted_roles = ROLES_FOR[a["rule"]]  # who should hear about it: written here, not read back from the alert
+        wanted_roles = roles_for(a)  # who should hear about it: written here, not read back from the alert
         if set(a["roles"].split(",")) != wanted_roles:
-            wrong.append(f"{a['rule']} is addressed to {a['roles']}, expected {sorted(wanted_roles)}")
+            wrong.append(f"{a['rule']} {a['key']} is addressed to {a['roles']}, expected {sorted(wanted_roles)}; match rows "
+                         f"{q(db, 'select invoice_line_no, result, reason_codes from match_result where invoice_no = :n order by id', n=a['key'])}")
             break
     for a in rows_:
-        wanted_roles = ROLES_FOR[a["rule"]]
+        wanted_roles = roles_for(a)
         for uid, role in role_of.items():
             n = q(
                 db,
@@ -668,15 +680,16 @@ ROLES_FOR = {
     "supplier_documents": {"Buyer"}, "budget_used": {"Approver", "Finance"},
 }  # fmt: skip
 PROPOSALS = {"rfq_sends", "payment_runs", "releases", "suppliers", "variances"}
+SUPPLIER_WORK = {"supplier_checks", "supplier_activation"}  # a supplier's details to verify, a verified one to activate
 ALLOWED = {
     "Admin": set(),  # replaced below: the administrator sees every section, read only
     "Requester": {"drafts", "returned"},
     "Buyer": {"to_source", "rfq_wait", "rfq_award", "to_send", "to_acknowledge", "drafts"} | PROPOSALS,
-    "Approver": {"requests", "orders"} | PROPOSALS,
+    "Approver": {"requests", "orders"} | PROPOSALS | SUPPLIER_WORK,
     "Store": {"to_receive", "inspections"},
     "Quality": {"inspections"},
     "AP": {"to_invoice", "blocked"},
-    "Finance": {"due", "approve_wait", "to_file", "to_pay"} | PROPOSALS,
+    "Finance": {"due", "approve_wait", "to_file", "to_pay"} | PROPOSALS | SUPPLIER_WORK,
 }
 
 ALLOWED["Admin"] = set().union(*[v for k, v in ALLOWED.items() if k != "Admin"]) | {"restock"}

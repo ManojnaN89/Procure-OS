@@ -42,9 +42,11 @@ PREFIX = "e121"
 
 def run(ctx: Any) -> Outcome:
     env.forget_tenants(PREFIX)
+    b.DEMO_AUTOPILOT = False  # written for the person-confirmed flow: the Autopilot of the demo company is off
     try:
         return _run(ctx)
     finally:
+        b.DEMO_AUTOPILOT = True
         s.pin(lib.TODAY)
         env.forget_tenants(PREFIX)
 
@@ -118,11 +120,13 @@ def _apex(out: Outcome, check: b.Checker, co: s.Co6, oracle: s.Oracle6, m: k.Mut
         out.metrics["C1 task"] = None
     t = tasks[0] if tasks else {}
     p = t.get("payload") or {}
+    # the buyer's own manager is who the case goes up to: the purchase manager where there is one, the Manager at Apex
+    buyers_manager = next(u["manager_code"] for u in lib.rows("master", "user") if u["code"] == "U03")
     want_title = f"{r1} closed on {s.long_date(d)} with 1 of 3 quotes wanted"
     if t:
         check(s.person_is(co, t.get("assignee"), "U03"), f"C1: the task is for {co.code_of(t.get('assignee'))}; the spec "
               "says the RFQ's buyer U03")  # fmt: skip
-        check(s.chain_codes(co, t.get("escalation_chain")) == ["U08"], f"C1: the escalation chain "
+        check(s.chain_codes(co, t.get("escalation_chain")) == [buyers_manager], f"C1: the escalation chain "
               f"{s.chain_codes(co, t.get('escalation_chain'))}; the spec says [U08] (the purchase manager)")  # fmt: skip
         check(s.norm(want_title) in s.norm(t.get("title")), f"C1: the title {t.get('title')!r}; the spec says "
               f"{want_title!r}", "medium")  # fmt: skip

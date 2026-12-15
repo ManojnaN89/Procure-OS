@@ -36,7 +36,7 @@ def run(ctx: Any) -> Outcome:
     good = goods[0]
     second_good = goods[1] if len(goods) > 1 else goods[0]
     people = {r["code"]: r for r in lib.rows("master", "user")}
-    person = people[sorted({r["user_code"] for r in lib.rows("master", "user_role") if r["role"] == "requester"})[0]]
+    person = people[sorted({r["user_code"] for r in lib.rows("master", "user_role") if r["role"] in ("requester", "operations")})[0]]
     centres = [
         r for r in lib.rows("master", "cost_centre")
         if r["department_code"] == person["department_code"] and r["location_code"] == PLANT and r["active"] == "true"
@@ -59,7 +59,8 @@ def run(ctx: Any) -> Outcome:
             )  # fmt: skip
             (mr,) = made.material_request_nos
             check_id = int(db.execute(text("select id from stock_check where mr_no = :m"), {"m": mr}).scalar_one())
-            stock_check.confirm(db, user(store_id), check_id, tenant=company.slug)
+            # Operations raised the request and keeps the store: someone else answers the check (the Manager, who may)
+            stock_check.confirm(db, user(company.login("manager")), check_id, tenant=company.slug)
             no = (
                 db.execute(
                     text(

@@ -385,3 +385,14 @@ def test_a_udyam_number_is_masked_never_put_back_and_caught_by_the_check_after_m
     assert masked == "Udyam [UDYAM-1] and [UDYAM-1] again"
     assert session.restore(masked) == masked
     assert scan("UDYAM-MH-26-0000123").get("udyam") == 1
+
+
+def test_our_own_placeholders_are_not_residue_but_a_real_name_still_is() -> None:
+    # given a company with a user called "Person", whose masked mentions read [PERSON-1]
+    people = Dictionary.from_values([("PERSON", "Person")])
+    # when the check after masking looks at a payload holding only the placeholder
+    check(["Asked by [PERSON-1] about [SUPPLIER-2]"], people)  # then it passes
+    # and a payload still holding the real name is refused
+    assert scan("Asked by Person about the order", people).get("person") == 1
+    with pytest.raises(UnsafePayload):
+        check(["Asked by [PERSON-1], cc Person"], people)

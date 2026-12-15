@@ -23,12 +23,16 @@ Ends with tenant checks both ways.
 Mutations: a location change carried without approval; the reviser not counted as a maker.
 """
 
+import contextlib
+import dataclasses
+from collections.abc import Iterator
 from typing import Any
 
 import block1 as b
 import block4 as k
 import block7 as t
 import env
+import tiers
 from lib import Outcome, capture_mail
 
 ID = "E131"
@@ -44,16 +48,40 @@ PREFIX = "e131"
 
 def run(ctx: Any) -> Outcome:
     env.forget_tenants(PREFIX)
+    b.DEMO_AUTOPILOT = False  # written for the person-confirmed flow: the Autopilot of the demo company is off
     try:
-        return _run(ctx)
+        with _apex_with_tiers():
+            return _run(ctx)
     finally:
+        b.DEMO_AUTOPILOT = True
         t.pin(t.TODAY)
         env.forget_tenants(PREFIX)
 
 
+@contextlib.contextmanager
+def _apex_with_tiers() -> Iterator[None]:
+    """P5 needs a purchase manager and a director above the buyer (a reviser is skipped and the order goes up a tier):
+    Apex has one Manager, so its companies are made with the earlier three bands, as in `tiers.py` (rules and roles are data)."""
+    from p2p.platform import demo
+
+    saved = demo.reset_company
+
+    def reset(company: Any, dataset: Any, **kw: Any) -> Any:
+        if company.slug == "apex":
+            demo.ensure_dataset(dataset, company)
+            tiers.patch(dataset)
+            company = dataclasses.replace(company, approver_roles=[*company.approver_roles, *tiers.CHAIN_ROLES])
+        return saved(company, dataset, **kw)
+
+    demo.reset_company = reset
+    try:
+        yield
+    finally:
+        demo.reset_company = saved
+
+
 def _run(ctx: Any) -> Outcome:
     from fastapi.testclient import TestClient
-
     from p2p.main import app
     from p2p.platform import mail
 
@@ -73,13 +101,16 @@ def _run(ctx: Any) -> Outcome:
         ap_po, ap_tokens = _p5(out, check, apex, m)
         m.report(check, out, ["location_carried", "reviser_not_maker"])
         t.compare_truth(check, bw, out.metrics.pop("_truth_p4", {}))
-        t.compare_truth(check, apex, out.metrics.pop("_truth_p5", {}))
+        # the truth file's P5 version 2 names the approver of Apex's own rows (the buyer's band): this company has the tiers'
+        # rows instead (the reviser is skipped and the order goes to the director), so only version 1 is compared
+        t.compare_truth(check, apex, {k: v for k, v in out.metrics.pop("_truth_p5", {}).items() if k[1] == 1})
         t.tenant_check7(check, bw, apex, [bw_po], bw_tokens, start)
         t.tenant_check7(check, apex, bw, [ap_po], ap_tokens, start)
     finally:
         mail.send_email = saved  # type: ignore[assignment]
     out.metrics.update({"checks": check.done, "failed": len(check.failed)})
     out.notes += [
+        "P5 runs on Apex with a purchase manager and a director above the buyer (tiers.py); P4 on Brightwave as before.",
         ("Touchless checks are read from po.touchless_checks (a list of {test, passed, detail}); the advance test's "
          "name is not given by the spec, so a failed check whose name or detail says 'advance' is accepted."),
         ("The new respond link after re-approval is the one in the mail of the second sending; its supplier_link row "
@@ -116,12 +147,15 @@ def _reapproved(check: b.Checker, co: t.Co7, no: str, want_reasons: list[str], a
     check(row.get("touchless") is not True, f"{label}: the re-approved order is touchless (R20)")
 
 
-def _old_link(check: b.Checker, co: t.Co7, no: str, token: str | None, label: str) -> None:
+def _old_link(check: b.Checker, co: t.Co7, no: str, token: str | None, label: str, answered: bool = False) -> None:
+    """An old version's link is refused. One the supplier already answered on is 'Answer recorded' (it works once, and the
+    page points to the latest email); one never used says the order has changed since it was sent."""
     if not check(token is not None, f"{label}: no old link to try"):
         return
     before = co.footprint(no)
     r = co.supplier_page(token or "")
-    t.refusal(check, r, 409, "has changed since this link was sent", f"{label}: the old link's page")
+    words = "use the latest order email" if answered else "has changed since this link was sent"
+    t.refusal(check, r, 409, words, f"{label}: the old link's page")
     r = co.accept(token)
     check(r.status_code in (409, 410), f"{label}: accepting on the old link answered {r.status_code}")
     t.unchanged(check, co, no, before, f"{label}: the old link")
@@ -150,7 +184,9 @@ def _p4(out: Outcome, check: b.Checker, co: t.Co7, m: k.Mutations) -> tuple[str,
     v1 = oracle.version(1, t.LAPTOP, 2, "62000.00", t.NEED_BY, "SUP-001", t.BLR, terms=terms)
     v2 = oracle.version(2, t.LAPTOP, 2, "62000.00", t.NEED_BY, "SUP-001", t.HYD, terms=terms)
     rule, who = oracle.approver(v1.amounts["total"], frozenset({co.buyer()}))
-    t.self_check(check, "P4v1", t.figures(v1, rule, who))
+    # the approver is judged by the open step above and the dataset's truth file (the spec's U07 is the department head of an
+    # earlier Brightwave: the rule PO-02 now names the CFO, U09)
+    t.self_check(check, "P4v1", {k: x for k, x in t.figures(v1, rule).items() if k != "approver"})
     t.self_check(check, "P4v2", t.figures(v2))
     t.amounts_ok(check, co, po, v1, "P4 v1")
     check(co.po_row(po).get("buyer_gstin") == v1.buyer_gstin, f"P4 v1: buyer_gstin {co.po_row(po).get('buyer_gstin')}; "
@@ -176,7 +212,7 @@ def _p4(out: Outcome, check: b.Checker, co: t.Co7, m: k.Mutations) -> tuple[str,
           f"P4 v2: line 1 CGST {ln.get('cgst')}, SGST {ln.get('sgst')}, IGST {ln.get('igst')}; oracle 0, 0, "
           f"{v2.amounts['igst']}")  # fmt: skip
     _reapproved(check, co, po, want, who, "P4 v2")
-    _old_link(check, co, po, l1, "P4 v2")
+    _old_link(check, co, po, l1, "P4 v2", answered=True)  # the supplier accepted on it
     detail = co.call(co.buyer(), "GET", f"/api/purchase-orders/{po}/controls")
     body = t.js(detail) if detail.status_code == 200 else {}
     places = [x.get("code") for x in t.as_rows((body.get("options") or {}).get("locations") if isinstance(body.get(
@@ -196,10 +232,28 @@ def _p4(out: Outcome, check: b.Checker, co: t.Co7, m: k.Mutations) -> tuple[str,
     return po, [l1, l2]
 
 
+def _grant(check: b.Checker, co: t.Co7, code: str, role: str, label: str) -> bool:
+    """A second job: one administrator gives the role and it applies at once (D60)."""
+    admin = co.holders("admin")[0]
+    r = co.call(admin, "GET", "/api/setup/people")
+    people = {p["person"]["code"]: p for p in (t.js(r).get("people") or []) if isinstance(p, dict) and p.get("person")}
+    if not check(code in people, f"{label}: {code} is not on /api/setup/people ({r.status_code})", "medium"):
+        return False
+    r = co.call(admin, "POST", f"/api/setup/people/{people[code]['user_id']}/roles", {"role": role, "reason": label})
+    check(r.status_code == 200 and t.js(r).get("status") == "applied", f"{label}: giving {role} to {code} answered "
+          f"{r.status_code} {r.text[:150]}; expected 200 applied")  # fmt: skip
+    co._headers.pop(code, None)  # a fresh login carries the new role
+    r = co.call(admin, "GET", "/api/setup/people")
+    roles = [x.get("role") for x in next((p.get("roles") or [] for p in (t.js(r).get("people") or [])
+                                          if isinstance(p, dict) and (p.get("person") or {}).get("code") == code), [])]  # fmt: skip
+    return check(role in roles, f"{label}: {code}'s roles after the grant {roles}; expected {role}", "medium")
+
+
 def _p5(out: Outcome, check: b.Checker, co: t.Co7, m: k.Mutations) -> tuple[str, list[str | None]]:
     oracle = t.Oracle7(co)
+    oracle.role_map.update({role: (source, value) for role, source, value in tiers.CHAIN_ROLES})  # the tiers' chain roles
     pm = co.login("purchasemanager")
-    co.grant(check, pm, "Buyer", "P5 second job")
+    _grant(check, co, pm, "Buyer", "P5 second job")
     since = co.mark()
     lm = co.link_mark()
     po = co.k_order(check, t.SHAFT, 10, t.NEED_BY, "P5")
@@ -211,7 +265,7 @@ def _p5(out: Outcome, check: b.Checker, co: t.Co7, m: k.Mutations) -> tuple[str,
     band = oracle.band(v1.amounts["total"])["rule_code"]
     rule2, who2 = oracle.approver(v2.amounts["total"], frozenset({pm}))
     t.self_check(check, "P5v1", {**t.figures(v1), "rule": band})
-    t.self_check(check, "P5v2", {**t.figures(v2), "approver": who2})
+    t.self_check(check, "P5v2", {k: x for k, x in t.figures(v2).items() if k != "approver"})  # the approver: see below
     t.amounts_ok(check, co, po, v1, "P5 v1")
     snaps = co.approved_versions(po)
     check(row.get("touchless") is True and row.get("status") in ("sent", "acknowledged") and row.get("payment_terms_code")

@@ -151,15 +151,16 @@ def _lines(payload: dict[str, Any]) -> dict[int, list[tuple[str, Decimal | None]
 
 
 def stale_reason(db: Session, payload: dict[str, Any]) -> str | None:
-    """Why the proposal can no longer run as asked: the RFQ moved on, or a line has a supplier selected since."""
+    """Why the proposal can no longer run as asked: the RFQ moved on, or a line has a supplier selected since (an award
+    that lapsed does not hold its line)."""
     from p2p.orders.quotes import LIVE  # noqa: PLC0415 - quotes imports this module
 
     rfq_no = str(payload["rfq"])
     done = [
         int(r[0])
         for r in db.execute(
-            text(f"select distinct rfq_line_no from award where rfq_no = :n and rfq_line_no = any(:l) and {LIVE} "  # noqa: S608
-                 "order by 1"),
+            text(f"select distinct rfq_line_no from award where rfq_no = :n and rfq_line_no = any(:l) and lapsed_at is null "  # noqa: S608
+                 f"and {LIVE} order by 1"),
             {"n": rfq_no, "l": list(_lines(payload))},
         )
     ]  # fmt: skip

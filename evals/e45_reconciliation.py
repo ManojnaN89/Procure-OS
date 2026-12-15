@@ -99,7 +99,12 @@ def run(ctx) -> Outcome:  # noqa: C901 - one story, told in order
         if ln["invoice_no"] not in live:
             continue
         sign = -1 if inv["type"] == "credit_note" else 1
-        billed_events[(ln["po_no"], int(ln["po_line_no"]))].append((day(inv["received_on"]), sign * F(ln["taxable"])))
+        key = (ln["po_no"], int(ln["po_line_no"]))
+        # an invoice counts like a receipt: its quantity at the order price (a price variance is the match's business,
+        # decision of 7 Dec: GR/IR clears at the order price)
+        billed_events[key].append(
+            (day(inv["received_on"]), sign * F(paise(F(ln["qty"]) * F(po_lines[key]["unit_price"]))))
+        )
 
     def oldest(events: list[tuple[date, Fraction]], covered: Fraction) -> date:
         total = F(0)
@@ -189,6 +194,38 @@ def run(ctx) -> Outcome:  # noqa: C901 - one story, told in order
     lines_of: dict[str, list[tuple[str, int]]] = defaultdict(list)
     for ln in hist("invoice_line"):
         lines_of[ln["invoice_no"]].append((ln["po_no"], int(ln["po_line_no"])))
+    # the Act's clock runs from the day the order line's acceptances first cover what earlier invoices took plus this
+    # invoice's quantity (an invoice that came before its goods is accepted when they came; the product's rule of 7 Dec)
+    qty_lines: dict[str, list[tuple[tuple[str, int], Fraction]]] = defaultdict(list)
+    for ln in hist("invoice_line"):
+        qty_lines[ln["invoice_no"]].append(((ln["po_no"], int(ln["po_line_no"])), F(ln["qty"])))
+    accepted_qty: dict[tuple[str, int], list[tuple[date, Fraction]]] = defaultdict(list)
+    for ln in hist("gr_line"):
+        if receipts[ln["gr_no"]]["accepted_on"] and ln["qty_accepted"]:
+            accepted_qty[(ln["po_no"], int(ln["po_line_no"]))].append(
+                (day(receipts[ln["gr_no"]]["accepted_on"]), F(ln["qty_accepted"]))
+            )
+    taken_so_far: dict[tuple[str, int], Fraction] = defaultdict(lambda: F(0))
+    acceptance_day: dict[str, date] = {}
+    for no in sorted(live, key=lambda n: (day(invoices[n]["received_on"]), n)):
+        if invoices[no]["type"] != "invoice":
+            continue
+        found = []
+        for key, qty in qty_lines[no]:
+            running, hit = F(0), None
+            for d, q in sorted(accepted_qty.get(key, [])):
+                running += q
+                if running >= taken_so_far[key] + qty:
+                    hit = d
+                    break
+            if hit is None:
+                every = acceptances.get(key, [])
+                hit = max(every) if every else None
+            if hit is not None:
+                found.append(hit)
+            taken_so_far[key] += qty
+        if found:
+            acceptance_day[no] = max(found)
     expected_msme: dict[str, tuple[int, date]] = {}
     for no in sorted(live):
         inv = invoices[no]
@@ -196,7 +233,9 @@ def run(ctx) -> Outcome:  # noqa: C901 - one story, told in order
         if sup is None or inv["type"] != "invoice":
             continue
         came = day(inv["received_on"])
-        accepted = max((d for k in lines_of[no] for d in acceptances.get(k, []) if d <= came), default=came)
+        accepted = acceptance_day.get(no) or max(
+            (d for k in lines_of[no] for d in acceptances.get(k, []) if d <= came), default=came
+        )
         agreed = sup["msme_agreement"] == "true"
         limit = min(max_days, int(sup["agreed_payment_days"] or max_days)) if agreed else none_days
         deadline = accepted + timedelta(days=limit)
@@ -330,10 +369,10 @@ def run(ctx) -> Outcome:  # noqa: C901 - one story, told in order
         finance_try = client.post(
             f"/api/reconciliation/vendor-statements?supplier={supplier}",
             files={"file": ("p.csv", body.encode(), "text/csv")},
-            headers=world.headers("Finance"),
+            headers=world.headers("Requester"),  # Apex has no AP: Finance books invoices, so a requester is who is refused
         )
         if finance_try.status_code != 403:
-            out.find("high", f"Finance (not AP) imported a supplier statement: {finance_try.status_code}")
+            out.find("high", f"a requester imported a supplier statement: {finance_try.status_code}")
         resp = upload(supplier, body, "planted.csv", period_from=start, period_to=run_date)
         if resp.status_code != 200:
             out.find("high", f"the planted statement was refused: {resp.text[:200]}")
@@ -434,7 +473,8 @@ def run(ctx) -> Outcome:  # noqa: C901 - one story, told in order
             )
     db.commit()
     invoice_no = r.platform_no[sorted(inv_by_po[chosen])[0]]
-    resp = client.get(f"/api/trace/{invoice_no}", headers=world.headers("Finance"))
+    # the trace shows each person the stages they may read (Finance holds no `request.view`): the administrator reads them all
+    resp = client.get(f"/api/trace/{invoice_no}", headers=world.headers("Admin"))
     if resp.status_code != 200:
         out.find("high", f"the trace of {invoice_no} answered {resp.status_code}")
         return out

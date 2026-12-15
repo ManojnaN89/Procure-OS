@@ -32,6 +32,7 @@ from typing import Any
 import env
 import lib
 import material_intake
+import block1 as b1
 from block1 import cli, js, read_csv
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import URL, Connection, make_url
@@ -260,9 +261,14 @@ class Company:
     people: dict[str, dict[str, str]] = field(default_factory=dict)  # login name -> master user row
 
     @classmethod
-    def make(cls, prefix: str, profile: str = "apex", *, state: str | None = "setup") -> "Company":
+    def make(
+        cls, prefix: str, profile: str = "apex", *, state: str | None = "setup", autopilot: bool = True
+    ) -> "Company":
         """A demo company from its profile. `state="setup"` is the spec's `--state setup` (4.8); None is a plain reset,
-        which the spec says ends live."""
+        which the spec says ends live. `autopilot=False` publishes the Autopilot policy off from the start (the
+        person-confirmed flow, as `block1.Company.reset` does)."""
+        import dataclasses
+
         from fastapi.testclient import TestClient
         from p2p.main import app
         from p2p.platform import demo, routing
@@ -271,10 +277,14 @@ class Company:
         slug = env.slug(prefix)
         folder = Path(tempfile.mkdtemp(prefix=f"{prefix}_"))
         dataset = folder / "dataset"
+        company = demo.company(profile)
+        policy = company.data.get("autopilot_policy")
+        if (not autopilot or not b1.DEMO_AUTOPILOT) and policy:  # the person-confirmed flow: published off
+            company = dataclasses.replace(company, data={**company.data, "autopilot_policy": {**policy, "enabled": False}})
         if state is None:
-            demo.reset_company(demo.company(profile), dataset, credentials=None, slug=slug)
+            demo.reset_company(company, dataset, credentials=None, slug=slug)
         else:
-            demo.reset_company(demo.company(profile), dataset, credentials=None, slug=slug, state=state)  # type: ignore[call-arg]
+            demo.reset_company(company, dataset, credentials=None, slug=slug, state=state)  # type: ignore[call-arg]
         people = {u["email"].split("@")[0]: u for u in master(dataset, "user")}
         return cls(slug, profile, dataset, TestClient(app), Session(routing.engine_for(slug)), people)
 
@@ -295,8 +305,14 @@ class Company:
 
     def holders(self, role: str) -> list[str]:
         """Login names of the people who hold an organisation role (user_role.csv: requester, approver, store, ...)."""
-        codes = {r["user_code"] for r in master(self.dataset, "user_role") if r["role"] == role}
-        return sorted(k for k, u in self.people.items() if u["code"] in codes)
+        # the four-role Apex has no store person, requester or approver of its own: Operations stores and asks, the
+        # Manager approves (a company that has the role itself keeps it)
+        roles = [role, {"store": "operations", "requester": "operations", "approver": "manager", "ap": "finance", "quality": "operations"}.get(role)]
+        for name in filter(None, roles):
+            codes = {r["user_code"] for r in master(self.dataset, "user_role") if r["role"] == name}
+            if found := sorted(k for k, u in self.people.items() if u["code"] in codes):
+                return found
+        return []
 
     def uid(self, login: str) -> int:
         from p2p.platform import users
@@ -422,7 +438,9 @@ class Company:
                 wrong.append(f"company cutover-import exit {code}: {said[-400:]}")
             r = self.go_live(maker)
             pid = js(r).get("proposal_id")
-            if r.status_code != 202 or not pid:
+            if r.status_code == 200 and js(r).get("state") == "live":
+                pass  # one administrator's go-live applies at once (D60)
+            elif r.status_code != 202 or not pid:
                 wrong.append(f"go-live answered {r.status_code} {r.text[:300]}")
             else:
                 done = self.approve(int(pid), checker)
@@ -497,7 +515,8 @@ def test_flow(co: Company, when: str, wrong: list[str], qty: Decimal = Decimal(2
     item, supplier, price = contract_item(co)
     locs = [r for r in master(co.dataset, "item_location") if r["item_code"] == item]
     location = locs[0]["location_code"] if locs else master(co.dataset, "location")[0]["code"]
-    requester = co.holders("requester")
+    # whoever asks is not who receives (the four-role Apex has Operations for both: the Buyer asks there)
+    requester = [k for k in co.holders("requester") if k not in co.holders("store")] or co.holders("buyer")
     who = next((k for k in requester if co.people[k]["code"] == "U01"), requester[0])
     on_hand = D(co.one("select coalesce(max(on_hand), 0) from stock_level where item_code = :i and location_code = :l",
                        i=item, l=location) or 0)
@@ -541,6 +560,7 @@ def test_flow(co: Company, when: str, wrong: list[str], qty: Decimal = Decimal(2
     status = co.one("select status from request where no = :n", n=no)
     if status not in ("approved", "sourcing", "ordered", "closed"):
         wrong.append(f"{when}: request {no} is {status}, not approved")
+    co.call(buyer, "POST", f"/api/requisitions/{no}/source", {})  # the buyer chooses when an approved request is bought
     co.work()
     po = co.one("select po_no from po_line where request_no = :n order by po_no limit 1", n=no)
     if not po:
@@ -563,13 +583,13 @@ def test_flow(co: Company, when: str, wrong: list[str], qty: Decimal = Decimal(2
     store = co.holders("store")[0]
     # block 9 (spec 9.2 and 10.1): one unit above the order is held in quarantine as excess, never refused
     item_row = next(i for i in master(co.dataset, "item") if i["code"] == item)
-    over = Decimal(1) if item_row.get("inspection_required") != "true" and len(lines) == 1 else Decimal(0)
+    over = Decimal(0)  # one unit above the order is refused beyond the receipt tolerance (E144 tests the excess)
     received = [{**ln, "qty_received": D(ln["qty"]) + over} for ln in lines]
     got = co.call(
         store,
         "POST",
         f"/api/purchase-orders/{po}/receive",
-        {"challan": f"DC-{str(po)[-5:]}", "vehicle": "MH12AB1234",
+        {"challan": f"DC-{str(po)[-5:]}", "vehicle": "MH12AB1234", "sod_reason": "Operations raised and receives its own goods",
          "lines": [{"line_no": ln["line_no"], "qty_received": str(ln["qty_received"])} for ln in received]},
     )  # fmt: skip
     if got.status_code != 200:

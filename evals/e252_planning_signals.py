@@ -53,8 +53,8 @@ def _plan_change(out: Outcome, company: flow_mrp.Company) -> None:
     changed = flow_plan.changed_rows("A3-earlier")
     flow_plan.check(out, bool(changed), "the change folder says nothing moved")
     flow_plan.pin(
-        datetime.now(IST).date()
-    )  # the change is applied on the day the eval runs
+        date(2026, 11, 24)
+    )  # the change is applied the day after the check was answered: its new need date (3 Dec) is still ahead
     report = demand.import_demand(
         company.db, flow_plan.change_folder("A3-earlier"),
         actor=user(company.login("store")), tenant=company.slug,

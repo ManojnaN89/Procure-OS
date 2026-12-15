@@ -20,8 +20,23 @@ def columns(db, table: str) -> set[str]:
     }
 
 
+def writable_columns(db, table: str) -> set[str]:
+    """The columns a row can be inserted into: not a generated column, not an always-identity one (a copied row keeps
+    neither its tax split nor its portal id)."""
+    return {
+        r[0]
+        for r in db.execute(
+            text(
+                "select column_name from information_schema.columns where table_name = :t "
+                "and is_generated = 'NEVER' and coalesce(identity_generation, '') <> 'ALWAYS'"
+            ),
+            {"t": table},
+        )
+    }
+
+
 def insert(db, table: str, row: dict, extra: dict | None = None) -> None:
-    have = columns(db, table)
+    have = writable_columns(db, table)
     values = {k: (v if v != "" else None) for k, v in row.items() if k in have}
     values.update(extra or {})
     cols = ", ".join(values)

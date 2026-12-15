@@ -2504,15 +2504,19 @@ def _automation(db: Session, actor: Actor, args: dict[str, Any], reason: str, ap
     change = Change("automation", decision_type, before, after, {"decision_type": decision_type, "level": body.level})
     if not apply:
         return change
-    autonomy.configure(
-        db,
-        actor,
-        decision_type,
-        level=body.level,
-        value_cap=body.value_cap,
-        min_confidence=body.min_confidence,
-        max_wrong_rate=body.max_wrong_rate,
-    )
+    try:
+        autonomy.configure(
+            db,
+            actor,
+            decision_type,
+            level=body.level,
+            value_cap=body.value_cap,
+            min_confidence=body.min_confidence,
+            max_wrong_rate=body.max_wrong_rate,
+        )
+    except ValueError as exc:  # e.g. an award cannot act alone without a live Autopilot decision
+        db.rollback()
+        raise _422(str(exc)) from None
     _log(db, actor, "automation", decision_type, before, after, reason)
     db.commit()
     if decision_type == "planning.explain" and body.level != "auto":  # switched off: nothing queued is left behind

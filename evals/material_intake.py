@@ -173,8 +173,9 @@ def _confirm(
         requests += made
         if done["status"] not in ("confirmed", "corrected"):
             problems.append(f"the store check for {mr_no} is {done['status']}, not confirmed")
-        if len(made) > 1:
-            problems.append(f"confirming {mr_no} raised {made}, more than one shortfall request")
+        new = done.get("created_requests", made)  # a line combined into an earlier request touches it, makes nothing new
+        if len(new) > 1:
+            problems.append(f"confirming {mr_no} raised {new}, more than one shortfall request")
     return requests, problems
 
 
@@ -210,6 +211,9 @@ def submit_drafts(
 
     problems: list[str] = []
     for no in request_nos:
+        status = db.execute(text("select status from request where no = :n"), {"n": no}).scalar()
+        if status not in ("draft", "returned"):  # the system sent it itself (a request it makes needs no approval)
+            continue
         try:
             workflow.submit(db, slug, no, user(actor_user_id))
         except Exception as exc:  # noqa: BLE001 - the eval reports the service's refusal
@@ -221,26 +225,11 @@ def confirm_one(
     db: Any, slug: str, store_user_id: int, mr_no: str
 ) -> tuple[list[str], list[str]]:
     """Confirm one proposed material-request check and return the shortfall request it raises."""
-    from p2p.platform.sod import user
-    from p2p.requests import stock_check
-
     checks, problems = proposed(db, [mr_no])
     if problems:
         return [], problems
-    try:
-        done = stock_check.confirm(db, user(store_user_id), checks[mr_no], tenant=slug)
-    except stock_check.StockCheckError as exc:
-        return [], [f"the store could not confirm {mr_no}: {exc}"]
-    requests = [str(no) for no in done["requests"]]
-    if done["status"] != "confirmed":
-        problems.append(
-            f"the store check for {mr_no} is {done['status']}, not confirmed"
-        )
-    if len(requests) > 1:
-        problems.append(
-            f"confirming {mr_no} raised {requests}, more than one shortfall request"
-        )
-    return requests, problems
+    # the asker never confirms its own check (D-4); a check another confirmation replaced is answered afresh
+    return _confirm(db, slug, _second_store(db, slug, store_user_id, [mr_no]), checks)
 
 
 def confirm_shortfall(

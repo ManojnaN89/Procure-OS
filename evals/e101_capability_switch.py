@@ -9,17 +9,17 @@ Scenarios, on the main demo company (Apex):
 2. Administrator 1 switches `invoice_ap` off: 200 at once (no waiting change), the table says off. An invoice mailed
    to the invoice mailbox is then routed, its reading job hands it over: one open `ai_handover` task for a holder of
    AP, and no model call.
-3. Administrator 1 asks to switch it on with the D54 checks: 202 with a proposal; administrator 1 approving it is
-   refused and it stays off; administrator 2 approves: on, with its checks saved, a `setup_change` row (area
-   `capability`) and a `capability.on` audit row.
+3. An administrator switches it on with the D54 checks: since D60 one administrator applies it at once (200, status
+   `applied`, no proposal, nothing waits for a second administrator): on, with its checks saved, a `setup_change` row
+   (area `capability`) and a `capability.on` audit row.
 4. Refusals: empty check text, `tracing` false and an `eval_result` below its threshold give 422; no reason 422; an
-   unknown code 404; the buyer 403; a second switch-on while one waits 409; switching off what is off 409.
+   unknown code 404; the buyer 403; a second switch-on of what is already on 409; switching off what is off 409.
 5. The gate names the capability: with `sourcing` off, `autonomy.gate('rfq.award')` refuses with a reason naming it; on
    again (two administrators) the reason no longer does.
 6. The CLI: `capability list` names all seven; `capability off apex assistant --reason` switches it off at once
    (actor `service:cli`); the assistant then answers without a model call.
 7. The kill switch on: every capability stays on; an automatic decision (`po.issue`, automatic for Apex) is refused.
-Mutations caught: switch-on without a second administrator (scenario 3); switch-off waiting for approval (scenario 2);
+Mutations caught: a switch-on that skips the checks (scenario 4); switch-off waiting for approval (scenario 2);
 the gate ignoring the capability (scenario 5).
 """
 
@@ -34,10 +34,10 @@ from block1 import js
 from lib import Outcome
 
 ID = "E101"
-TITLE = "Each AI capability is switched off at once by one administrator and on only by two, with the D54 checks"
+TITLE = "Each AI capability is switched off or on at once by one administrator, on only with the D54 checks"
 REQUIREMENT = (
-    "Task 11a.5 (spec 2.6): seven capabilities, monitoring off at first; off is immediate and hands its work to a "
-    "person; on needs the checks and a second administrator; the gate and every job of a capability refuse while it "
+    "Task 11a.5 (spec 2.6, D60): seven capabilities, monitoring off at first; off is immediate and hands its work to "
+    "a person; on needs the checks and, since D60, one administrator applies it at once; the gate and every job of a capability refuse while it "
     "is off and say why; the kill switch stays separate"
 )
 PREFIX = "e101"
@@ -121,29 +121,25 @@ def _invoice_off(check: b.Checker, co: s2.Co, model: aif.Model) -> None:
     for t in new:
         check(aif.login_active(co, t["assignee"]), f"hand-over task {t['id']} is assigned to {t['assignee']}, not an "
               "active login of the company")  # fmt: skip
-        check(aif.holds(co, t["assignee"], aif.OWNERS["invoice_ap"]), f"hand-over task {t['id']} went to "
-              f"{co.code_of(t['assignee'])}, not to AP", "medium")  # fmt: skip
+        # the four-role Apex has no AP: Finance holds the AP duties (role template Finance: [AP, Payment Preparer])
+        check(aif.holds(co, t["assignee"], (*aif.OWNERS["invoice_ap"], "finance")), f"hand-over task {t['id']} went to "
+              f"{co.code_of(t['assignee'])}, not to AP or Finance", "medium")  # fmt: skip
         check((t["payload"] or {}).get("capability") == "invoice_ap", f"task payload {t['payload']}", "medium")
 
 
 def _invoice_on(check: b.Checker, co: s2.Co) -> None:
-    a1, a2 = aif.admins(co)
+    a1, _a2 = aif.admins(co)
     audit0 = co.last_audit_id()
-    asked = aif.ask_on(co, "invoice_ap", by=a1)
-    if not aif.check_status(check, asked, 202, "administrator 1 asking to switch invoice_ap on"):
+    asked = aif.ask_on(co, "invoice_ap", by=a1)  # D60: one administrator applies it at once
+    if not aif.check_status(check, asked, 200, "an administrator switching invoice_ap on"):
         return
-    pid = js(asked).get("proposal_id")
-    check(aif.enabled(co).get("invoice_ap") is False, "invoice_ap went on before a second administrator approved")
+    check(js(asked).get("status") == "applied" and not js(asked).get("proposal_id"), f"the switch-on answered "
+          f"{js(asked)}; expected status applied and no proposal to wait on")  # fmt: skip
+    check(aif.enabled(co).get("invoice_ap") is True, "invoice_ap is still off after the administrator switched it on")
     _status, caps, _ = aif.listing(co)
-    check(caps.get("invoice_ap", {}).get("waiting") == pid, f"the listing shows waiting "
-          f"{caps.get('invoice_ap', {}).get('waiting')!r}, expected proposal {pid}", "medium")  # fmt: skip
-    r = co.call(a1, "POST", f"/api/admin/proposals/{pid}/approve", {})
-    check(r.status_code != 200, "administrator 1 approved their own switch-on")
-    check(aif.enabled(co).get("invoice_ap") is False, "invoice_ap is on after its proposer approved it")
-    r = co.call(a2, "POST", f"/api/admin/proposals/{pid}/approve", {})
-    aif.check_status(check, r, 200, "administrator 2 approving invoice_ap on")
+    check(not caps.get("invoice_ap", {}).get("waiting"), f"the listing shows a waiting change "
+          f"{caps.get('invoice_ap', {}).get('waiting')!r} though it was applied", "medium")  # fmt: skip
     row = aif.rows(co, "select * from ai_capability where code = 'invoice_ap'")[0]
-    check(row.get("enabled") is True, "invoice_ap is still off after the second administrator approved")
     saved = row.get("checks") or {}
     check(all(str(saved.get(k)) == str(v) for k, v in aif.CHECKS.items()), f"the saved checks {saved} are not the ones "
           "given", "medium")  # fmt: skip
@@ -173,15 +169,12 @@ def _refusals(check: b.Checker, co: s2.Co) -> None:
     r = aif.switch_off(co, "sourcing", by=co.role("buyer"))
     aif.check_status(check, r, 403, "the buyer switching a capability off")
     first = aif.ask_on(co, "monitoring")
-    aif.check_status(check, first, 202, "a valid switch-on of monitoring")
+    aif.check_status(check, first, 200, "a valid switch-on of monitoring (applied at once, D60)")
+    check(aif.enabled(co).get("monitoring") is True, "monitoring is off after a valid switch-on")
     again = aif.ask_on(co, "monitoring", by=aif.admins(co)[1])
-    aif.check_status(check, again, 409, "a second switch-on while one waits")
+    aif.check_status(check, again, 409, "a second switch-on of monitoring, which is now on")
     r = aif.ask_on(co, "intake")
     aif.check_status(check, r, 409, "switching on intake, which is on")
-    pid = js(first).get("proposal_id")
-    if pid:
-        co.call(aif.admins(co)[1], "POST", f"/api/admin/proposals/{pid}/reject", {"reason": "eval: not now"})
-    check(aif.enabled(co).get("monitoring") is False, "monitoring went on without an approval")
 
 
 def _gate(check: b.Checker, co: s2.Co) -> None:
@@ -197,9 +190,9 @@ def _gate(check: b.Checker, co: s2.Co) -> None:
     said = str(g.reason).lower()
     check(not g.allowed and ("sourcing" in said or LABEL["sourcing"] in said), f"with sourcing off the gate said "
           f"{g.allowed} / {g.reason!r}, expected a refusal naming the capability")  # fmt: skip
-    asked, approved = aif.switch_on(co, "sourcing")
-    check(approved is not None and approved.status_code == 200, "switching sourcing back on (two administrators) "
-          f"answered {asked.status_code} / {getattr(approved, 'status_code', None)}")  # fmt: skip
+    asked, waiting = aif.switch_on(co, "sourcing")  # D60: applied at once, nothing to approve
+    check(asked.status_code == 200 and waiting is None and aif.enabled(co).get("sourcing") is True,
+          f"switching sourcing back on answered {asked.status_code} {asked.text[:120]}; expected 200 and on")  # fmt: skip
     db = aif.new_session(co)
     try:
         g = autonomy.gate(db, "rfq.award", value=Decimal(1), confidence=1.0)  # rfq.send is always a person's (D42)

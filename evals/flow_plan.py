@@ -35,9 +35,11 @@ def pin(day: date) -> None:
 
 
 def unpin() -> None:
+    """Back to the day the evals run on (their environment pins it): clearing the pin would hand the next eval the
+    machine's own date."""
     from p2p.formulas.calendar import pin_today
 
-    pin_today(None)
+    pin_today(lib.TODAY)
 
 
 def plan_rows() -> list[dict[str, str]]:

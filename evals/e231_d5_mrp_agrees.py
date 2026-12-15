@@ -1,7 +1,7 @@
 """E231: MRP counts acknowledged incoming only when it is usable before the need date, by the same rule (D-5, G5).
 
-Independence: written from WP6, Q11 and the dataset. The plan is one production order for a bought casting at the plant
-(`production_order*.csv` written here, need 5 Dec, 50 pieces); the shelf is the generator's A0 position
+Independence: written from WP6, Q11 and the dataset. The plan is one production order for a Make item (one casting each, a bill of materials set up here) at the plant
+(`production_order.csv` written here, need 5 Dec, 50 pieces); the shelf is the generator's A0 position
 (`truth/truth_stock_position.csv`, none of this casting); the order is this eval's, promised on a day it chooses. The
 arithmetic in this file: cover counts it only when its arrival plus the receiving and inspection buffer (working days on
 the plant's calendar) is on or before the need, and the net is 50 less the shelf less that cover.
@@ -32,6 +32,7 @@ REQUIREMENT = (
 )
 PREFIX = "e231"
 CKN = "PLT-CKN"
+PRODUCT = "FG-01"  # a Make item: production orders need one
 NEED = date(2026, 12, 5)
 ITEM = "RM-01"
 PLAN = 50
@@ -63,6 +64,7 @@ def _run(ctx: Any) -> Outcome:
         _write(folder)
         report = demand.import_demand(world.db, folder, tenant=world.slug)
         check(report.rejected == [], f"the plan was not loaded: {report.rejected[:3]}")
+        _make_item_bom(world)
         shelf = D(
             next(
                 r["usable"]
@@ -76,6 +78,7 @@ def _run(ctx: Any) -> Outcome:
         _figures(check, client, world, incoming=D(30), net=D(PLAN - 30))
 
         _setting(world, "receiving_buffer_days", "2")
+        _mrp_buffer(world, 2)
         _promised(world, po, date(2026, 12, 4))
         _figures(check, client, world, incoming=D(0), net=D(PLAN))
 
@@ -113,11 +116,21 @@ def _write(folder: Path) -> None:
     with (folder / "production_order.csv").open("w", encoding="utf-8", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(["order_no", "product_code", "qty", "need_by", "reason", "location_code", "status"])
-        writer.writerow(["MO-E231", ITEM, str(PLAN), NEED.isoformat(), "eval E231", CKN, ""])
-    with (folder / "production_order_line.csv").open("w", encoding="utf-8", newline="") as f:
-        writer = csv.writer(f)
-        writer.writerow(["order_no", "item_code", "qty", "unit", "need_by"])
-        writer.writerow(["MO-E231", ITEM, str(PLAN), "NOS", NEED.isoformat()])
+        writer.writerow(["MO-E231", PRODUCT, str(PLAN), NEED.isoformat(), "eval E231", CKN, ""])
+    # no component lines: MRP explodes the bill of materials of the Make item
+
+
+def _make_item_bom(world: lib.World) -> None:
+    """The Make item the plan builds needs a bill of materials in force (one casting each), as in a real company."""
+    bom = world.db.execute(
+        text("insert into bom (parent_item_code, version, effective_from, status) values (:p, 1, :f, 'active') returning id"),
+        {"p": PRODUCT, "f": date(2026, 4, 1)},
+    ).scalar_one()
+    world.db.execute(
+        text("insert into bom_line (bom_id, line_no, component_item_code, qty_per, uom, scrap_pct) values (:b, 1, :c, 1, 'NOS', 0)"),
+        {"b": bom, "c": ITEM},
+    )
+    world.db.commit()
 
 
 def _promise(world: lib.World, qty: Decimal, promised: date) -> str:
@@ -157,6 +170,23 @@ def _promise(world: lib.World, qty: Decimal, promised: date) -> str:
 def _promised(world: lib.World, po: str, promised: date) -> None:
     world.db.execute(text("update po_line set promised_date = :p where po_no = :n"), {"p": promised, "n": po})
     world.db.commit()
+
+
+def _mrp_buffer(world: lib.World, days: int) -> None:
+    """MRP takes its receiving and inspection buffer from its own versioned planning policy (the store check from the
+    company setting): the casting's policy gets the same number of working days, in force from the eval's day."""
+    with lib.owner_session(world.slug) as db:
+        db.execute(
+            text(
+                "insert into mrp_policy_version (item_code, effective_from, lot_mode, fixed_lot, pack_qty, fence_workdays, "
+                "date_tolerance_workdays, qty_tolerance, qty_quantum, receiving_buffer_workdays, rounding_policy, "
+                "created_by, reason) select :i, :d, lot_mode, fixed_lot, pack_qty, fence_workdays, "
+                "date_tolerance_workdays, qty_tolerance, qty_quantum, :b, rounding_policy, 'eval', 'eval E231' "
+                "from mrp_policy_version where item_code is null order by effective_from desc, revision desc limit 1"
+            ),
+            {"i": ITEM, "d": date(2026, 11, 6), "b": days},
+        )
+        db.commit()
 
 
 def _setting(world: lib.World, key: str, value: str) -> None:

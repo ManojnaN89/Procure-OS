@@ -41,9 +41,11 @@ CHANGED = "has changed since this link was sent"
 
 def run(ctx: Any) -> Outcome:
     env.forget_tenants(PREFIX)
+    b.DEMO_AUTOPILOT = False  # written for the person-confirmed flow: the Autopilot of the demo company is off
     try:
         return _run(ctx)
     finally:
+        b.DEMO_AUTOPILOT = True
         t.pin(t.TODAY)
         env.forget_tenants(PREFIX)
 
@@ -147,8 +149,12 @@ def _p7(out: Outcome, check: b.Checker, co: t.Co7) -> tuple[str, list[str | None
     check(len(attached) == 1 and t.sha(attached[0]) == s_page, "P7: the version 2 mail's PDF differs from the "
           "supplier page's", "medium")  # fmt: skip
     page = co.supplier_page(l2 or "")
-    check(page.status_code == 200 and "/pdf" in page.text, f"P7: L2's page ({page.status_code}) offers no link to the "
-          "version's PDF (R25 'This version of the order (PDF)')", "medium")  # fmt: skip
+    # the supplier's page is the portal now: the link opens the order of its own version there, and the portal's order
+    # page has the PDF button (the PDF itself is read through /supplier/L2/pdf above)
+    opened = [r.headers.get("location", "") for r in page.history if r.status_code == 303]
+    check(page.status_code == 200 and any(f"/portal.html#/order-link/{l2}" in loc for loc in opened),
+          f"P7: L2's page ({page.status_code}, redirected to {opened}) does not open the order of its version in the "
+          "portal (R25)", "medium")  # fmt: skip
     _old_refused(check, co, po, l1, "P7 L1 after version 2 was sent")
     r = co.supplier_pdf(l1 or "")
     check(r.status_code == 409 and r.content[:5] != b"%PDF-", f"P7: /supplier/L1/pdf answered {r.status_code}; the "

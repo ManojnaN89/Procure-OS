@@ -41,6 +41,12 @@ def run(ctx) -> Outcome:
     ][:6]
     min_quotes = int(next(r["min_quotes"] for r in rows("master", "category") if r["code"] == category) or 2)
     buyer = sod.user(world.logins["Buyer"])
+    # Apex compares quotes on a weighted score (company.yaml); this eval's oracle is the lowest net price, which is the
+    # total-cost rule, so the company uses that rule from today
+    from p2p.orders import selection_rule
+
+    selection_rule.save_rule(db, buyer, effective_from=lib.TODAY, method="total_cost", note="E05: lowest price")
+    db.commit()
     db.execute(
         text(
             "insert into number_series (document_type, prefix, scope, format, reset) values ('rfq','RFQ','company','{prefix}-{fy4}-{seq:05d}','fy') on conflict do nothing"
@@ -167,9 +173,14 @@ def run(ctx) -> Outcome:
                 quotes.enter_quote(
                     db,
                     rfq_no,
-                    quotes.QuoteInput(supplier_code=s, valid_until=valid, lines=lines),
+                    quotes.QuoteInput(supplier_code=s, valid_until=max(valid, lib.TODAY), lines=lines),
                     buyer,
                 )
+                if valid < lib.TODAY:  # entering a quote already past its validity is refused: it lapsed after entry
+                    db.execute(
+                        text("update quote set valid_until = :v where rfq_no = :r and supplier_code = :s"),
+                        {"v": valid, "r": rfq_no, "s": s},
+                    )
         comp = quotes.comparison(db, rfq_no, lib.TODAY)
         got = {ln.rfq_line_no: ln for ln in comp.lines}
         recommended: dict[int, str | None] = {}
@@ -191,7 +202,11 @@ def run(ctx) -> Outcome:
                 o.supplier_code for o in g.offers
             } == {o["supplier"] for o in offs}
             if g.recommended != want:
-                bad.append(f"{rfq_no} line {n}: platform recommends {g.recommended}, oracle {want}")
+                bad.append(
+                    f"{rfq_no} line {n}: platform recommends {g.recommended}, oracle {want}; oracle offers "
+                    f"{[(o['supplier'], str(o['net']), o['days'], o['compliant']) for o in offs]}; platform offers "
+                    f"{[(o.supplier_code, str(o.net_price), o.flags, str(o.cost)) for o in g.offers]}"
+                )
             for o in g.offers:
                 mine = next(x for x in offs if x["supplier"] == o.supplier_code)
                 if o.net_price != mine["net"] or o.value != mine["value"]:

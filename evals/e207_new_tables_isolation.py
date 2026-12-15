@@ -17,6 +17,8 @@ import lib
 from lib import Outcome
 from sqlalchemy import text
 
+from p2p.formulas.calendar import business_now
+
 ID = "E207"
 TITLE = "Every new table stays in its company: B's own readers see none of A's bills, syncs or MRP runs"
 REQUIREMENT = (
@@ -41,7 +43,9 @@ def run(ctx: Any) -> Outcome:
     b = lib.build_world("e207b")
     try:
         # ---- company A: the sync and the run, so there is something to leak -----------------------------------
-        connection = erp_sync.ensure_connection(a.db, user(a.logins["Admin"]), dataset=lib.DATASET)
+        connection = erp_sync.ensure_connection(
+            a.db, user(a.logins["Admin"]), dataset=lib.DATASET, exported_at=business_now()
+        )
         sync_run = erp_sync.sync(a.db, user(a.logins["Admin"]), connection_id=connection)
         mrp_run = mrp_service.run(a.db, user(a.logins["Admin"]), today=lib.TODAY)
         a_counts = {table: _count(a.db, table) for table in TABLES}

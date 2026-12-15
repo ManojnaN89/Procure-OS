@@ -3,10 +3,10 @@
 Independence: the person each item is for comes from the masters (`department.head_user` for a draft's owner) or from
 the permission the work needs; the failed job is the worker's own case (`open_job_failure`). The eval checks that each of
 the four items is a row of the exceptions screen with an owner and one open case, that the store's confirmation of a
-lower figure is a discrepancy only the *other* person may count, and that a count closes it.
+lower figure reaches the buyer, not the person who confirmed it.
 """
 
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Any
 
 import flow_plan
@@ -64,8 +64,9 @@ def _run(out: Outcome, company: Any) -> None:
     now = NOW.replace(tzinfo=IST)
 
     store = company.login("store")
+    viewer = company.login("manager")  # the exceptions screen is the Manager's
     waiting = [
-        r for r in _rows(company, store) if r["kind"] == "stock_check_unconfirmed"
+        r for r in _rows(company, viewer) if r["kind"] == "stock_check_unconfirmed"
     ]
     flow_plan.check(
         out,
@@ -114,6 +115,13 @@ def _run(out: Outcome, company: Any) -> None:
 
     # confirming them (the store's own answer) raises the requests as drafts: their owner is the department's head
     flow_plan.confirm_all(company)
+    # a request is stamped with the database's own clock, not the pinned business day: it is dated four days before
+    # the day the eval looks (two working days is what a draft may wait)
+    db.execute(
+        text("update request set created_at = :t where status = 'draft'"),
+        {"t": datetime.combine(LATER - timedelta(days=4), time(10, 0), tzinfo=IST)},
+    )
+    db.commit()
     head = flow_plan.department_head()
     head_login = company.uid(company.email(head))
     drafts = [r for r in _rows(company, head_login) if r["kind"] == "draft_request"]
@@ -130,7 +138,14 @@ def _run(out: Outcome, company: Any) -> None:
         )
         flow_plan.check(out, row["mine"], "the draft's owner cannot act on it")
 
-    # a check answered lower than the books: a discrepancy, and not for the person who answered it
+    # a check answered lower than the books: a discrepancy, and not for the person who answered it. A difference the
+    # company posts by itself (below `count_auto_value`) is no discrepancy, so the limit is set to nothing: any
+    # difference waits for a second person
+    db.execute(
+        text("insert into org_setting (key, value) values ('count_auto_value', '0.01') "
+             "on conflict (key) do update set value = '0.01'")
+    )  # fmt: skip
+    db.commit()
     stock_check.propose(db, user(store), tenant=company.slug, trigger="manual")
     check_id, no = db.execute(
         text(
@@ -159,7 +174,7 @@ def _run(out: Outcome, company: Any) -> None:
     stock_check.confirm(db, user(store), int(check_id), tenant=company.slug)
     found = [
         r
-        for r in _rows(company, store)
+        for r in _rows(company, viewer)
         if r["kind"] == "stock_discrepancy" and r["ref"] == str(no)
     ]
     flow_plan.check(out, bool(found), f"the store sees no discrepancy for {no}")
@@ -169,13 +184,22 @@ def _run(out: Outcome, company: Any) -> None:
             not found[0]["mine"],
             "the person who confirmed the lower figure may count it themselves",
         )
+    # and the buyer has a case for it, since the lower figure is what the shortage is bought on
+    cases = db.execute(
+        text("select assignee from task where case_key like 'stock_discrepancy:%' and status in ('open', 'overdue')")
+    ).all()
+    flow_plan.check(
+        out,
+        bool(cases) and int(cases[0][0]) == company.login("buyer"),
+        f"the lower figure of {no} has no case for the buyer: {cases}",
+    )
     post_count(
         db, company.uid(company.email(head)), str(line["item_code"]), str(line["location_code"]),
         line["usable"] - lib.D("1"), "counted",
     )  # fmt: skip
     gone = [
         r
-        for r in _rows(company, store)
+        for r in _rows(company, viewer)
         if r["kind"] == "stock_discrepancy" and r["ref"] == str(no)
     ]
     flow_plan.check(
