@@ -257,7 +257,7 @@ def run_forever(poll_seconds: float = 5.0) -> None:  # pragma: no cover - the lo
     start()
     from p2p.invoices import rematch_jobs  # noqa: PLC0415 - the nightly check of held invoices registers here
     from p2p.invoices.payment_jobs import schedule_proposals  # noqa: PLC0415 - the payment jobs register here
-    from p2p.platform import sod_review, task_lifecycle  # noqa: PLC0415 - the review notice, task reconciliation
+    from p2p.platform import emails, sod_review, task_lifecycle  # noqa: PLC0415 - mail reading, review notice, tasks
     from p2p.requests.jobs import schedule  # noqa: PLC0415 - the request jobs register with this module
 
     with tenants.control_engine().connect() as db:
@@ -268,6 +268,7 @@ def run_forever(poll_seconds: float = 5.0) -> None:  # pragma: no cover - the lo
         rematch_jobs.schedule(str(slug))
         task_lifecycle.schedule(str(slug))
         sod_review.schedule(str(slug))
+        emails.schedule_poll(str(slug))
     while True:
         if run_once() == 0:
             time.sleep(poll_seconds)
