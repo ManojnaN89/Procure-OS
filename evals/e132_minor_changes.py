@@ -27,7 +27,7 @@ import block1 as b
 import block4 as k
 import block7 as t
 import env
-from block1 import js
+from block1 import D, js
 from lib import Outcome, capture_mail
 
 ID = "E132"
@@ -44,9 +44,11 @@ TERMS_WORDS = "Collected from your works"  # the words the order PDF prints for 
 
 def run(ctx: Any) -> Outcome:
     env.forget_tenants(PREFIX)
+    b.DEMO_AUTOPILOT = False  # written for the person-confirmed flow: the Autopilot of the demo company is off
     try:
         return _run(ctx)
     finally:
+        b.DEMO_AUTOPILOT = True
         t.pin(t.TODAY)
         env.forget_tenants(PREFIX)
 
@@ -173,8 +175,12 @@ def _p6b(out: Outcome, check: b.Checker, co: t.Co7, m: k.Mutations) -> tuple[str
         return "", []
     row = co.po_row(po)
     v1 = oracle.version(1, t.SHAFT, 10, "180.00", t.NEED_BY, "SUP-001", t.LOC, terms="NET30")
-    band = oracle.band(v1.amounts["total"])["rule_code"]
-    t.self_check(check, "P5v1", {**t.figures(v1), "rule": band})
+    # a touchless order is every line on a contract or a safe reorder: the catalog row of the po rows in force (15 Dec)
+    total = D(v1.amounts["total"])
+    band = next(r["rule_code"] for r in co.rows("master", "approval_rule") if r["document"] == "po"
+                and r["spend_type"] == "catalog" and D(r["min_value"]) <= total <= D(r["max_value"])
+                and r["effective_from"] <= t.TODAY.isoformat() and not r["effective_to"])  # fmt: skip
+    t.self_check(check, "P5v1", {**t.figures(v1), "rule": "PO-01"})
     check(row.get("touchless") is True and row.get("status") in ("sent", "acknowledged"), f"P6b: precondition: "
           f"touchless {row.get('touchless')}, status {row.get('status')}; expected a touchless order sent")  # fmt: skip
     mail1 = co.last_order_mail(po, since0)

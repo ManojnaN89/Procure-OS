@@ -44,9 +44,11 @@ PREFIX = "e135"
 
 def run(ctx: Any) -> Outcome:
     env.forget_tenants(PREFIX)
+    b.DEMO_AUTOPILOT = False  # written for the person-confirmed flow: the Autopilot of the demo company is off
     try:
         return _run(ctx)
     finally:
+        b.DEMO_AUTOPILOT = True
         t.pin(t.TODAY)
         env.forget_tenants(PREFIX)
 
@@ -139,7 +141,7 @@ def _refusals_a(check: b.Checker, co: t.Co7, no: str, m: k.Mutations, refused: d
          lines=[{"line_no": 1, "reprice": True}], version=version)  # fmt: skip
     _try(check, co, no, "A delivery terms of 201 characters", 422, None, refused,
          header={"delivery_terms": "x" * 201}, version=version)  # fmt: skip
-    _try(check, co, no, "A production revising", 403, None, refused, by=co.login("production"),
+    _try(check, co, no, "An operations revising", 403, None, refused, by=co.login("operations"),
          header={"delivery_terms": "ex_works"}, version=version)  # fmt: skip
     _try(check, co, no, "A unknown delivery place", (404, 409, 422), None, refused,
          header={"ship_to_location": "PLT-XXX"}, version=version)  # fmt: skip
@@ -147,9 +149,11 @@ def _refusals_a(check: b.Checker, co: t.Co7, no: str, m: k.Mutations, refused: d
          header={"payment_terms_code": "NET999"}, version=version)  # fmt: skip
 
     # a receipt of 50 kg: the delivery place is fixed
+    co.requester_may_receive()  # Operations asks and receives here in November; the company's rule allows it from 1 Dec
     with b.on_day(t.TODAY):
         r = co.call(co.role("store"), "POST", f"/api/purchase-orders/{no}/receive",
-                    {"lines": [{"line_no": 1, "qty_received": "50"}], "challan": f"DC-E135-{no[-5:]}"})  # fmt: skip
+                    {"lines": [{"line_no": 1, "qty_received": "50"}], "challan": f"DC-E135-{no[-5:]}",
+                     "sod_reason": "Operations raised and receives its own goods"})  # fmt: skip
     t.pin(t.TODAY)
     co.work()
     check(r.status_code == 200, f"P9 A: receiving 50 kg answered {r.status_code} {r.text[:200]} (precondition)", "medium")

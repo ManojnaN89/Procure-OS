@@ -161,8 +161,18 @@ def run(ctx: lib.Ctx) -> Outcome:
         if contract and contract["supplier_code"] != str(row[1]):
             out.find("high", f"{row[0]} is on {row[2]} but placed on {row[1]}")
     quoted = [r for r in new_pos if r[2] is None]
-    if quoted:
-        out.find("high", f"{len(quoted)} order(s) were made for lines still waiting for quotes")
+    # an order off contract is a safe reorder: the plant's items the ERP bought before are reordered without a quotation
+    # (the route's history rule); an order for a line whose route is quotation would be a line that should wait for quotes
+    routes = db.execute(
+        text(
+            "select pl.po_no, d.route from po_line pl join sourcing_decision d on d.request_no = pl.request_no "
+            "and d.line_no = pl.request_line_no where pl.po_no = any(:p)"
+        ),
+        {"p": [str(r[0]) for r in quoted]},
+    ).all()
+    waiting = sorted({(str(po), str(route)) for po, route in routes if route != "reorder"})
+    if waiting:
+        out.find("high", f"order(s) were made for lines whose route is not the safe reorder: {waiting}")
 
     rfqs = db.execute(
         text("select no, category_code, status from rfq where request_no = :n order by no"),

@@ -1051,7 +1051,7 @@ class Co3(s2.Co):
         body.setdefault("effective_from", AS_OF.isoformat())
         for path in RULE_PATHS:
             asked, done = self.d22(path, body, method="POST")
-            if asked.status_code == 202 and done is not None and done.status_code == 200:
+            if self.took_effect(asked, done):  # applied at once (D60), or asked and approved
                 return "api"
             if asked.status_code not in (404, 405):
                 break
@@ -1140,12 +1140,21 @@ class Co3(s2.Co):
                 owned.execute(text("update org_setting set value = '999999999.00' where key = 'payment_run_otp_above'"))
                 owned.commit()
             try:
-                self.call(self.director(), "POST", f"/api/payment-runs/{run}/approve", {"code": None})
+                # the run waits for the person its rule names for the day (Finance alone in November, then the Manager
+                # above Rs 5,00,000): the top approver first, else Finance
+                for approver in (self.director(), self.finance()):
+                    approved = self.call(approver, "POST", f"/api/payment-runs/{run}/approve", {"code": None})
+                    if approved.status_code == 409 and "one-time code" in approved.text:  # asked for, read from the mail
+                        approved = self.call(approver, "POST", f"/api/payment-runs/{run}/approve",
+                                             {"code": self._emailed_code(approver, run)})  # fmt: skip
+                    if approved.status_code == 200:
+                        break
             finally:
                 with lib.owner_session(self.slug) as owned:
                     owned.execute(text("update org_setting set value = '0.00' where key = 'payment_run_otp_above'"))
                     owned.commit()
-            self.call(self.finance(), "POST", f"/api/payment-runs/{run}/file", {})
+            filed = self.call(self.finance(), "POST", f"/api/payment-runs/{run}/file", {})
+            self.pay_steps = f"approve {approved.status_code} {approved.text[:160]}; file {filed.status_code} {filed.text[:160]}"
             pays = self.q("select no, amount from payment where run_no = :r order by no", r=run)
             rows = ["date,utr,narration,debit,credit"]
             for n, (pay_no, amount) in enumerate(pays, start=1):
@@ -1154,13 +1163,30 @@ class Co3(s2.Co):
             self.work()
         return str(run) if done.status_code == 200 else f"{run}: {done.status_code} {done.text[:200]}"
 
+    def _emailed_code(self, person: str, run: str) -> str | None:
+        """The one-time code a payment run's approver is emailed (the evals have no mailbox: the mail is caught)."""
+        import re
+
+        from p2p.platform import mail
+
+        box = getattr(mail.send_email, "__self__", None)
+        if self.call(person, "POST", f"/api/payment-runs/{run}/code", {}).status_code != 200 or box is None:
+            return None
+        to = str(self.people[person]["email"]).lower()
+        for m in reversed(box.sent):
+            found = re.search(r"\b(\d{6})\b", str(m.get("body") or ""))
+            if str(m.get("to", "")).lower() == to and found:
+                return found.group(1)
+        return None
+
     def service_order(self, check: b.Checker, label: str, on: date) -> tuple[str, str, int] | None:
         """SV-01 (test bench calibration, GL 5240) for CC-MNT, bought directly from SUP-006 at its standard price, the order
         sent and the service confirmed by the person who asked (spec E86). The request form takes no cost centre, so the
         line is put on CC-MNT as the company's owner before it is submitted (setup, not a rule under test)."""
         from sqlalchemy import text
 
-        asker = next(c for c, u in sorted(self.people.items()) if "production" in (u.get("designation") or "").lower())
+        production = [c for c, u in sorted(self.people.items()) if "production" in (u.get("designation") or "").lower()]
+        asker = production[0] if production else self.holders("requester")[0]  # the four-role Apex: Operations asks
         price = D(next(r for r in self.rows("master", "item") if r["code"] == "SV-01")["standard_price"])
         with b.on_day(on):
             r = self.call(asker, "POST", "/api/requisitions", {"lines": [{"item_code": "SV-01", "qty": "1"}],

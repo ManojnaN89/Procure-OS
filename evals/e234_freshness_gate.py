@@ -43,8 +43,8 @@ def _run(ctx: Any) -> Outcome:
     from fastapi.testclient import TestClient
 
     from p2p.main import app
-    from p2p.platform import routing, tenants
-    from p2p.requests import demand
+    from p2p.platform import audit, routing, tenants
+    from p2p.requests import demand, material
 
     out = Outcome(True)
     check = b.Checker(out)
@@ -60,6 +60,10 @@ def _run(ctx: Any) -> Outcome:
         _age(world, 60)
         asked = client.post("/api/material-requests/check", headers=world.headers("Store"), json={})
         check(asked.status_code == 200, f"the check answered {asked.status_code}: {asked.text[:200]}")
+        # the button leaves a check that is already waiting for the storekeeper as it is (it was proposed when the demand
+        # was loaded, before the shelf grew old); the change this eval makes replaces it, as the event does
+        material.store_check(world.db, audit.SYSTEM, tenant=world.slug, trigger="event")
+        world.db.commit()
         proposals = client.get("/api/store-checks", headers=world.headers("Store")).json()
         mo1 = next(p for p in proposals if str(p.get("order_no")) == "PRO-CKN-2627-00001")
 

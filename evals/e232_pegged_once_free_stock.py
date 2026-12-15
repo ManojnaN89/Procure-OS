@@ -33,6 +33,7 @@ CKN = "PLT-CKN"
 ITEM = "RM-06"  # the bearing: 40 usable at the plant, 100 needed by PRO-CKN-2627-00001
 MO_NEED = date(2026, 12, 5)
 NEXT_NEED = date(2026, 12, 20)
+PRODUCT = "FG-01"  # a Make item: production orders need one
 D = Decimal
 
 
@@ -110,6 +111,7 @@ def _run(ctx: Any) -> Outcome:
 
         # and when MRP plans 50 more of the same bearing, it counts neither the shelf nor that order
         world.db.execute(text("update production_order set status = 'cancelled'"))
+        _make_item_bom(world)
         world.db.commit()
         folder = _plan_folder()
         _write_plan(folder)
@@ -156,11 +158,8 @@ def _write_plan(folder: Path) -> None:
     with (folder / "production_order.csv").open("w", encoding="utf-8", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(["order_no", "product_code", "qty", "need_by", "reason", "location_code", "status"])
-        writer.writerow(["MO-E232", ITEM, "50", NEXT_NEED.isoformat(), "eval E232", CKN, ""])
-    with (folder / "production_order_line.csv").open("w", encoding="utf-8", newline="") as f:
-        writer = csv.writer(f)
-        writer.writerow(["order_no", "item_code", "qty", "unit", "need_by"])
-        writer.writerow(["MO-E232", ITEM, "50", "NOS", NEXT_NEED.isoformat()])
+        writer.writerow(["MO-E232", PRODUCT, "50", NEXT_NEED.isoformat(), "eval E232", CKN, ""])
+    # no component lines: MRP explodes the bill of materials of the Make item
 
 
 def _ordered_for_line(world: lib.World, line: dict[str, Any], qty: int, promised: date) -> str:
@@ -214,6 +213,18 @@ def _ordered_for_line(world: lib.World, line: dict[str, Any], qty: int, promised
     )
     db.commit()
     return "PO-E232"
+
+
+def _make_item_bom(world: lib.World) -> None:
+    """The Make item the second plan builds needs a bill of materials in force (one bearing each), as in a real company."""
+    bom = world.db.execute(
+        text("insert into bom (parent_item_code, version, effective_from, status) values (:p, 1, :f, 'active') returning id"),
+        {"p": PRODUCT, "f": date(2026, 4, 1)},
+    ).scalar_one()
+    world.db.execute(
+        text("insert into bom_line (bom_id, line_no, component_item_code, qty_per, uom, scrap_pct) values (:b, 1, :c, 1, 'NOS', 0)"),
+        {"b": bom, "c": ITEM},
+    )
 
 
 def _plan_folder() -> Path:

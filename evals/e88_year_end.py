@@ -6,11 +6,11 @@ carried commitments are A0's request values per GL account (block 2's store-chec
 have no cost centre and ship to Chakan), none held by orders; the check in FY 2027-28 reads only the new year's budget
 rows from `budget.csv` (April 2027) and still counts last year's open requests.
 
-Scenario (Apex Pumps, A0 only): on 31 March 2027 closing 2026-27 -> 422 (not ended). On 5 April 2027: closing 2027-28
+Scenario (Apex Pumps, A0 only, Autopilot off): on 31 March 2027 closing 2026-27 -> 422 (not ended). On 5 April 2027: closing 2027-28
 -> 422, the buyer -> 403, Finance closes 2026-27 -> 200: `locked` = November 2026 to March 2027, `carried` and the total
-equal the oracle and the spec (Rs 6,40,870 and 11,250; 6,52,120), audit `budget.year_close`; again -> 409; `GET
-/api/budgets/years/2026-27` = the response; the periods all locked, `year_closed` true; the MRP request's check in FY
-2027-28 against the oracle and `truth_budget.csv` (1410: 15,70,000 budget, 2,76,780 committed, 40.82%). The CLI `budget
+equal the oracle and the spec (Rs 2,76,780 and 5,850; 2,82,630: the MRP request is not budgeted, 8 Dec), audit `budget.year_close`; again -> 409; `GET
+/api/budgets/years/2026-27` = the response; the periods all locked, `year_closed` true; the second production order's check in FY
+2027-28 against the oracle. Each month closes only when its close checks are done or accepted: Finance accepts the open ones. The CLI `budget
 close-year` on Brightwave by its finance person, then the tenant checks.
 
 Mutations: open commitments dropped at 1 April (the old engine's created-this-year filter); unspent budget carried into
@@ -44,10 +44,22 @@ NEXT = "2027-28"
 
 def run(ctx: Any) -> Outcome:
     env.forget_tenants(PREFIX)
+    b.DEMO_AUTOPILOT = False  # written for the person-confirmed flow: the Autopilot of the demo company is off
     try:
         return _run(ctx)
     finally:
+        b.DEMO_AUTOPILOT = True
         env.forget_tenants(PREFIX)
+
+
+def _accept_open_checks(co: b3.Co3, finance: str, months: list[str]) -> None:
+    """Finance accepts, with a reason, every close check of these months that is neither done nor accepted."""
+    for month in months:
+        seen = js(co.call(finance, "GET", f"/api/close/periods/{month}"))
+        for item in seen.get("checks") or []:
+            if item.get("status") == "open":
+                co.call(finance, "POST", f"/api/close/periods/{month}/checks/{item['key']}/accept",
+                        {"reason": "eval: nothing imported for the month"})  # fmt: skip
 
 
 def _run(ctx: Any) -> Outcome:  # one story, told in order
@@ -62,7 +74,7 @@ def _run(ctx: Any) -> Outcome:  # one story, told in order
     st = b3.start3(apex, check)
     bw = b3.Co3("brightwave", PREFIX, client)
     budgets = b3.Budgets(apex.dataset)
-    reqs = {label: b3.request_no(apex, label) for label in ("MO-1", "MO-2", b3.MRP)}
+    reqs = {label: b3.request_no(apex, label) for label in ("PRO-CKN-2627-00001", "PRO-CKN-2627-00002", b3.MRP)}
     values = {label: b3.a0_values(st, label) for label in reqs}
     dept = b3.department_of(apex, reqs[b3.MRP]) or "PRD"
     # the cost centre the platform's requests carry: the department's own (CC-PRD for PRD), else the first by code
@@ -73,9 +85,12 @@ def _run(ctx: Any) -> Outcome:  # one story, told in order
     to_lock = [p for p in b3.fy_periods(FY) if p not in set(budgets.locked())]
     check(to_lock == ["2026-11", "2026-12", "2027-01", "2027-02", "2027-03"],
           f"oracle: the close should lock {to_lock}; the spec says Nov 2026 to Mar 2027 (self-check)", "medium")  # fmt: skip
-    carried = {gl: sum((v.get(gl, Z) for v in values.values()), Z) for gl in ("1410", "1420")}
-    check(carried == {"1410": Decimal(640870), "1420": Decimal(11250)},
-          f"oracle: carried {carried}, the spec 6,40,870 and 11,250 (self-check)", "medium")  # fmt: skip
+    # the MRP request is stock from the ERP's plan: not budgeted, so it holds nothing and carries nothing (8 Dec rule,
+    # `budget_use` leaves it out); the two production orders' requests are the commitments the year end carries
+    budgeted = [v for label, v in values.items() if label != b3.MRP]
+    carried = {gl: sum((v.get(gl, Z) for v in budgeted), Z) for gl in ("1410", "1420")}
+    check(carried == {"1410": Decimal(276780), "1420": Decimal(5850)},
+          f"oracle: carried {carried}, the two production orders' requests 2,76,780 and 5,850 (self-check)", "medium")  # fmt: skip
 
     with b3.day(date(2027, 3, 31)):
         r = apex.close_year(FY, fin)
@@ -88,6 +103,7 @@ def _run(ctx: Any) -> Outcome:  # one story, told in order
         r = apex.close_year(FY, apex.buyer())
         check(r.status_code == 403, f"the buyer closing the year answered {r.status_code}, expected 403")
         audit0 = apex.audit_count("budget.year_close")
+        _accept_open_checks(apex, fin, to_lock)  # a month closes only when each close check is done or accepted (11 Dec)
         r = apex.close_year(FY, fin, note="eval: year end")
         body = js(r)
         check(r.status_code == 200, f"closing {FY} answered {r.status_code} {r.text[:300]}")
@@ -118,20 +134,20 @@ def _run(ctx: Any) -> Outcome:  # one story, told in order
         rows = apex.q("select fy from budget_year_end") if "budget_year_end" in apex.tables() else []
         check([r[0] for r in rows] == [FY], f"budget_year_end holds {rows}", "medium")
 
-        # the new year: the MRP request's check
-        status, body = apex.check_of(reqs[b3.MRP], fin)
-        check(status == 200, f"YE1: the MRP request's check answered {status}")
+        # the new year: the second production order's check (the MRP request is not budgeted, so it has no check)
+        status, body = apex.check_of(reqs["PRO-CKN-2627-00002"], fin)
+        check(status == 200, f"YE1: the second production order request's check answered {status}")
         got_groups = b3.groups_of(body)
         want: dict = {}
         for gl in ("1410", "1420"):
             want.update(b3.expect_groups(budgets, gl, "2027-04", dept,
-                        hreq=values["MO-1"].get(gl, Z) + values["MO-2"].get(gl, Z), requested=values[b3.MRP].get(gl, Z)))  # fmt: skip
+                        hreq=values["PRO-CKN-2627-00001"].get(gl, Z), requested=values["PRO-CKN-2627-00002"].get(gl, Z)))  # fmt: skip
         check(str(body.get("fy")) == NEXT, f"the check on 5 April 2027 is for FY {body.get('fy')}, expected {NEXT}")
         b3.compare_groups(check, "YE1 FY 2027-28", got_groups, want)
         w = want[("1410", "department")]
-        check((w.budget, w.committed, w.used_pct) == (Decimal(1570000), Decimal(276780), Decimal("40.82")),
-              f"oracle YE1 1410 {w.as_dict()}, the spec 15,70,000 / 2,76,780 / 40.82 (self-check)", "medium")  # fmt: skip
-        b3.compare_truth(check, "YE1", apex, "YE1", b3.YEAR_END_DAY, b3.MRP, got_groups, want)
+        check(w.committed == values["PRO-CKN-2627-00001"].get("1410", Z),
+              f"oracle YE1 1410 {w.as_dict()}: committed should be the first production order's request (self-check)", "medium")  # fmt: skip
+        # no truth_budget comparison: its YE1 rows count the MRP request, which the budget no longer holds
         # mutations
         g = got_groups.get(("1410", "department"), {})
         dropped = Z
@@ -144,6 +160,8 @@ def _run(ctx: Any) -> Outcome:  # one story, told in order
 
     # the CLI on the other company (its own finance person), then the tenant checks
     with b3.day(b3.YEAR_END_DAY):
+        _, theirs = bw.periods(bw.finance(), FY)
+        _accept_open_checks(bw, bw.finance(), [str(p["period"]) for p in theirs.get("periods") or [] if p.get("status") != "locked"])
         code, said = b.cli("budget", "close-year", bw.slug, FY, "--as", bw.buyer())
         check(code != 0, f"CLI budget close-year as the buyer (no budget.manage) exited {code}", "medium")
         code, said = b.cli("budget", "close-year", bw.slug, FY, "--as", bw.finance(), "--note", "eval: CLI")

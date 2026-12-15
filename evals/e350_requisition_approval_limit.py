@@ -186,7 +186,8 @@ def _run(co: Apex, out: Outcome, check: g9.Check, box: Any) -> None:
                 continue  # below the top band a person's request would also have been fast: not the proof wanted
             nobody.append(no)
             check(
-                status == "approved" and not steps,
+                # approved with nobody asked; the demo company's Autopilot may already have bought it
+                status in ("approved", "sourcing", "ordered") and not steps,
                 f"{channel}: {no} of Rs {value} is '{status}' with approval steps {[s.get('name') for s in steps]}; "
                 "a system request needs no approval at any value",
             )

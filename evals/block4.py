@@ -232,9 +232,13 @@ class Oracle:
         reg = co.rows("master", "gst_registration")[0]
         self.state = reg.get("state_code") or reg["gstin"][:2]
         self.settings = {r["key"]: r["value"] for r in co.rows("master", "setting")}
-        self.tolerance = {
-            r["key"]: r["value"] for r in co.rows("master", "tolerance") if r.get("category_code") in ("ANY", "", None)
-        }
+        # the version in force on the business day (a later version, such as the 9 Dec price rule, is not in force yet)
+        from p2p.formulas.calendar import business_today
+
+        day = business_today().isoformat()
+        in_force = [r for r in co.rows("master", "tolerance") if r.get("category_code") in ("ANY", "", None)
+                    and (r.get("effective_from") or "") <= day]  # fmt: skip
+        self.tolerance = {r["key"]: r["value"] for r in sorted(in_force, key=lambda r: r.get("effective_from") or "")}
         self.prices = [r for r in co.rows("master", "price_record") if r.get("status", "active") != "draft"]
         profile = yaml.safe_load(
             (lib.ROOT / "datagen" / "catalog" / co.name / "company.yaml").read_text(encoding="utf-8")
@@ -300,7 +304,8 @@ class Oracle:
         return None if row is bands[-1] else D(row["max_value"])
 
     def person(self, role: str) -> str:
-        kind, value = self.role_map[role]
+        # the four-role Apex has one Manager where it had a purchase manager, a plant head and a director: he stands in
+        kind, value = self.role_map.get(role) or self.role_map["manager"]
         if kind == "location_head":
             return str(self.location_head)
         return next(c for c, u in sorted(self.co.people.items()) if u.get("designation") == value and u.get("active", "true") == "true")

@@ -1,6 +1,6 @@
 """E233: a second MRP run after a release buys only the delta (G3, Q12).
 
-Independence: written from WP6, Q12 and the plan this eval writes (`production_order*.csv`): 50 castings needed on
+Independence: written from WP6, Q12 and the plan this eval writes (`production_order.csv`): 50 castings needed on
 5 December, then 60 after the ERP raises the plan. The arithmetic in this file: the first release asks for 50; a second
 run sees the open requirement as supply and asks for nothing; the raised plan asks for 10 more, so the requirements add
 up to 60 and never to 110.
@@ -32,6 +32,7 @@ PREFIX = "e233"
 CKN = "PLT-CKN"
 NEED = date(2026, 12, 5)
 ITEM = "RM-01"
+PRODUCT = "FG-01"  # a Make item: production orders need one
 D = Decimal
 
 
@@ -60,6 +61,7 @@ def _run(ctx: Any) -> Outcome:
         _write(folder, 50)
         report = demand.import_demand(world.db, folder, tenant=world.slug)
         check(report.rejected == [], f"the plan was not loaded: {report.rejected[:3]}")
+        _make_item_bom(world)
         shelf = D(
             next(
                 r["usable"]
@@ -90,8 +92,11 @@ def _run(ctx: Any) -> Outcome:
             f"run 2: incoming {line['incoming']}, net {line['net']}; expected {want} (the open requirement) and 0",
         )
         again = client.post(f"/api/mrp/runs/{second}/release", headers=world.role_headers("Planner"))
+        # nothing new is short: refused when no line has anything to make or buy; a Make item's plan line (the
+        # production order is the ERP's) still lists what to make, and then no material request is written
+        nothing_bought = again.status_code == 200 and not again.json().get("material_requests")
         check(
-            again.status_code == 422 and "nothing new is short" in again.text,
+            (again.status_code == 422 and "nothing new is short" in again.text) or nothing_bought,
             f"releasing run 2 answered {again.status_code}: {again.text[:200]}",
         )
         check(
@@ -120,12 +125,25 @@ def _run(ctx: Any) -> Outcome:
             {"checks": check.done, "failed": len(check.failed), "requirements": _requirements(world, ITEM)}
         )
         out.notes.append(
-            "The plan is a bought casting, so MRP plans it directly; the shelf is the generator's A0 position (none)."
+            "The plan is a Make item with a one-casting bill of materials, so MRP explodes it; the shelf is the generator's A0 position (none)."
         )
         return out
     finally:
         routing.clear_engine_cache()
         tenants.drop_tenant(world.slug)
+
+
+def _make_item_bom(world: lib.World) -> None:
+    """The Make item the plan builds needs a bill of materials in force (one casting each), as in a real company."""
+    bom = world.db.execute(
+        text("insert into bom (parent_item_code, version, effective_from, status) values (:p, 1, :f, 'active') returning id"),
+        {"p": PRODUCT, "f": date(2026, 4, 1)},
+    ).scalar_one()
+    world.db.execute(
+        text("insert into bom_line (bom_id, line_no, component_item_code, qty_per, uom, scrap_pct) values (:b, 1, :c, 1, 'NOS', 0)"),
+        {"b": bom, "c": ITEM},
+    )
+    world.db.commit()
 
 
 def _run_mrp(check: b.Checker, client: Any, world: lib.World) -> str:
@@ -147,11 +165,8 @@ def _write(folder: Path, qty: int) -> None:
     with (folder / "production_order.csv").open("w", encoding="utf-8", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(["order_no", "product_code", "qty", "need_by", "reason", "location_code", "status"])
-        writer.writerow(["MO-E233", ITEM, str(qty), NEED.isoformat(), "eval E233", CKN, ""])
-    with (folder / "production_order_line.csv").open("w", encoding="utf-8", newline="") as f:
-        writer = csv.writer(f)
-        writer.writerow(["order_no", "item_code", "qty", "unit", "need_by"])
-        writer.writerow(["MO-E233", ITEM, str(qty), "NOS", NEED.isoformat()])
+        writer.writerow(["MO-E233", PRODUCT, str(qty), NEED.isoformat(), "eval E233", CKN, ""])
+    # no component lines: MRP explodes the bill of materials of the Make item
 
 
 def _plan_folder() -> Path:
