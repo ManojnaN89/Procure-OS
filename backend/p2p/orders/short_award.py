@@ -54,6 +54,18 @@ def was_approved(db: Session, rfq_no: str) -> bool:
     )
 
 
+def approval_of(db: Session, rfq_no: str) -> int | None:
+    """The proposal by which the approver agreed an award of the RFQ (too few quotes and the like), if one did."""
+    found = db.execute(
+        text(
+            "select max(id) from proposal where action = :action and payload->>'rfq' = :no "
+            "and status = 'approved' and execution = 'ok'"
+        ),
+        {"action": ACTION, "no": rfq_no},
+    ).scalar_one()
+    return int(found) if found is not None else None
+
+
 def since_words(moment: datetime, today: date | None = None) -> str:
     """'10:34 pm' today, else '2 Dec, 10:34 pm' (India's clock)."""
     local = moment.astimezone(IST)

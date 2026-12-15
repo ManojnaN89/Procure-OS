@@ -144,7 +144,7 @@
   const buyerReasons = {
     receipt_excess: ["Excess goods", "danger"], rfq_no_response: ["Closed short", "warning"],
     order: ["Approval blocked", "danger"], quote_sender_check: ["Quote sender check", "warning"],
-    quote_expired: ["Quote expired", "danger"], path_case: ["Buying route", "info"],
+    quote_expired: ["Quote expired", "danger"], path_case: ["Buying route", "info"], source_again: ["Source again", "warning"],
     po_ack_overdue: ["Late reply", "danger"], supplier_ack_confirm: ["Confirm reply", "info"],
     supplier_sender_check: ["Order sender check", "warning"], consolidated_source: ["Consolidated order", "info"],
     late_supply: ["Late supply", "danger"],

@@ -17,7 +17,17 @@ from p2p.erp import freshness
 from p2p.formulas.calendar import IST
 from p2p.formulas.orders import approval_value
 from p2p.masters import suppliers
-from p2p.orders import approved_versions, contracts, dispatch, quotes, small_decisions, touchless, versions, workflow
+from p2p.orders import (
+    approved_versions,
+    contracts,
+    dispatch,
+    quotes,
+    short_award,
+    small_decisions,
+    touchless,
+    versions,
+    workflow,
+)
 from p2p.platform import audit, notifications, outbox, permissions, routing, tasks, worker
 from p2p.platform.rows import rows
 from p2p.platform.sod import Actor
@@ -162,6 +172,13 @@ def _basis(db: Session, po: dict[str, Any], now: datetime) -> dict[str, Any]:
     return comparison_basis(db, po, business_date(now))
 
 
+def agreed_by(db: Session, line: dict[str, Any]) -> int | None:
+    """The proposal by which an approver agreed the award of a line that had too few qualifying quotes."""
+    if line["qualifying_count"] >= line["minimum"]:
+        return None
+    return short_award.approval_of(db, line["rfq_no"])
+
+
 def _judged(db: Session, po: dict[str, Any], today: date) -> Decimal:
     """The value the split rule judges: the order's own value plus what earlier orders to the same supplier for the same
     items took in the window (orders/small_decisions.py). Both the approval band and the Autopilot limit use it."""
@@ -221,6 +238,7 @@ def prepare_release(db: Session, tenant: str, po_no: str, version: int, *, now: 
         and po["taxable"] <= policy.autopilot_limit
         and not directed
         and not basis["override_reason"]
+        and not any(agreed_by(db, line) for line in basis["comparison"])  # a person agreed it: a person approves it
         and not split_crosses(db, po, business_date(now))
         and judged <= policy.autopilot_limit
     )
@@ -395,6 +413,7 @@ def _facts(db: Session, po: dict[str, Any], row: dict[str, Any], now: datetime) 
                 "qualifying_count": line["qualifying_count"],
                 "required_count": line["minimum"],
                 "rule_version": line["rule_version"],
+                "agreed_by": agreed_by(db, line),
             }
             for line in current_basis.get("comparison", [])
         ],
@@ -829,7 +848,12 @@ def _retry_draft(db: Session, tenant: str, subject: dict[str, Any], case: str, a
     row = find(db, no, version)
     if row and row["state"] == "stopped" and po["status"] == "draft":
         decision = _gate(db, tenant, po, row, now, "po.draft", attempt_key=attempt)
-        if decision.allowed:
+        if decision.allowed and any(agreed_by(db, line) for line in row["basis"].get("comparison", [])):
+            # the approver agreed the award (too few quotes): the order goes to its normal approval
+            _change(db, row, "awaiting_approval", reason_code="award_agreed")
+            db.commit()
+            workflow.submit(db, tenant, no, autopilot.ACTOR, today=business_date(now))
+        elif decision.allowed:
             _change(db, row, "held")
             schedule(tenant, no, version, max(now, row["available_at"]))
         else:

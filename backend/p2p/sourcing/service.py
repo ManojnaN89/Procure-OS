@@ -1220,6 +1220,38 @@ def _tighten(
     return {"status": "changed", "method": outcome.method, "rfq_no": outcome.rfq_no, "proposals": result.proposals}
 
 
+def declined_lines(db: Session, request_no: str) -> list[int]:
+    """Lines a supplier's decline sent back to the buyer with no quotation request to go on: their order was cancelled
+    and their decision is manual (orders/confirmation.py)."""
+    return [
+        int(line)
+        for (line,) in db.execute(
+            text(
+                "select d.line_no from sourcing_decision d where d.request_no = :n and d.method = 'manual' "
+                "and d.rfq_no is null and exists (select 1 from po_line_source s where s.request_no = d.request_no "
+                "and s.request_line_no = d.line_no and s.status = 'cancelled') "
+                "and not exists (select 1 from po_line_source s where s.request_no = d.request_no "
+                "and s.request_line_no = d.line_no and s.status <> 'cancelled') order by d.line_no"
+            ),
+            {"n": request_no},
+        )
+    ]
+
+
+def source_again(db: Session, tenant: str, request_no: str, actor: Actor, *, as_of: date) -> list[str]:
+    """Ask for quotations again for the lines a supplier declined (the buyer's 'Create RFQ' on the request). Each goes
+    to quotation by the same service as a buyer's route change. Returns the quotation requests made."""
+    made: list[str] = []
+    for line_no in declined_lines(db, request_no):
+        done = change_route(
+            db, tenant, request_no, line_no, "rfq", actor,
+            reason="The supplier declined the order: asking for quotations again", as_of=as_of,
+        )  # fmt: skip
+        if done.get("rfq_no"):
+            made.append(str(done["rfq_no"]))
+    return made
+
+
 @proposals.executor("sourcing.loosen_route")
 def _loosen(db: Session, payload: dict[str, Any], actor: Actor) -> dict[str, Any]:
     """The purchase manager agreed: the line is bought directly from the named supplier at the price."""

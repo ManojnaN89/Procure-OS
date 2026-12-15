@@ -406,18 +406,53 @@ const PurchaseOrdersView = {
   },
 
   wireUndo(button, order, refresh) {
-    button?.addEventListener("click", () => {
-      const reason = window.prompt("Why are you stopping this order from being issued automatically?")?.trim();
-      if (!reason) return;
-      UI.confirmInline(button, { question: `Undo ${order.id}?`, onYes: async () => {
+    button?.addEventListener("click", () => this.undoDialog(order, refresh));
+  },
+
+  /** The reason and the confirmation in one dialog: the "More" menu has closed by now, so nothing is drawn inside it. */
+  undoDialog(order, refresh) {
+    if (document.querySelector("dialog.suite-confirm[open]")) return;
+    const dialog = document.createElement("dialog");
+    dialog.className = "suite-confirm";
+    dialog.setAttribute("aria-labelledby", "poUndoTitle");
+    dialog.innerHTML = `<form class="suite-confirm-body" id="poUndoForm">
+      <h2 id="poUndoTitle">Undo ${this.esc(order.id)}?</h2>
+      <p class="u-text-sm">The automatic issue is stopped: this order is cancelled and a task for the buyer is made.</p>
+      <label class="u-text-sm" for="poUndoReason">Why are you stopping it?</label>
+      <textarea id="poUndoReason" name="reason" rows="3" required></textarea>
+      <p class="u-danger u-text-sm" role="alert" id="poUndoError"></p>
+      <div class="btn-row suite-confirm-actions">
+        <button type="button" class="btn" id="poUndoCancel">Cancel</button>
+        <button type="submit" class="btn btn-primary" id="poUndoGo">Undo order</button>
+      </div></form>`;
+    const form = dialog.querySelector("form");
+    const error = dialog.querySelector("#poUndoError");
+    const go = dialog.querySelector("#poUndoGo");
+    const close = () => { if (dialog.open) dialog.close(); dialog.remove(); };
+    dialog.querySelector("#poUndoCancel").onclick = close;
+    dialog.addEventListener("cancel", (event) => { event.preventDefault(); close(); });
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const reason = form.elements.reason.value.trim();
+      if (!reason) { error.textContent = "Give a reason."; return; }
+      go.disabled = true;
+      error.textContent = "";
+      try {
         const res = await API.postJSON(`/api/purchase-orders/${encodeURIComponent(order.id)}/undo`,
           { version: order.autopilot_release.version, reason });
         if (!res.ok) throw Error(this.detail(res.data, "The order could not be undone."));
+        close();
         UI.actionToast({ number: order.id, outcome: "Automatic issue stopped", next: { message: "Buyer reviews the order" },
           href: this.href(order) });
         await refresh();
-      } });
+      } catch (e) {
+        error.textContent = (e && e.message) || "That did not work. Try again.";
+        go.disabled = false;
+      }
     });
+    document.body.append(dialog);
+    dialog.showModal();
+    dialog.querySelector("#poUndoReason").focus();
   },
 
   href(po) {
