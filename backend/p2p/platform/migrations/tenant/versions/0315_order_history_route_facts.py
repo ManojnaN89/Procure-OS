@@ -13,8 +13,8 @@ Revises: 0312
 
 from alembic import op
 
-revision = "0313"
-down_revision = "0312"
+revision = "0315"
+down_revision = "0314"
 branch_labels = None
 depends_on = None
 
