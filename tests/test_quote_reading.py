@@ -106,6 +106,42 @@ def test_a_stated_lead_time_does_not_move_from_one_quoted_item_to_another() -> N
     ]
 
 
+TABLE = "S.No | Item | Qty | Rate (Rs) | GST | Lead time\n1 | Impeller 1 HP | 3 | 4500 | 18% | 4 days\n2 | Ball bearing 6204 | 5 | 210 | 18% | 8 days"
+
+
+def test_a_lead_time_under_a_table_heading_is_a_stated_delivery_time() -> None:
+    lines = [
+        ReadLine(item="Impeller 1 HP", delivery_days=4),
+        ReadLine(item="Ball bearing 6204", delivery_days=8),
+    ]
+    assert evidence_problems(QuoteReading(intent="quote", confidence=0.9, lines=lines), TABLE) == []
+
+
+def test_a_days_figure_in_another_table_column_is_not_a_delivery_time() -> None:
+    source = TABLE.replace("Lead time", "Warranty")
+    lines = [ReadLine(item="Impeller 1 HP", delivery_days=4), ReadLine(item="Ball bearing 6204", delivery_days=8)]
+    problems = evidence_problems(QuoteReading(intent="quote", confidence=0.9, lines=lines), source)
+    assert problems == [
+        "Impeller 1 HP: 4 delivery days were not stated",
+        "Ball bearing 6204: 8 delivery days were not stated",
+    ]
+
+
+def test_a_lead_time_written_in_hinglish_units_is_a_stated_delivery_time() -> None:
+    source = "sir Impeller 1 HP ka rate 4500/- per piece hai, delivery 5 din mein ho jayegi"
+    ok = QuoteReading(intent="quote", confidence=0.9, lines=[ReadLine(item="Impeller 1 HP", delivery_days=5)])
+    wrong = QuoteReading(intent="quote", confidence=0.9, lines=[ReadLine(item="Impeller 1 HP", delivery_days=6)])
+    assert evidence_problems(ok, source) == []
+    assert evidence_problems(wrong, source) == ["Impeller 1 HP: 6 delivery days were not stated"]
+
+
+def test_every_hinglish_unit_spelling_is_read_as_a_length() -> None:
+    from p2p.ai_steps import quote_reading
+
+    found = {m[3].lower() for m in quote_reading._DURATION.finditer("5 din, 2 hafte, 2 hafta, 3 mahine, 1 mahina")}
+    assert found == {"din", "hafte", "hafta", "mahine", "mahina"}
+
+
 def test_an_absolute_ready_stock_date_needs_no_lead_time_in_the_reply() -> None:
     reading = QuoteReading(
         intent="quote", confidence=0.9, lines=[ReadLine(item="Bearing", delivery_on=date(2026, 12, 28))]

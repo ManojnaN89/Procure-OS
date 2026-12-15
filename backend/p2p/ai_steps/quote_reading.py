@@ -146,7 +146,7 @@ _TERM = re.compile(
     re.IGNORECASE,
 )
 _DURATION = re.compile(
-    r"(?<![\w.,/+-])(\d{1,4})[\s-]*(?:(calendar|working|business)\s+)?(days?|weeks?|months?)\b",
+    r"(?<![\w.,/+-])(\d{1,4})[\s-]*(?:(calendar|working|business)\s+)?(days?|weeks?|months?|din|haft[ae]|mahin[ae])\b",
     re.IGNORECASE,
 )
 _NET = re.compile(r"\bnet\s*[-:]?\s*(\d{1,4})(?![\d/%]|[.,]\d)", re.IGNORECASE)
@@ -157,7 +157,26 @@ _INCLUDED_FREIGHT = re.compile(
 _LINKED_PRICE = re.compile(
     r"\b(?:linked|link(?:ed)?\s+to|indexed|price\s+variation|fluctuat\w*|lme|mcx|base\s+rate)\b", re.I
 )
+_HINGLISH = {"din": "day", "hafte": "week", "hafta": "week", "mahine": "month", "mahina": "month"}
 _RANGE_PREFIX = re.compile(r"\d+\s*(?:[-–—]|to)\s*$", re.IGNORECASE)
+
+
+def _column_term(source: str, start: int) -> str | None:
+    """The term a table column is headed with, for a number in a row written as `a | b | c`: the cell of the first row
+    of the table that sits in the same column."""
+    line_start = source.rfind("\n", 0, start) + 1
+    line_end = source.find("\n", start)
+    if "|" not in source[line_start : line_end if line_end >= 0 else len(source)]:
+        return None
+    header = None
+    for line in reversed(source[:line_start].splitlines()):
+        if "|" not in line:
+            break
+        header = line
+    cells = header.split("|") if header else []
+    column = source.count("|", line_start, start)
+    found = _TERM.search(cells[column]) if column < len(cells) else None
+    return found.lastgroup if found else None
 
 
 def _term_at(source: str, start: int, end: int) -> str | None:
@@ -169,7 +188,7 @@ def _term_at(source: str, start: int, end: int) -> str | None:
     suffix = _TERM.search(after)
     if suffix and after[: suffix.start()].strip(" ()-").lower() in {"", "from"}:
         return suffix.lastgroup
-    return None
+    return _column_term(source, start)
 
 
 def _delivery_evidence(
@@ -179,7 +198,7 @@ def _delivery_evidence(
     for match in _DURATION.finditer(source):
         if _RANGE_PREFIX.search(source[max(0, match.start() - 16) : match.start()]):
             continue
-        unit = match[3].lower().rstrip("s")
+        unit = _HINGLISH.get(match[3].lower(), match[3].lower().rstrip("s"))
         if (match[2] or "").lower() in ("working", "business"):
             unit = "working_day" if unit == "day" else ""
         durations.append((_term_at(source, *match.span()), int(match[1]), unit, match.start()))

@@ -270,7 +270,7 @@ def build_cases(seed: int = 4, quick: bool = False) -> list[Case]:
         truth, parts = Truth("quote"), []
         for it in items:
             p, days = price_for(rng, it), rng.choice([5, 9])
-            parts.append(f"{it.name} Rs {p} per piece, GST {it.gst:f}% extra, {days} days")
+            parts.append(f"{it.name} Rs {p} per piece, GST {it.gst:f}% extra, delivery {days} days")  # a lead time is stated as one (a bare "5 days" is not)
             truth.lines[it.line_no] = {
                 "price": p,
                 "discount": None,

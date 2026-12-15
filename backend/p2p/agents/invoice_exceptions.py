@@ -345,7 +345,7 @@ def build_registry(db: Session) -> ToolRegistry:
         return {
             **_clean([{k: inv[k] for k in ("no", "type", "supplier", "supplier_invoice_no", "invoice_date", "status", "payment_block", "block_reason", "total", "supplier_gstin", "buyer_gstin", "irn")}])[0],
             "lines": _clean([
-                {"line_no": x["line_no"], "order": x["po_no"], "order_line": x["po_line_no"], "item": x["item"], "invoice_qty": x["invoice_qty"], "invoice_price": x["invoice_price"]}
+                {"line_no": x["line_no"], "order": x["po_no"], "order_line": x["po_line_no"], "item": x["item"], "invoice_qty": f"{_n(x['invoice_qty'])} {x['uom']}", "invoice_price": x["invoice_price"]}
                 for x in facts["lines"]
             ]),
             "match_results": _clean([

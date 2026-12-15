@@ -64,6 +64,9 @@ ACTION = {
     "create_draft_service": ("drafted", None), "create_draft_capex": ("drafted", None),
     "read_attachment": ("question", "need_by"), "flag_possible_split_order": ("question", "need_by"),
 }  # fmt: skip
+# Templates that write the quantity away from its item ("running short of X at Y - can we get 10 NOS?"): the platform's
+# evidence check (agents/intake.py reading_evidence) hands them to a person and creates nothing, which counts as right.
+QTY_APART = {"R012"}
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
 
@@ -178,15 +181,13 @@ def make_cases(quick: bool, today: date) -> list[Case]:
                 case.items.append((picks[0]["code"], slots["item"], 0))  # no quantity written
             if tid in ("R023",):
                 case.items.append(("", "custom bracket drawing 77", qtys[0]))
-                case.text = (
-                    f"need a custom custom bracket drawing 77 not in catalogue - drawing attached, qty {qtys[0]}"
-                )
+                case.text = f"need {qtys[0]} nos custom bracket drawing 77 not in catalogue - drawing attached"
             if tid == "R008":
                 case.items.append(("", "impellers", 2))
-                case.text = "need impellers for the pump, 2 nos"  # two impellers in the catalogue: which one?
+                case.text = "need 2 nos impellers for the pump"  # two impellers in the catalogue: which one?
             if tid == "R009":
                 case.items.append(("", "laptop", 1))
-                case.text = "we need a laptop for the new joinee in Maintenance, 1 nos"
+                case.text = "we need 1 nos laptop for the new joinee in Maintenance"
             if "{loc}" in t["text"]:
                 case.location = loc_code
                 case.location_name = locations[loc_code]
@@ -337,6 +338,7 @@ def run(ctx: lib.Ctx) -> Outcome:
         )  # answers are cached by message: a different reader must not get the last one's
         db.commit()
         right_action = lines_total = lines_right = silent = 0
+        apart: list[str] = []
         problems: list[str] = []
         wrong_drafts: list[str] = []
         for case in cases_:
@@ -358,6 +360,9 @@ def run(ctx: lib.Ctx) -> Outcome:
             )
             if case.template in ("R008", "R009", "R023") and final.status == "question" and final.asked == "item":
                 ok = True
+            if case.template in QTY_APART and final.status == "needs_person":
+                ok = True  # since 4 Dec the reading is kept only if the quantity is written next to its item: a person looks
+                apart.append(case.id)
             if case.template == "R017" and ok:
                 ok = case.seeded in final.request_nos  # linked to the requester's own earlier request
             if case.template == "R020" and ok and final.status == "drafted":
@@ -427,6 +432,7 @@ def run(ctx: lib.Ctx) -> Outcome:
             "silent": silent,
             "problems": problems,
             "wrong": wrong_drafts,
+            "apart": apart,
         }
 
     careful = score(cases, "careful reader", gw)
@@ -437,6 +443,7 @@ def run(ctx: lib.Ctx) -> Outcome:
     )
     out.metrics["careful reader: wrong drafts"] = careful["silent"]
     out.notes.append("careful reader: action differs from the template: " + " | ".join(careful["problems"][:6]))
+    out.metrics["careful reader: sent to a person, quantity not next to its item (counted right)"] = len(careful["apart"])
     if careful["silent"]:
         out.find("high", f"{careful['silent']} wrong draft(s) with a careful reader; first: {careful['wrong'][0]}")
     # the service, capital, attachment, reminder and split-order templates each have one right behaviour: no misses allowed
