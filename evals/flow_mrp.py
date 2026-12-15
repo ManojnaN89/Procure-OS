@@ -18,6 +18,8 @@ from sqlalchemy.orm import Session
 
 PLANT = "PLT-CKN"  # the pump plant the demo company's plan is at (erp/production_plan.csv)
 ERP = lib.DATASET / "erp"
+# a planned quantity of these units is a whole number of pieces: it is rounded up (the unit's own rule, 8 Dec)
+WHOLE_UNITS = frozenset({"NOS", "EA", "EACH", "SET", "PCS", "PC", "PRS", "PAIR", "UNT", "UNIT"})
 ERP_FILES = ("items", "bom", "stock_on_hand", "open_pos", "production_plan", "mrp_expected")
 
 
@@ -38,6 +40,22 @@ def missing_erp() -> str | None:
         f"the dataset has no erp/{', '.join(missing)}.csv: make it with "
         "`python -I datagen/generator/company_profile.py apex`"
     )
+
+
+# ---- what the answer key says about an item, and how a release may split it ------------------------------------
+
+
+def key_quantity_ok(planned: Any, uom: str, parts: list[Any]) -> bool:
+    """Do the quantities of an item's lines add up to the answer key's planned quantity? The release writes one line per
+    production order (each in its own need-by day), and a quantity of whole pieces (NOS and the like) is rounded up on
+    each line: so the lines add up to the key's quantity rounded up, and at most one piece more for each extra line."""
+    from decimal import ROUND_CEILING, Decimal
+
+    total, want = sum((Decimal(str(q)) for q in parts), Decimal(0)), Decimal(str(planned))
+    if uom.upper() not in WHOLE_UNITS:
+        return total == want
+    low = want.to_integral_value(rounding=ROUND_CEILING)
+    return low <= total <= low + max(len(parts) - 1, 0)
 
 
 # ---- results -----------------------------------------------------------------------------------------
@@ -79,18 +97,21 @@ class Company:
         return str(found)
 
     def login(self, role: str) -> int:
-        """The login of the person holding an organisation role, at the plant first (as the tracker picks them)."""
-        email = self.db.execute(
-            text(
-                "select o.email from org_user o join org_user_role r on r.user_code = o.code "
-                "where lower(r.role) = lower(:role) and o.email is not null "
-                "order by (o.location_code is not distinct from :loc) desc, o.code limit 1"
-            ),
-            {"role": role, "loc": PLANT},
-        ).scalar()
-        if not email:
-            raise AssertionError(f"nobody in the demo company holds the {role} role")
-        return self.uid(str(email))
+        """The login of the person holding an organisation role, at the plant first (as the tracker picks them).
+        Apex has four roles: the store, the planner and the requester jobs are Operations' (as the demo's own reset
+        picks them)."""
+        for held in (role, "operations") if role in ("store", "planner", "requester") else (role,):
+            email = self.db.execute(
+                text(
+                    "select o.email from org_user o join org_user_role r on r.user_code = o.code "
+                    "where lower(r.role) = lower(:role) and o.email is not null "
+                    "order by (o.location_code is not distinct from :loc) desc, o.code limit 1"
+                ),
+                {"role": held, "loc": PLANT},
+            ).scalar()
+            if email:
+                return self.uid(str(email))
+        raise AssertionError(f"nobody in the demo company holds the {role} role")
 
     def close(self) -> None:
         from p2p.platform import routing, tenants
@@ -100,14 +121,20 @@ class Company:
         tenants.drop_tenant(self.slug)
 
 
-def make(prefix: str, *, with_mrp: bool = True) -> Company:
-    """The Apex demo company in setup: `with_mrp=True` also sets the brief's stock and syncs the simulated ERP."""
+def make(prefix: str, *, with_mrp: bool = True, autopilot: bool = False) -> Company:
+    """The Apex demo company in setup: `with_mrp=True` also sets the brief's stock and syncs the simulated ERP. These
+    evals follow the person-confirmed flow, so the company's Autopilot policy is published off from the start (as
+    `block1.Company.reset` does); `autopilot=True` leaves it on."""
+    import dataclasses
+
     from p2p.platform import demo, routing, tenants
 
     slug = f"{prefix}{uuid.uuid4().hex[:6]}"
-    demo.reset_company(
-        demo.company("apex"), lib.DATASET, credentials=None, slug=slug, state="setup", with_mrp=with_mrp
-    )
+    company = demo.company("apex")
+    policy = company.data.get("autopilot_policy")
+    if not autopilot and policy:
+        company = dataclasses.replace(company, data={**company.data, "autopilot_policy": {**policy, "enabled": False}})
+    demo.reset_company(company, lib.DATASET, credentials=None, slug=slug, state="setup", with_mrp=with_mrp)
     return Company(slug, Session(routing.engine_for(slug)))
 
 
