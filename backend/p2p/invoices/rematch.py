@@ -137,14 +137,15 @@ def after_price_change(
 
 
 def after_credit_note(db: Session, note_no: str, actor: Actor = REMATCH) -> list[str]:
-    """A credit note was approved: match again the invoice it names, if that is held for its price."""
+    """A credit note was approved: match again the invoice it names, if that is held for its price or for a quantity
+    the note pays back (goods billed and not accepted)."""
     ref = db.execute(
         text("select ref_invoice_no from invoice where no = :n and type = 'credit_note' and status = 'approved'"),
         {"n": note_no},
     ).scalar()
     if ref is None:
         return []
-    return _clear(db, held(db, (rules.PRICE,), invoice_no=str(ref)), actor, f"credit note {note_no} approved")
+    return _clear(db, held(db, (rules.PRICE, rules.QTY), invoice_no=str(ref)), actor, f"credit note {note_no} approved")
 
 
 def sweep(db: Session, actor: Actor = NIGHTLY) -> list[str]:

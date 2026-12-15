@@ -1048,6 +1048,7 @@ def match_invoice(
             tol,
             service=ln["po_line_no"] in services[ln["po_no"]],
             credit=for_price,
+            credited_qty=rules.credited_units(for_qty, price, qty, available),
         )
         credit_left[key] = pool - for_qty - verdict.credit
         for_quantity += for_qty
