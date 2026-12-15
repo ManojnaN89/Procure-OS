@@ -45,12 +45,17 @@ WITH_JOBS = ("intake", "sourcing", "execution", "invoice_ap")
 INVOICE_BOX = "invoices@apexpumps-eval.example"
 REQUEST_BOX = "requests@apexpumps-eval.example"
 
+# The four-role Apex has no Purchase Manager and no AP: intake work goes to the Buyer, invoice work to Finance.
+OWNERS = {**aif.OWNERS, "intake": (*aif.OWNERS["intake"], "buyer"), "invoice_ap": (*aif.OWNERS["invoice_ap"], "finance")}
+
 
 def run(ctx: Any) -> Outcome:
     env.forget_tenants(PREFIX)
+    b.DEMO_AUTOPILOT = False  # written for the person-confirmed flow: the Autopilot of the demo company is off
     try:
         return _run(ctx)
     finally:
+        b.DEMO_AUTOPILOT = True
         env.forget_tenants(PREFIX)
 
 
@@ -177,8 +182,8 @@ def _switch_off(check: b.Checker, co: s2.Co, code: str, w: aif.Waiting | None) -
     for t in new:
         check(t.get("assignee") is not None and aif.login_active(co, t["assignee"]), f"{code}: task {t['id']} has "
               f"no active assignee ({t.get('assignee')})")  # fmt: skip
-        check(aif.holds(co, t["assignee"], aif.OWNERS[code]), f"{code}: task {t['id']} went to "
-              f"{co.code_of(t['assignee'])}, not an owner ({aif.OWNERS[code]})", "medium")  # fmt: skip
+        check(aif.holds(co, t["assignee"], OWNERS[code]), f"{code}: task {t['id']} went to "
+              f"{co.code_of(t['assignee'])}, not an owner ({OWNERS[code]})", "medium")  # fmt: skip
     for f in want["flows"]:
         now = aif.rows(co, "select * from workflow where id = :i", i=f["id"])[0]
         check(now.get("status") == "handed_over" and now.get("task_id") in {t["id"] for t in new}, f"{code}: workflow "
@@ -233,7 +238,7 @@ def _afterwards(check: b.Checker, co: s2.Co, model: aif.Model, runs: dict[str, a
     queued0 = {j["id"] for j in aif.jobs(co.slug) if j["status"] == "queued"}
     for code in WITH_JOBS:
         asked_, approved = aif.switch_on(co, code)
-        check(approved is not None and approved.status_code == 200, f"switching {code} back on answered "
+        check(co.took_effect(asked_, approved), f"switching {code} back on answered "
               f"{asked_.status_code} / {getattr(approved, 'status_code', None)}")  # fmt: skip
     calls = model.calls
     aif.drain(co.slug, now=aif.later(60))
