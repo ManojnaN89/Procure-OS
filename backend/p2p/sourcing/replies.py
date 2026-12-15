@@ -628,9 +628,16 @@ def read_reply(db: Session, tenant: str, email_id: int, gateway: Gateway | None,
             notes.extend(outcome.failures)
 
     line_numbers = None
+    left_blank: list[int] = []
     if cells is not None:
         if reading is not None:
             _fill_from_reply(cells, reading, lines, notes)
+        # a partial quote is normal: a line left unpriced on the form is a line the supplier did not quote
+        left_blank = sorted(n for n, line in cells.lines.items() if line.unit_price is None)
+        if len(left_blank) < len(cells.lines):
+            cells.lines = {n: line for n, line in cells.lines.items() if n not in left_blank}
+        else:
+            left_blank = []  # nothing priced at all: the lines below ask for the prices
         workbook = context.workbooks[0]
         # Keep a buyer preview of the cells separately from the text sent to the model.
         preview = _quote_table(workbook.rows)[:MAX_ATTACHMENT_CHARS]
@@ -674,6 +681,10 @@ def read_reply(db: Session, tenant: str, email_id: int, gateway: Gateway | None,
         reading, lines, received_on=received_on, calendar=calendar, line_numbers=line_numbers, source=source
     )
     proposal.problems.extend(notes)
+    if left_blank:
+        proposal.assumptions.append(
+            "Not quoted (left blank on the form): " + ", ".join(f"line {n}" for n in left_blank)
+        )
     if proposal.payment_days is not None:
         if _payment_code(db, proposal.payment_days):
             proposal.assumptions.append(f"Quoted payment credit: {proposal.payment_days} days")
