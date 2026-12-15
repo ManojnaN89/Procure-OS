@@ -2006,7 +2006,10 @@ const InvoicesView = {
   },
 
   bindMatch(container) {
-    container.querySelectorAll("[data-invoice-match]").forEach((match) => UI.bindTable(match));
+    // a credit note or a bill without an order shows a totals card here, not a table
+    container.querySelectorAll("[data-invoice-match]").forEach((match) => {
+      if (match.querySelector("[data-suite-table]")) UI.bindTable(match);
+    });
   },
 
   matchLine(i, line) {

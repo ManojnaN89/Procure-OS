@@ -424,3 +424,13 @@ test("More rows: the shared kit's row, the red rows last; a paid run has no prim
   assert.match(Payments.runHeaderActions(controls, { status: "file_generated", payments: [] }).primary, /id="downloadFile"/);
   assert.ok(Payments.runHeaderActions(controls, { status: "paid", payments: [] }).more.some((html) => /id="downloadFile"/.test(html)));
 });
+
+test("invoices: a credit note or a bill without an order opens: its totals card has no table to bind", () => {
+  const { UI, Invoices } = finance();
+  const bound = [];
+  UI.bindTable = (root) => { bound.push(root); if (!root.querySelector("[data-suite-table]")) throw new TypeError("no table"); };
+  const part = (hasTable) => ({ querySelector: (selector) => (hasTable && selector === "[data-suite-table]" ? {} : null) });
+  const [totalsCard, withTable] = [part(false), part(true)];
+  Invoices.bindMatch({ querySelectorAll: () => [totalsCard, withTable] });
+  assert.deepEqual(bound, [withTable], "only a match block with a table is bound");
+});

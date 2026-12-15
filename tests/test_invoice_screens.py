@@ -1,17 +1,21 @@
 """The Invoices screen in a browser: the blocked list is the matching exceptions screen, with the reason and the next action."""
 
 import re
+from decimal import Decimal
 from typing import Any
 
 from playwright.sync_api import expect
-from test_invoices import _goods, _invoice, ledger  # noqa: F401 - fixtures
+from test_invoices import BUYER_GSTIN, S1_GSTIN, TODAY, _goods, _invoice, ledger  # noqa: F401 - fixtures
 from test_main_ui import LAPTOP, open_app, record_rows, sign_in
 from test_orders import shop  # noqa: F401 - fixtures
 from test_receiving import store  # noqa: F401 - fixtures
 from test_sourcing import PASSWORD, Outbox, db, outbox  # noqa: F401 - fixtures
 from test_web_shell import URL, browser, server  # noqa: F401 - fixtures
 
+from p2p.invoices import service as invoices
 from p2p.platform import users
+
+D = Decimal
 
 
 def test_a_price_hold_is_not_on_finance_on_hold_tab_and_open_lists_it_with_its_reason_and_who_it_waits_for(
@@ -86,3 +90,40 @@ def test_the_list_gives_a_next_action_for_a_blocked_invoice_and_none_for_the_oth
 
     assert listed[blocked.no]["next_action"] == "Ask the supplier for a corrected invoice"
     assert listed[clean.no]["next_action"] is None
+
+
+def test_a_credit_note_a_note_without_an_invoice_and_a_cancelled_duplicate_open_their_record_page(
+    ledger: Any,
+    outbox: Outbox,
+    server: Any,
+    browser: Any,  # noqa: F811
+) -> None:
+    slug, sfx = ledger.info["slug"], ledger.info["sfx"]
+    ap = f"ap{sfx}@x.example"
+    users.create_user(slug, ap, PASSWORD, "An AP Clerk", "AP")
+    po_no, _ = _goods(ledger, qty="10", price="100")
+    original = _invoice(ledger, po_no, "10", "100", number="INV-ORIG")
+    duplicate = _invoice(ledger, po_no, "10", "100", number="INV-ORIG")
+    assert duplicate.status == "cancelled"
+    note = invoices.InvoiceIn(
+        supplier_code="S1", supplier_invoice_no="CN-HDR", invoice_date=TODAY, type="credit_note", lines=[],
+        supplier_gstin=S1_GSTIN, buyer_gstin=BUYER_GSTIN, taxable=D("1000.00"), igst=D("180.00"), total=D("1180.00"),
+    )  # fmt: skip
+    header_note = invoices.enter_invoice(ledger, note, 1, as_of=TODAY)
+    linked_note = invoices.enter_invoice(
+        ledger,
+        invoices.InvoiceIn(
+            supplier_code="S1", supplier_invoice_no="CN-LINKED", invoice_date=TODAY, type="credit_note",
+            ref_invoice_no=original.no, lines=[invoices.InvLine(po_no, 1, D("1"), D("100"))],
+            supplier_gstin=S1_GSTIN, buyer_gstin=BUYER_GSTIN,
+        ),
+        1, as_of=TODAY,
+    )  # fmt: skip
+
+    page = open_app(browser, LAPTOP)
+    sign_in(page, ap)
+    for record in (duplicate, header_note, linked_note):
+        page.goto(f"{URL}/#/invoices/{record.no}")
+        expect(page.locator(".fin-status-line")).to_be_visible()
+        expect(page.get_by_text("This page could not load")).to_have_count(0)
+    assert page.problems == []  # type: ignore[attr-defined]
