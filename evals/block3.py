@@ -1139,6 +1139,7 @@ class Co3(s2.Co):
             with lib.owner_session(self.slug) as owned:  # the evals have no mailbox for the one-time code
                 owned.execute(text("update org_setting set value = '999999999.00' where key = 'payment_run_otp_above'"))
                 owned.commit()
+            approved: Any = None
             try:
                 for _ in range(4):  # each step by the person the run's rule names, with the code emailed to them
                     step = self.q("select approver from payment_run_approval where run_no = :r and approved_by is null "
@@ -1146,14 +1147,14 @@ class Co3(s2.Co):
                     if not step:
                         break
                     who = str(step[0][0])
-                    self.call(who, "POST", f"/api/payment-runs/{run}/approve",
-                              {"code": lib.run_code(self.db, run, self.user_id(who))})  # fmt: skip
+                    approved = self.call(who, "POST", f"/api/payment-runs/{run}/approve",
+                                         {"code": lib.run_code(self.db, run, self.user_id(who))})  # fmt: skip
             finally:
                 with lib.owner_session(self.slug) as owned:
                     owned.execute(text("update org_setting set value = '0.00' where key = 'payment_run_otp_above'"))
                     owned.commit()
             filed = self.call(self.finance(), "POST", f"/api/payment-runs/{run}/file", {})
-            self.pay_steps = f"approve {approved.status_code} {approved.text[:160]}; file {filed.status_code} {filed.text[:160]}"
+            self.pay_steps = f"approve {getattr(approved, 'status_code', None)} {getattr(approved, 'text', '')[:160]}; file {filed.status_code} {filed.text[:160]}"
             pays = self.q("select no, amount from payment where run_no = :r order by no", r=run)
             rows = ["date,utr,narration,debit,credit"]
             for n, (pay_no, amount) in enumerate(pays, start=1):
