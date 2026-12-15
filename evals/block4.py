@@ -300,7 +300,8 @@ class Oracle:
         return None if row is bands[-1] else D(row["max_value"])
 
     def person(self, role: str) -> str:
-        kind, value = self.role_map[role]
+        # the four-role Apex has one Manager where it had a purchase manager, a plant head and a director: he stands in
+        kind, value = self.role_map.get(role) or self.role_map["manager"]
         if kind == "location_head":
             return str(self.location_head)
         return next(c for c, u in sorted(self.co.people.items()) if u.get("designation") == value and u.get("active", "true") == "true")
