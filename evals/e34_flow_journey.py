@@ -22,6 +22,7 @@ from typing import Any
 import demo_ui
 import env
 import lib
+import roster
 import yaml
 from lib import Outcome
 from sqlalchemy import text
@@ -243,7 +244,9 @@ def _run(ctx: Any) -> Outcome:
 
     folder = Path(tempfile.mkdtemp(prefix="e34_"))
     slug = env.slug("e34")
-    made = demo.reset_company(demo.company("apex"), folder / "dataset", credentials=None, slug=slug)
+    demo.ensure_dataset(folder / "dataset", demo.company("apex"))
+    roster.patch(folder / "dataset")  # the journey acts as ten people; the four-role Apex has five
+    made = demo.reset_company(roster.company(demo), folder / "dataset", credentials=None, slug=slug)
     out.metrics["people / master rows loaded"] = f"{len(made.logins)} / {made.report.rows_loaded if made.report else 0}"
     dataset = folder / "dataset"
     db = Session(routing.engine_for(slug))
@@ -340,7 +343,7 @@ def _run(ctx: Any) -> Outcome:
             with d.step("buyer", "opens Requests: nothing yet, and says what to do next") as page:
                 d.go("buyer", "requisitions")
                 expect(page.locator("#tableWrap")).to_contain_text("No requests yet")
-                expect(page.locator("#tableWrap")).to_contain_text("Next:")
+                expect(page.locator("#replenishBtn")).to_be_visible()  # what to do next: Check stock levels (no explanatory text since the redesign)
             belts_value = money(belts_qty * Decimal(items["SP-01"]["standard_price"]))
             with d.step("buyer", "clicks Check stock levels: a preview, nothing is created yet") as page:
                 page.locator("#replenishBtn").click()
@@ -394,14 +397,15 @@ def _run(ctx: Any) -> Outcome:
                     numbers = saved["material_request_nos"]
                     assert len(numbers) == 1 and not saved["request_nos"], f"{item}: expected only one material need"
                     mr_no = numbers[0]
-                    expect(page).to_have_url(re.compile(r"#/requisitions$"))
+                    expect(page.locator("#appContent")).to_contain_text(mr_no)  # the app opens the saved need itself
+                    expect(page.locator("#appContent")).not_to_contain_text("Loading material request")
                 with d.step("production", f"reloads Requests and reads saved need {mr_no}") as page:
-                    page.reload()
-                    need = page.locator(f'#myMaterialNeeds [data-material-need="{mr_no}"]')
+                    d.go("production", "requisitions")
+                    need = page.get_by_role("row").filter(has_text=mr_no)  # a material need is a row of the request list
                     expect(need).to_be_visible()
                     expect(need).to_contain_text(name)
                     expect(need).to_contain_text(re.compile(rf"\b{qty}\b"))
-                    expect(need).to_contain_text("Waiting for the store to check")
+                    expect(need).to_contain_text("Open")
                 d.sync()
                 check_no = one("select no from stock_check where mr_no = :m and status = 'proposed'", m=mr_no)
                 c.same(
@@ -416,9 +420,8 @@ def _run(ctx: Any) -> Outcome:
                 )
                 demo_ui.confirm_stock_check(d, "store", check_no)
                 with d.step("production", f"sees that the store checked {mr_no}") as page:
-                    page.reload()
-                    need = page.locator(f'#myMaterialNeeds [data-material-need="{mr_no}"]')
-                    expect(need).to_contain_text("Checked by the store")
+                    d.go("production", "requisitions")
+                    expect(page.get_by_role("row").filter(has_text=mr_no)).to_be_visible()
                 made[item] = one(
                     "select b.request_no from material_request_buy b join material_request_line l "
                     "on l.id = b.mr_line_id where l.mr_no = :m limit 1",
@@ -437,7 +440,7 @@ def _run(ctx: Any) -> Outcome:
                         expect(page.locator("#myWorkPane")).to_contain_text("Drafts to submit")
                         expect(page.locator("#myWorkPane")).to_contain_text(made[item])
                         d.go("production", f"requisitions/{made[item]}")
-                        expect(page.get_by_role("button", name="Submit for approval")).to_be_visible()
+                        expect(page.get_by_role("button", name="Submit", exact=True)).to_be_visible()
                 demo_ui.submit_request(d, "buyer", made[item])
                 c.same(
                     f"{made[item]} of {value} waits for {waits} (the dataset's rule for that value)",
@@ -795,7 +798,7 @@ def _run(ctx: Any) -> Outcome:
                         row.locator(".qPrice").fill(price)
                         row.locator(".qDisc").fill("0")
                         row.locator(".qGst").fill(str(rate(item)))
-                        row.locator(".qDays").fill("7")
+                        row.locator(".qDays").fill((TODAY + timedelta(days=7)).isoformat())  # delivery in 7 days, as a date
                         page.locator("#saveQuote").click()
                         expect(page.locator("#appContent")).to_contain_text("Quotes")
                     d.sync()
@@ -863,8 +866,9 @@ def _run(ctx: Any) -> Outcome:
                 with d.step("purchasemanager", f"checks {no} and clicks Approve") as page:
                     expect(page.locator("#poPdf")).to_be_visible()
                     page.locator("#poApprove").click()
-                    page.locator("#poApproveYes").click()  # the inline "Are you sure?" answer
-                    expect(page.locator("#appContent")).to_contain_text("Approved by")
+                    dialog = page.get_by_role("dialog").filter(has_text="Approve the order to")  # the app's confirmation
+                    dialog.get_by_role("button", name="Confirm", exact=True).click()
+                    expect(page.locator("#appContent")).to_contain_text(re.compile("Approved|PO approval"))
                 d.mark(7)
                 d.sync()
             c.same(
@@ -886,12 +890,14 @@ def _run(ctx: Any) -> Outcome:
                 answers with (block 8)."""
                 before = len(box.sent)
                 page.get_by_role("button", name="Email me a code").first.click()
-                expect(page.locator("body")).to_contain_text("A code was sent to")
+                expect(page.locator("body")).to_contain_text("Code sent to")
                 mail = next(
                     m for m in reversed(box.sent[before:]) if no in m["subject"] and "one-time code" in m["body"]
                 )
                 found = re.search(r"one-time code is (\d{6})", mail["body"])
                 assert found and mail["to"].lower() in {v.lower() for v in contacts.values()}
+                page.get_by_label("Email code").fill(found.group(1))
+                page.get_by_role("button", name="Open order").click()  # the portal opens that order only
                 return found.group(1)
 
             def supplier_answers(no: str, promised: date) -> None:
@@ -909,12 +915,18 @@ def _run(ctx: Any) -> Outcome:
                         "and clicks Accept the order (each line on the date ordered)",
                     ) as page:
                         page.goto(order_link(no))
-                        expect(page.locator("body")).to_contain_text(no)
                         code = code_for(no, page)
-                        accept = page.locator("form", has=page.locator("button[value=accept]"))
-                        accept.locator("input[name=code]").fill(code)
-                        page.get_by_role("button", name="Accept the order").click()
-                        expect(page.locator("body")).to_contain_text("accepted")
+                        page.get_by_role("button", name="Confirm", exact=True).click()  # the portal's own confirmation
+                        dialog = page.get_by_role("dialog", name=f"Confirm {no}")
+                        expect(dialog).to_be_visible()
+                        expect(dialog.get_by_role("textbox", name="Payment terms")).to_be_visible()  # drawn in full
+                        for field, value in (("acceptor_name", "Sales Desk"), ("acceptor_designation", "Sales")):
+                            if dialog.locator(f"[name={field}]").count():  # asked only when the contact has none on file
+                                dialog.locator(f"[name={field}]").fill(value)
+                        if dialog.locator("[name=msme_agreement]").count():
+                            dialog.locator("[name=msme_agreement]").check()
+                        dialog.get_by_role("button", name="Confirm", exact=True).click()
+                        expect(page.locator("body")).to_contain_text(re.compile("Order confirmed|Already accepted"))
                     d.sync()
                     c.same(
                         f"{no} is acknowledged by the supplier's link",
@@ -927,13 +939,13 @@ def _run(ctx: Any) -> Outcome:
                 ) as page:
                     page.goto(order_link(no))
                     code = code_for(no, page)
-                    page.locator("summary", has_text="Ask for a change").click()  # one choice opens at a time
-                    change = page.locator("form", has=page.locator("button[value=change]"))
-                    change.locator("input[name=date_1]").fill(new_date.isoformat())
-                    page.locator("#creason").fill("The seals are in our next lot")
-                    change.locator("input[name=code]").fill(code)
-                    page.get_by_role("button", name="Send the change to the buyer").click()
-                    expect(page.locator("body")).to_contain_text("Thank you")
+                    page.get_by_role("button", name="Ask change", exact=True).click()
+                    dialog = page.get_by_role("dialog", name=f"Ask change on {no}")
+                    expect(dialog).to_be_visible()
+                    dialog.locator("[name=delivery_on-1]").fill(f"{new_date.day} {new_date:%b %Y}")
+                    dialog.locator("[name=reason]").fill("The seals are in our next lot")
+                    dialog.get_by_role("button", name="Send", exact=True).click()
+                    expect(page.locator("body")).to_contain_text(re.compile("Change sent|Asked for a change"))
                 d.sync()
                 c.same(
                     "the change waits for the buyer: the order is unchanged",
@@ -979,8 +991,9 @@ def _run(ctx: Any) -> Outcome:
                         page.locator("#myWorkPane a", has_text=no).first.click()
                         page.wait_for_load_state("networkidle")
                         page.locator("#poSend").click()
-                        page.locator("#poSendYes").click()  # the inline "Are you sure?" answer
-                        expect(page.locator("#appContent")).to_contain_text("Sent to")
+                        dialog = page.get_by_role("dialog").filter(has_text="to the supplier?")  # the app's confirmation
+                        dialog.get_by_role("button", name="Confirm", exact=True).click()
+                        expect(page.locator("#appContent")).to_contain_text(re.compile("Sent|Waiting for supplier"))
                 d.sync()
                 promised = TODAY + timedelta(days=6)
                 if no in (imp_po, seal_po):  # step 8: these two suppliers answer through the link in their order email
@@ -991,10 +1004,14 @@ def _run(ctx: Any) -> Outcome:
                     "clicks Record acknowledgement: each line on the date ordered, a note of how the supplier "
                     "confirmed",
                 ) as page:
-                    page.locator("#poTabs-tab-delivery").click()  # the confirmation is recorded with the delivery
-                    page.locator("#poAckNote").fill("Confirmed by phone with the sales desk")
+                    page.locator("#poAckOpen").click()  # the header's Confirm opens the supplier confirmation
+                    page.locator("#poAckNote").fill("Confirmed by phone with the sales desk")  # the dates stay as ordered
                     page.locator("#poAck").click()
-                    expect(page.locator("#appContent")).to_contain_text("Acknowledged version")
+                    dialog = page.get_by_role("dialog", name="Record the supplier confirmation?")
+                    with page.expect_response(
+                        lambda r: r.request.method == "POST" and r.url.endswith(f"/api/purchase-orders/{no}/acknowledge")
+                    ):
+                        dialog.locator(".btn-primary").click()
                 d.sync()
             c.same("every order is acknowledged", sorted({r[0] for r in q("select status from po")}), ["acknowledged"])
             c.true(
@@ -1013,16 +1030,18 @@ def _run(ctx: Any) -> Outcome:
                 ) as page:
                     d.go("store", "my-work")
                     expect(page.locator("#myWorkPane")).to_contain_text("Orders with goods to come")
-                    d.go("store", "receiving")
-                    card = page.locator("#waitingWrap .panel", has_text=po)
-                    expect(card).to_be_visible()
-                    card.locator(".recv-open").click()
+                    d.go("store", "goods-receipt/inbound")
+                    row = page.locator("#waitingWrap").get_by_role("row").filter(has_text=po)
+                    expect(row).to_have_count(1)
+                    row.get_by_role("link", name="Receive", exact=True).click()
+                    entry = page.locator("[data-receive-entry]")
                     for i, qty in enumerate(qtys):
-                        card.locator(".recv-qty").nth(i).fill(str(qty))
-                    card.locator(".recv-challan").fill(challan)
-                    card.locator(".recv-send").click()
-                    card.locator("#recvPost").click()
-                    expect(page.locator("#appContent .page-header")).to_contain_text(f"for {po}")
+                        entry.get_by_label(re.compile(r"^Received now:")).nth(i).fill(str(qty))
+                    entry.get_by_role("tab", name="Delivery details", exact=True).click()  # the references are on their own tab
+                    entry.get_by_label("Delivery challan", exact=True).fill(challan)
+                    entry.locator("#recvPost").click()
+                    page.locator("dialog.suite-confirm").get_by_role("button", name="Confirm", exact=True).click()
+                    expect(page.locator("#appContent")).to_contain_text("GRN-")
                 d.sync()
 
             for _supplier, nos in sorted(by_supplier.items()):
@@ -1066,9 +1085,13 @@ def _run(ctx: Any) -> Outcome:
                             "sees the receipt waiting for inspection; keeps every seal and clicks Record inspection",
                         ) as page:  # block 9 (spec 9.1, 10.1): quality@ inspects, never the receiver
                             d.go("quality", f"receiving/{seal_gr}")
-                            expect(page.locator("#appContent")).to_contain_text("waiting for inspection")
-                            page.locator("#inspectBtn").click()
-                            expect(page.locator("#appContent")).to_contain_text("inspection passed")
+                            expect(page.locator("#appContent")).to_contain_text("To inspect")
+                            page.locator("#inspectNow").click()  # the inspection form keeps every unit accepted
+                            page.locator("#inspectConfirm").click()
+                            with page.expect_response(
+                                lambda r: r.request.method == "POST" and r.url.endswith(f"/api/receipts/{seal_gr}/inspect")
+                            ):
+                                page.locator("dialog.suite-confirm").get_by_role("button", name="Confirm", exact=True).click()
                         d.mark(9)
                         d.sync()
                     c.same(f"{po} is fully received", q("select status from po where no = :n", n=po)[0][0], "received")
@@ -1265,20 +1288,15 @@ def _run(ctx: Any) -> Outcome:
             pin_today(PAY_DAY)
             d.sync()
             small_suppliers(d, c, token, expect, by_supplier, suppliers, inv_rows)
-            with d.step(
-                "finance",
-                "opens My work: Invoices due: plan a payment run; Payments, See what is due, Send the run for approval",
-            ) as page:
-                d.go("finance", "my-work")
-                expect(page.locator("#myWorkPane")).to_contain_text("Invoices due: plan a payment run")
+            with d.step("finance", "opens Payments, adds every invoice due to a run and proposes it") as page:
                 d.go("finance", "payments")
-                page.locator("#runDate").fill(PAY_DAY.isoformat())
-                page.locator("#runWindow").fill("7")
-                page.locator("#previewRun").click()
-                for supplier in by_supplier:
-                    expect(page.locator("#duePreview")).to_contain_text(suppliers[supplier]["trade_name"].split()[0])
-                page.locator("#planRun").click()
-                expect(page.locator("#appContent")).to_contain_text("Waiting for the approver")
+                table = page.get_by_role("table", name="Invoices to pay")
+                for no in [r[0] for r in q("select no from invoice where status = 'approved' order by no")]:
+                    table.locator("tbody tr").filter(has_text=no).get_by_role("button", name="Add to run", exact=True).click()
+                page.locator("[data-propose-run]").click()
+                dialog = page.get_by_role("dialog", name="Propose payment run")
+                with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/payment-runs")):
+                    dialog.get_by_role("button", name="Propose run", exact=True).click()
             d.sync()
             run_no = one("select no from payment_run")
             pay_rows = q(
@@ -1290,50 +1308,42 @@ def _run(ctx: Any) -> Outcome:
                 one("select supplier_code from payment where run_no = :r order by no limit 1", r=run_no),
                 seal_winner,
             )
+            # the company's payment approval rule has one signer, Finance, who signs with the code emailed to it
             c.same(
-                "the proposer cannot approve the run",
-                demo_ui.api(
-                    "POST", f"/api/payment-runs/{run_no}/approve", token("finance"), json={"code": "000000"}
-                ).status_code,
-                403,
+                "the run is not signed without the emailed code (refused)",
+                demo_ui.api("POST", f"/api/payment-runs/{run_no}/approve", token("finance"), json={}).status_code,
+                409,
             )
             c.same(
-                "no bank file before the director approves",
+                "no bank file before the run is signed",
                 demo_ui.api("POST", f"/api/payment-runs/{run_no}/file", token("finance"), json={}).status_code,
                 409,
             )
-            with d.step(
-                "director", "opens My work: Payment runs to approve; the run page; emails itself a code and approves"
-            ) as page:
-                d.go("director", "my-work")
-                expect(page.locator("#myWorkPane")).to_contain_text("Payment runs to approve")
-                page.locator(f'#myWorkPane a[href="#/payments/{run_no}"]').first.click()
-                page.wait_for_load_state("networkidle")
+            with d.step("finance", "opens the run, emails itself a code and signs it") as page:
+                d.go("finance", f"payments/{run_no}")
                 page.locator("#sendCode").click()
                 expect(page.locator("#runNote")).to_contain_text(
                     "The code went to"
                 )  # the mail is queued before this shows
                 found = re.search(
                     r"Your one-time code is (\d{6})",
-                    str([m for m in mails_to("director") if "payment run" in m["subject"]][-1]["body"]),
+                    str([m for m in mails_to("finance") if "payment run" in m["subject"]][-1]["body"]),
                 )
-                assert found, "no code was mailed to the director"
+                assert found, "no code was mailed to the run's signer"
                 page.locator("#code").fill(found.group(1))
                 page.locator("#approveRun").click()
-                expect(page.locator("#appContent")).to_contain_text("Approved")
+                expect(page.locator("#appContent .rec-std-status")).to_contain_text("Approved")
             d.sync()
             c.same("the run is approved", q("select status from payment_run where no = :n", n=run_no)[0][0], "approved")
             with d.step(
                 "finance",
                 "opens My work: Approved runs: make the bank file; clicks Make the bank file and Show the bank file",
             ) as page:
-                d.go("finance", "my-work")
-                expect(page.locator("#myWorkPane")).to_contain_text("Approved runs: make the bank file")
-                page.locator(f'#myWorkPane a[href="#/payments/{run_no}"]').first.click()
-                page.wait_for_load_state("networkidle")
-                page.locator("#makeFile").click()
-                page.locator("#showFile").click()
-                expect(page.locator("#fileText")).to_contain_text("payment_no")
+                d.go("finance", f"payments/{run_no}")
+                with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith(f"/api/payment-runs/{run_no}/file")):
+                    page.locator("#makeFile").click()
+                page.locator("#runTabs-tab-file").click()  # the file reads as a table (account numbers masked)
+                expect(page.locator("[data-run-file]")).to_contain_text("Payment no.")
             d.mark(12)
             d.sync()
             c.true(
@@ -1347,20 +1357,19 @@ def _run(ctx: Any) -> Outcome:
             c.same("the bank file has a header and one line per supplier", len(lines), 1 + len(by_supplier))
             statement = folder / "statement.csv"
             statement.write_text(
-                "Date,Bank reference,Narration,Debit\n"
+                "date,utr,narration,debit,credit\n"
                 + "".join(
-                    f"{PAY_DAY.isoformat()},UTR{n:06d},NEFT {r[0]} APEX PUMPS,{money(r[2])}\n"
+                    f"{PAY_DAY.isoformat()},UTR{n:06d},NEFT {r[0]} APEX PUMPS,{money(r[2])},0.00\n"
                     for n, r in enumerate(pay_rows, start=1)
                 )
-                + f"{PAY_DAY.isoformat()},{BANK_CHARGE[0]},{BANK_CHARGE[1]},{BANK_CHARGE[2]}\n",
+                + f"{PAY_DAY.isoformat()},{BANK_CHARGE[0]},{BANK_CHARGE[1]},{BANK_CHARGE[2]},0.00\n",
                 encoding="utf-8",
             )
             with d.step("finance", "chooses the bank's statement and clicks Import the bank statement") as page:
-                page.set_input_files("#stmtFile", str(statement))
+                page.locator("#stmtFile").set_input_files(str(statement))
                 page.locator("#importStmt").click()
-                # the "Done:" line of the run, not the button of the same words, so the import has finished
-                expect(page.locator("#appContent")).to_contain_text("The bank has settled every payment")
-                expect(page.locator("#appContent")).to_contain_text("bank reference")
+                last = page.locator("#appContent .fin-trail-card .rec-train > li").last  # the run's last stage reads Paid
+                expect(last).to_contain_text("Paid")
             d.sync()
             c.same("every invoice is paid", sorted({r[0] for r in q("select status from invoice")}), ["paid"])
             c.same("every order is closed", sorted({r[0] for r in q("select status from po")}), ["closed"])

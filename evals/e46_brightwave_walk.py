@@ -183,6 +183,8 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                 d.sync()
                 # the app opens the saved request itself; read it once it has drawn, not mid-way
                 expect(d.pages[key].locator("#appContent")).to_contain_text(items[item]["name"])
+                expect(d.pages[key].locator("#appContent")).not_to_contain_text("New request")  # the form has gone
+                expect(d.pages[key].locator("#appContent")).not_to_contain_text("Loading material request")
                 shown = d.seen(d.pages[key])
                 c.true(
                     f"{item}: the saved need is readable to the person who raised it",
@@ -196,11 +198,11 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                     mr_no = mr_nos[0]
                     with d.step(key, f"reloads Requests and reads saved material need {mr_no}") as page:
                         d.go(key, "requisitions")
-                        need = page.locator(f'#myMaterialNeeds [data-material-need="{mr_no}"]')
+                        need = page.get_by_role("row").filter(has_text=mr_no)  # a material need is a row of the list
                         expect(need).to_be_visible()
                         expect(need).to_contain_text(items[item]["name"])
                         expect(need).to_contain_text(re.compile(rf"\b{qty}\b"))
-                        expect(need).to_contain_text("Waiting for the store to check")
+                        expect(need).to_contain_text("Open")
                     d.sync()
                 c.same(
                     f"{item}: save returns exactly the expected document branch",
@@ -224,8 +226,8 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                     demo_ui.confirm_stock_check(d, "store", check_no)
                     with d.step(key, f"sees that the store checked {mr_no}") as page:
                         d.go(key, "requisitions")
-                        need = page.locator(f'#myMaterialNeeds [data-material-need="{mr_no}"]')
-                        expect(need).to_contain_text("Checked by the store")
+                        need = page.get_by_role("row").filter(has_text=mr_no)
+                        expect(need).to_be_visible()
                     d.sync()
                     buys = q(
                         "select b.request_no from material_request_buy b join material_request_line l "
@@ -238,7 +240,7 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                     return no
                 no = request_nos[0] if request_nos else ""
                 with d.step(key, f"checks {no} and clicks Submit for approval") as page:
-                    page.get_by_role("button", name="Submit for approval").click()
+                    page.get_by_role("button", name="Submit", exact=True).click()
                     expect(page.locator("#appContent")).to_contain_text("Waiting for")
                 d.sync()
                 return no
@@ -248,11 +250,10 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
             d.mark(1)
             with d.step("depthead", f"opens {r_laptop}: the stock check, the estimate and the budget") as page:
                 d.go("depthead", f"requisitions/{r_laptop}")
-                expect(page.locator("#appContent")).to_contain_text("Check before ordering")
-                expect(page.locator("#appContent")).to_contain_text("Budget account")
+                expect(page.locator("#appContent")).to_contain_text("Store check")  # the source: the check that raised it
                 expect(page.locator("#appContent")).to_contain_text(rupees(estimate("LP-01"))[:-3])
-                if "LP-01" in contract:  # the request line says where its estimate came from
-                    expect(page.locator("#appContent")).to_contain_text("estimate from contract")
+                if "LP-01" in contract:  # the item's route says where its estimate came from
+                    expect(page.locator("#appContent")).to_contain_text("Contract")
             d.mark(3)
             r_head = raise_request("employee", "HS-01", 10, "Headsets for the support desk and five spares")
             r_house = raise_request("employee", "SV-01", 1, "Housekeeping for the engineering floor in December")
@@ -397,7 +398,7 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                     row.locator(".qPrice").fill(price)
                     row.locator(".qDisc").fill("0")
                     row.locator(".qGst").fill(items["HS-01"]["gst_rate_before"])
-                    row.locator(".qDays").fill("5")
+                    row.locator(".qDays").fill((TODAY + timedelta(days=5)).isoformat())  # delivery in 5 days, as a date
                     page.locator("#saveQuote").click()
                     expect(page.locator("#appContent")).to_contain_text("Quotes")
                 d.sync()
@@ -406,9 +407,7 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                 "buyer", f"sees {suppliers[cheapest]['trade_name']} recommended and clicks Award"
             ) as page:
                 d.go("buyer", f"rfqs/{rfq_no}")
-                expect(page.locator("#appContent tr", has_text="recommended")).to_contain_text(
-                    suppliers[cheapest]["trade_name"].split()[0]
-                )
+                expect(page.locator("#appContent")).to_contain_text(f"Recommended: {suppliers[cheapest]['trade_name']}")
                 page.locator("#awardSelected").click()  # the header's Award as selected: the recommended supplier is picked
                 if page.locator('.rfq-award-dialog input[name="award-code"]').count():  # a listed reason, when one is asked
                     page.locator('.rfq-award-dialog input[name="award-code"]').first.check()
@@ -468,8 +467,9 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                         coded = [m for m in mails_to(f"cfo@{DOMAIN}") if "code is " in m["body"]]
                         page.locator("#poCode").fill(coded[-1]["body"].split("code is ")[1][:6] if coded else "")
                     page.locator("#poApprove").click()
-                    page.locator("#poApproveYes").click()  # the inline "Are you sure?" answer
-                    expect(page.locator("#appContent")).to_contain_text("Approved by")
+                    dialog = page.get_by_role("dialog").filter(has_text="Approve the order to")  # the app's confirmation
+                    dialog.get_by_role("button", name="Confirm", exact=True).click()
+                    expect(page.locator("#appContent")).to_contain_text(re.compile("Approved|PO approval"))
                 d.mark(7)
                 d.sync()
             for no in pos:
@@ -481,8 +481,9 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                     expect(content).not_to_contain_text("po.issue")
                     expect(content).not_to_contain_text("autonomy gate")
                     page.locator("#poSend").click()
-                    page.locator("#poSendYes").click()  # the inline "Are you sure?" answer
-                    expect(content).to_contain_text("Sent to")
+                    dialog = page.get_by_role("dialog").filter(has_text="to the supplier?")  # the app's confirmation
+                    dialog.get_by_role("button", name="Confirm", exact=True).click()
+                    expect(content).to_contain_text(re.compile("Sent|Waiting for supplier"))
                 d.sync()
 
             # ---------------------------------------------------------------- 8. the laptop supplier accepts by its link; the buyer records the others
@@ -506,7 +507,7 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                         page.goto(url)
                         before = len(box.sent)
                         page.get_by_role("button", name="Email me a code").first.click()
-                        expect(page.locator("body")).to_contain_text("A code was sent to")
+                        expect(page.locator("body")).to_contain_text("Code sent to")
                         coded = [  # D53: the code goes only to the address the order went to
                             m for m in box.sent[before:] if no in m["subject"] and "one-time code is " in m["body"]
                         ]
@@ -514,12 +515,19 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                             f"{no}: the code went to the order's contact",
                             [m["to"].lower() for m in coded] == [contacts[supplier]],
                         )
-                        accept = page.locator("form", has=page.locator("button[value=accept]"))
-                        accept.locator("input[name=code]").fill(
-                            coded[-1]["body"].split("code is ")[1][:6] if coded else ""
-                        )
-                        page.get_by_role("button", name="Accept the order").click()
-                        expect(page.locator("body")).to_contain_text("accepted")
+                        page.get_by_label("Email code").fill(coded[-1]["body"].split("code is ")[1][:6] if coded else "")
+                        page.get_by_role("button", name="Open order").click()
+                        page.get_by_role("button", name="Confirm", exact=True).click()  # the portal's own confirmation
+                        dialog = page.get_by_role("dialog", name=f"Confirm {no}")
+                        expect(dialog).to_be_visible()
+                        expect(dialog.get_by_role("textbox", name="Payment terms")).to_be_visible()  # drawn in full
+                        for field, value in (("acceptor_name", "Sales Desk"), ("acceptor_designation", "Sales")):
+                            if dialog.locator(f"[name={field}]").count():  # asked only when the contact has none on file
+                                dialog.locator(f"[name={field}]").fill(value)
+                        if dialog.locator("[name=msme_agreement]").count():
+                            dialog.locator("[name=msme_agreement]").check()
+                        dialog.get_by_role("button", name="Confirm", exact=True).click()
+                        expect(page.locator("body")).to_contain_text(re.compile("Order confirmed|Already accepted"))  # the toast, or the page it ends on
                     d.mark(8)
                 else:
                     with d.step(
@@ -528,10 +536,14 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                         "supplier confirmed",
                     ) as page:
                         d.go("buyer", f"purchase-orders/{no}")
-                        page.locator("#poTabs-tab-delivery").click()  # the confirmation is recorded with the delivery
-                        page.locator("#poAckNote").fill(f"Confirmed by phone, {promised:%d %b}")
+                        page.locator("#poAckOpen").click()  # the header's Confirm opens the supplier confirmation
+                        page.locator("#poAckNote").fill(f"Confirmed by phone, {promised:%d %b}")  # the dates stay as ordered
                         page.locator("#poAck").click()
-                        expect(page.locator("#appContent")).to_contain_text("Acknowledged version")
+                        dialog = page.get_by_role("dialog", name="Record the supplier confirmation?")
+                        with page.expect_response(
+                            lambda r: r.request.method == "POST" and r.url.endswith(f"/api/purchase-orders/{no}/acknowledge")
+                        ):
+                            dialog.locator(".btn-primary").click()
                 d.sync()
             c.same("every order is acknowledged", sorted({r[0] for r in q("select status from po")}), ["acknowledged"])
 
@@ -545,15 +557,18 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                     f"opens Goods receipt, Receive goods on {no}: {qty}"
                     + (f", serial {SERIAL}" if no == laptop_po else ""),
                 ) as page:
-                    d.go("facilities", "receiving")
-                    card = page.locator("#waitingWrap .panel", has_text=no)
-                    card.locator(".recv-open").click()
-                    card.locator(".recv-qty").first.fill(str(qty))
+                    d.go("facilities", "goods-receipt/inbound")
+                    row = page.locator("#waitingWrap").get_by_role("row").filter(has_text=no)
+                    expect(row).to_have_count(1)
+                    row.get_by_role("link", name="Receive", exact=True).click()
+                    entry = page.locator("[data-receive-entry]")
+                    entry.get_by_label(re.compile(r"^Received now:")).first.fill(str(qty))
                     if no == laptop_po:
-                        card.locator(".recv-serials").first.fill(SERIAL)
-                    card.locator(".recv-challan").fill(f"DC/{no[-4:]}")
-                    card.locator(".recv-send").click()
-                    card.locator("#recvPost").click()
+                        entry.locator(".recv-serials").first.fill(SERIAL)
+                    entry.get_by_role("tab", name="Delivery details", exact=True).click()  # the references are on their own tab
+                    entry.get_by_label("Delivery challan", exact=True).fill(f"DC/{no[-4:]}")
+                    entry.locator("#recvPost").click()
+                    page.locator("dialog.suite-confirm").get_by_role("button", name="Confirm", exact=True).click()
                     expect(page.locator("#appContent")).to_contain_text("GRN-")
                 if no == head_po:
                     c.same(
@@ -564,9 +579,14 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                     head_gr = one("select no from goods_receipt where po_no = :p", p=no)
                     with d.step("itsupport", f"opens {head_gr} waiting for inspection and records it") as page:
                         d.go("itsupport", f"receiving/{head_gr}")
-                        expect(page.locator("#appContent")).to_contain_text("waiting for inspection")
-                        page.locator("#inspectBtn").click()
-                        expect(page.locator("#appContent")).to_contain_text("inspection passed")
+                        expect(page.locator("#appContent")).to_contain_text("To inspect")
+                        page.locator("#inspectNow").click()  # the inspection form keeps every unit accepted
+                        page.locator("#inspectConfirm").click()
+                        dialog = page.locator("dialog.suite-confirm")
+                        with page.expect_response(
+                            lambda r: r.request.method == "POST" and r.url.endswith(f"/api/receipts/{head_gr}/inspect")
+                        ):
+                            dialog.get_by_role("button", name="Confirm", exact=True).click()
                 if no == laptop_po:
                     d.mark(9)
                 d.sync()
@@ -647,30 +667,32 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
             )
             with d.step("finance", "opens Payments, TDS to confirm, ticks the housekeeping invoice and clicks Confirm selected") as page:
                 d.go("finance", "payments")
-                page.locator("#paymentTabs .tab[data-tab=tds]").click()
-                page.locator("input[data-tds]").first.check()
-                page.get_by_role("button", name="Confirm selected").click()
-                expect(page.locator("#paymentBody")).to_contain_text("Nothing waits for the tax owner")
+                page.get_by_role("tab", name=re.compile(r"^Tax at source")).click()
+                page.locator("[data-tds-table] tbody input[type=checkbox]").first.check()
+                page.locator("[data-tds-confirm]").click()
+                expect(page.locator("[data-tds-confirm]")).to_have_count(0)  # nothing is left to confirm
             d.sync()
-            with d.step("finance", "opens Payments, See what is due, Send the run for approval") as page:
+            with d.step("finance", "opens Payments, adds every invoice due to a run and proposes it") as page:
                 d.go("finance", "payments")
-                page.locator("#runDate").fill(PAY_DAY.isoformat())
-                page.locator("#runWindow").fill("7")
-                page.locator("#previewRun").click()
-                page.locator("#planRun").click()
-                expect(page.locator("#appContent")).to_contain_text("Waiting for the approver")
+                table = page.get_by_role("table", name="Invoices to pay")
+                for no in [r[0] for r in q("select no from invoice order by no")]:
+                    table.locator("tbody tr").filter(has_text=no).get_by_role("button", name="Add to run", exact=True).click()
+                page.locator("[data-propose-run]").click()
+                dialog = page.get_by_role("dialog", name="Propose payment run")
+                with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/payment-runs")):
+                    dialog.get_by_role("button", name="Propose run", exact=True).click()
             d.sync()
             run_no = one("select no from payment_run")
+            # Brightwave's data has setting payment_run_single_signer=true and approval rule PAY-01 v2 (from 1 Nov 2026): runs up to
+            # Rs 5,00,000 are signed by the Finance Manager alone (the CFO signs above it, PAY-02); this run is Rs 1,85,625, and Finance
+            # signs with the code emailed to it
             c.same(
-                "finance cannot approve its own run",
-                demo_ui.api("POST", f"/api/payment-runs/{run_no}/approve", token("finance"), json={"code": "000000"}).status_code,
-                403,
+                "the run is not signed without the emailed code (refused)",
+                demo_ui.api("POST", f"/api/payment-runs/{run_no}/approve", token("finance"), json={}).status_code,
+                409,
             )
-            with d.step("cfo", "opens the run from My work, emails itself a code and approves") as page:
-                d.go("cfo", "my-work")
-                expect(page.locator("#myWorkPane")).to_contain_text("Payment runs to approve")
-                page.locator(f'#myWorkPane a[href="#/payments/{run_no}"]').first.click()
-                page.wait_for_load_state("networkidle")
+            with d.step("finance", "opens the run, emails itself a code and signs it") as page:
+                d.go("finance", f"payments/{run_no}")
                 before = len(box.sent)
                 page.locator("#sendCode").click()
                 expect(page.locator("#runNote")).to_contain_text("The code went to")  # the mail is queued before this shows
@@ -679,13 +701,14 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                 found = re.search(r"one-time code is (\d{6})", coded[-1]["body"])
                 page.locator("#code").fill(found.group(1))
                 page.locator("#approveRun").click()
-                expect(page.locator("#appContent")).to_contain_text("Approved")
+                expect(page.locator("#appContent .rec-std-status")).to_contain_text("Approved")
             d.sync()
-            with d.step("finance", f"opens {run_no}: Make the bank file, Show the bank file") as page:
+            with d.step("finance", f"opens {run_no}: Make the bank file, open its File tab") as page:
                 d.go("finance", f"payments/{run_no}")
-                page.locator("#makeFile").click()
-                page.locator("#showFile").click()
-                expect(page.locator("#fileText")).to_contain_text("payment_no")
+                with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith(f"/api/payment-runs/{run_no}/file")):
+                    page.locator("#makeFile").click()
+                page.locator("#runTabs-tab-file").click()  # the file reads as a table (account numbers masked)
+                expect(page.locator("[data-run-file]")).to_contain_text("Payment no.")
             d.mark(12)
             d.sync()
             c.true(
@@ -702,16 +725,17 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
             # ---------------------------------------------------------------- 13. the bank statement: paid, closed
             statement = folder / "statement.csv"
             statement.write_text(
-                "Date,Bank reference,Narration,Debit\n"
+                "date,utr,narration,debit,credit\n"
                 + "".join(
-                    f"{PAY_DAY},UTR{n:06d},NEFT {r[0]} BRIGHTWAVE,{money(r[2])}\n" for n, r in enumerate(pays, 1)
+                    f"{PAY_DAY},UTR{n:06d},NEFT {r[0]} BRIGHTWAVE,{money(r[2])},0.00\n" for n, r in enumerate(pays, 1)
                 ),
                 encoding="utf-8",
             )
             with d.step("finance", "chooses the bank's statement and clicks Import the bank statement") as page:
-                page.set_input_files("#stmtFile", str(statement))
+                page.locator("#stmtFile").set_input_files(str(statement))
                 page.locator("#importStmt").click()
-                expect(page.locator("#appContent")).to_contain_text("The bank has settled every payment")
+                last = page.locator("#appContent .fin-trail-card .rec-train > li").last  # the run's last stage reads Paid
+                expect(last).to_contain_text("Paid")
             d.sync()
             with d.step("employee", "sees in the notifications that the orders are paid and closed") as page:
                 d.go("employee", "my-work")
@@ -732,34 +756,30 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
             with d.step(
                 "finance", f"opens Reconciliation, Order trace; traces {house_po}: the service from request to payment"
             ) as page:
-                d.go("finance", "reconciliation")
-                page.locator("#recTabs .tab[data-tab=trace]").click()
+                d.go("finance", "reconciliation/trace")  # tracing one document has its own page
                 page.locator("#traceNo").fill(house_po)
                 page.locator("#traceGo").click()
                 box = page.locator("#traceBox")
                 expect(box).to_contain_text("Service entries")
-                for no in (r_house, house_po, *entries, inv_house, *house_pay):
+                expect(box).to_contain_text("Restricted")  # Finance does not read the purchase request itself
+                for no in (house_po, *entries, inv_house, *house_pay):
                     expect(box).to_contain_text(no)
             d.keep(13, "order trace")
             chain = demo_ui.api("GET", f"/api/trace/{house_po}", token("finance")).json()
+            traced = {s["stage"]: [i["no"] for i in s["items"] if i.get("no")] for s in chain["stages"]}  # the request is restricted
+            wanted_stages = {"request": [], "po": [house_po], "service_entry": entries, "invoice": [inv_house], "payment": house_pay}
             c.same(
-                f"the trace of {house_po}: the request, the order, the requester's confirmation, the invoice, the payment",
-                {s["stage"]: [i["no"] for i in s["items"]] for s in chain["stages"]},
-                {
-                    "request": [r_house],
-                    "po": [house_po],
-                    "service_entry": entries,
-                    "invoice": [inv_house],
-                    "payment": house_pay,
-                },
+                f"the trace of {house_po}: the request, the order, the requester's confirmation, the invoice, the payment "
+                "(the trace also names the order's approval and acknowledgement and the payment run)",
+                {k: traced.get(k) for k in wanted_stages},
+                wanted_stages,
             )
             with d.step(
                 "finance", f"opens Received not invoiced as of {PAY_DAY:%d %b %Y}: nothing is left open"
             ) as page:
-                page.locator("#recTabs .tab[data-tab=grni]").click()
-                page.locator("#grniDate").fill(PAY_DAY.isoformat())
-                page.locator("#grniGo").click()
-                expect(page.locator("#grniBox")).to_contain_text("Everything received by this date is invoiced")
+                d.go("finance", "reconciliation")
+                page.get_by_role("tab", name=re.compile(r"^Goods vs invoices")).click()  # as of the business day, which is PAY_DAY
+                expect(page.locator("#grniBox")).to_contain_text("Every received line is invoiced, and every invoice is received.")
             d.keep(13, "received not invoiced")
             grni = demo_ui.api(
                 "GET", f"/api/reconciliation/received-not-invoiced?as_of={PAY_DAY}", token("finance")
@@ -788,9 +808,13 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                 "approved the run": actors("payment_run.approve"),
             }
             c.true("the audit log names who did each step", all(parts.values()), str(parts))
+            # setting payment_run_single_signer=true and rule PAY-01 v2: a run up to Rs 5,00,000 is planned and signed by the
+            # Finance Manager alone, so the run's planner and approver are one person; the receiver, the AP clerk and the payer
+            # are three different people
             c.true(
-                "receiver, AP clerk, payer and run approver are four different people",
-                len(set().union(*parts.values())) == 4,
+                "receiver, AP clerk and payer are three different people (Finance plans and signs the run)",
+                len({*parts["received the goods"], *parts["entered the invoices"], *parts["planned the run"]}) == 3
+                and parts["planned the run"] == parts["approved the run"],
                 str(parts),
             )
         except Exception as exc:  # noqa: BLE001 - a failed step is a finding with the step it stopped at

@@ -103,6 +103,9 @@ class _Run:
     ) -> Any:
         self.db.rollback()
         r = self.client.request(method, path, json=body, headers=self.who(designation))
+        if r.status_code == 401:  # a token lasts 15 minutes and a populate can take longer: sign in again, once
+            self._tokens.pop(designation, None)
+            r = self.client.request(method, path, json=body, headers=self.who(designation))
         self.db.rollback()
         if r.status_code != expect:
             raise demo.DemoError(f"{designation}: {method} {path} gave {r.status_code}: {r.text[:200]}")

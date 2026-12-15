@@ -3,12 +3,12 @@ written without the implementation.
 
 Independence: written from the block 5 spec (sections 6.1, 8.3 P1, P4, P5, 9) and the dataset only. The award value is
 the oracle's (`block5.Oracle5.award_value`: taxable half up, CGST + SGST inside Maharashtra, IGST from Gujarat), the
-approver the `po` rows of `approval_rule.csv` on the value with GST with an `auto` band moved up and the buyer left out,
+approver the `po` rows of `approval_rule.csv` on the value before GST (limits compare the value before GST) with an `auto` band moved up and the buyer left out,
 the person from the profile's approver roles.
 
 On a fresh Apex reset, 23 Nov 2026. P1: the buyer's award of SUP-005 at 880.00 is 202 `award_proposed`: no order, the
 RFQ `award_proposed`, award rows `proposed` with the decision, a pending `rfq.award_approve` proposal (permission
-po.approve, value the total), a one-working-day task for the director, audit `award.propose`; the decision holds
+po.approve, value 7,92,000.00 before GST), a one-working-day task for the director, audit `award.propose`; the decision holds
 7,92,000.00 / 71,280.00 / 71,280.00 / 0.00 / 9,34,560.00, PO-03 version 1, U09. While it waits, a new quote and a second
 award are refused. P5: the buyer, the purchase manager and the plant head approving are 403; the buyer approving the
 proposal through /api/admin/proposals is 403; the director approves (200 approved): still no order and no budget change.
@@ -40,9 +40,13 @@ PREFIX = "e114"
 
 def run(ctx: Any) -> Outcome:
     env.forget_tenants(PREFIX)
+    b.DEMO_AUTOPILOT = False  # written for the person-confirmed flow: the Autopilot of the demo company is off
+    b.DEMO_TIERS = True  # it needs a Purchase Manager and a Director above the buyer (tiers.py): Apex has one Manager
     try:
         return _run(ctx)
     finally:
+        b.DEMO_AUTOPILOT = True
+        b.DEMO_TIERS = False
         f.pin(lib.TODAY)
         env.forget_tenants(PREFIX)
 
@@ -120,7 +124,7 @@ def _p1(
 ) -> str:
     buyer, director = co.login("buyer"), co.login("director")
     want = oracle.award_value([(f.WIRE, 900, "880.00")], "SUP-005", f.LOC)
-    rule, approver = oracle.award_approver(want["total"], buyer)
+    rule, approver = oracle.award_approver(want["taxable"], buyer)  # the band compares the value before GST
     f.self_check(check, oracle, "P1", want, rule, approver)
     orders = co.count("po")
     mark = co.last_audit_id()
@@ -143,9 +147,9 @@ def _p1(
           f"P1: RFQ {co.rfq(rfq).get('status')}, orders {orders} -> {co.count('po')}; expected award_proposed and no order")  # fmt: skip
     prop = co.proposal(d.get("proposal_id") or body.get("proposal_id"))
     check(prop.get("action") == "rfq.award_approve" and prop.get("status") == "pending"
-          and prop.get("required_permission") == "po.approve" and f.D(prop.get("value")) == want["total"],
+          and prop.get("required_permission") == "po.approve" and f.D(prop.get("value")) == want["taxable"],
           f"P1 proposal {prop.get('id')}: {prop.get('action')} {prop.get('status')} {prop.get('required_permission')} "
-          f"value {prop.get('value')}; expected a pending rfq.award_approve, po.approve, {want['total']}")  # fmt: skip
+          f"value {prop.get('value')}; expected a pending rfq.award_approve, po.approve, {want['taxable']} (before GST)")  # fmt: skip
     tasks = co.qd("select * from task where kind = 'award_approval' and status = 'open' and assignee = :u",
                   u=co.user_id(director))  # fmt: skip
     check(bool(tasks), "P1: no open award_approval task for the director", "medium")
@@ -221,12 +225,12 @@ def _p4(
 ) -> str:
     buyer, pm = co.login("buyer"), co.login("purchasemanager")
     want = oracle.award_value([(f.SEAL, 1000, "84.00")], "SUP-002", f.LOC)
-    rule, approver = oracle.award_approver(want["total"], buyer)
+    rule, approver = oracle.award_approver(want["taxable"], buyer)  # the band compares the value before GST
     f.self_check(check, oracle, "P4", want, rule, approver)
     auto_rule = next(
         r["rule_code"]
         for r in oracle.bands()
-        if f.D(r["min_value"]) <= want["total"] <= f.D(r["max_value"])
+        if f.D(r["min_value"]) <= want["taxable"] <= f.D(r["max_value"])
     )
     value = 1000 * oracle.estimate(f.SEAL, f.LOC, f.TODAY)
     mq = oracle.min_quotes("RAW", value)

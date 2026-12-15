@@ -42,9 +42,13 @@ LOCKED_WORDS = "is always decided by a person"
 
 def run(ctx: Any) -> Outcome:
     env.forget_tenants(PREFIX)
+    b.DEMO_AUTOPILOT = False  # written for the person-confirmed flow: the Autopilot of the demo company is off
+    b.DEMO_TIERS = True  # it needs a Purchase Manager and a Director above the buyer (tiers.py): Apex has one Manager
     try:
         return _run(ctx)
     finally:
+        b.DEMO_AUTOPILOT = True
+        b.DEMO_TIERS = False
         f.pin(lib.TODAY)
         env.forget_tenants(PREFIX)
 
@@ -173,7 +177,7 @@ def _operational(check: b.Checker, co: f.Co5, m: k.Mutations) -> str:
         f"operational: request {no} is {status} after its approvers, not approved",
         "medium",
     )
-    co.work()
+    co.source()  # an approved request waits for the buyer to source it (auto_source_requests is off)
     rfq = str(
         co.one("select no from rfq where request_no = :r order by no limit 1", r=no)
         or ""

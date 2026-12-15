@@ -698,7 +698,7 @@ def approve_order(d: Demo, c: Checks, po: str, taxable: Decimal, total: Decimal,
     )
 
 
-def send_and_acknowledge(d: Demo, c: Checks, po: str, supplier: str, total: Decimal) -> None:
+def send_and_acknowledge(d: Demo, c: Checks, po: str, supplier: str, total: Decimal, buyer_sends: bool = False) -> None:
     from playwright.sync_api import expect
 
     contact = next(
@@ -706,10 +706,17 @@ def send_and_acknowledge(d: Demo, c: Checks, po: str, supplier: str, total: Deci
         for r in rows("master", "supplier_contact")
         if r["supplier_code"] == supplier and r["is_primary"] == "true"
     )
-    # an approved order goes to the supplier by itself (the send job); the buyer sees it on its way
-    with d.step("buyer", "opens the approved order: it is being sent to the supplier") as page:
-        d.go("buyer", f"purchase-orders/{po}")
-        expect(page.locator("#appContent")).to_contain_text(re.compile("Sending to supplier|Sent"))
+    if buyer_sends:  # approved by the buyer's own issue: it waits for the buyer to send it
+        with d.step("buyer", "opens the order the buyer's own issue approved and sends it to the supplier") as page:
+            d.go("buyer", f"purchase-orders/{po}")
+            page.locator("#poSend").click()
+            dialog = page.get_by_role("dialog").filter(has_text="to the supplier?")
+            click_post(page, dialog.get_by_role("button", name="Confirm", exact=True), f"/api/purchase-orders/{po}/send")
+        d.sync()
+    else:  # an approved order goes to the supplier by itself (the send job); the buyer sees it on its way
+        with d.step("buyer", "opens the approved order: it is being sent to the supplier") as page:
+            d.go("buyer", f"purchase-orders/{po}")
+            expect(page.locator("#appContent")).to_contain_text(re.compile("Sending to supplier|Sent"))
     d.work()
     c.same("order status once the send job ran", one(d.db, "select status from po where no = :n", n=po), "sent")
     mails = supplier_mails(d, subject=po)
@@ -2034,7 +2041,17 @@ def run_blocked_invoice(d: Demo, c: Checks, co: Company, pick: Pick, by_document
     d.work()  # the worker makes the order at the contract price
     supplier, price = sourced_from_contract(d, c, pick)
     po = str(one(db, "select no from po"))
-    taxable, total, igst = check_order(d, c, po, supplier, pick, price)
+    # every line is on a contract and the order is in the buyer's band: the buyer's own issue is the approval (PO-04), so it
+    # waits approved for the buyer to send and no other person approves it
+    taxable, total, igst = check_order(d, c, po, supplier, pick, price, status="approved")
+    c.same(
+        "the buyer's own issue approved it (one rule row, no approval step)",
+        (
+            one(db, "select count(*) from audit_event where entity_id = :n and action = 'po.buyer_issue_approved'", n=po),
+            one(db, "select count(*) from po_approval_step where po_no = :n", n=po),
+        ),
+        (1, 0),
+    )
     contract = pick.notes["contract"]
     c.same(
         "the order refers to the contract",
@@ -2045,8 +2062,7 @@ def run_blocked_invoice(d: Demo, c: Checks, co: Company, pick: Pick, by_document
         d.go("buyer", f"contracts/{contract}")
         expect(page.locator("#appContent")).to_contain_text(po)
         expect(page.locator("#appContent")).to_contain_text(money(taxable))
-    approve_order(d, c, po, taxable, total, igst)
-    send_and_acknowledge(d, c, po, supplier, total)
+    send_and_acknowledge(d, c, po, supplier, total, buyer_sends=True)
     receive_goods(d, c, co, po, pick)
 
     # the supplier's invoice has a price 12% above the order's: more than the 2% and 500 rupees the tolerance allows
@@ -2224,14 +2240,19 @@ def run_blocked_invoice(d: Demo, c: Checks, co: Company, pick: Pick, by_document
     same_as_typed(d, c, "blocked", not by_documents)
     audit_trail(
         d, c,
-        ("request.create", "po.create", "po.approve", "po.send", "invoice.release_block", "payment_run.propose",
-         "payment_run.approve", "payment.settle", "payment.remit", "po.close", *(("invoice_draft.create",) if by_documents else ())),
+        ("request.create", "po.create", "po.buyer_issue_approved", "po.send", "invoice.release_block",
+         "payment_run.propose", "payment_run.approve", "payment.settle", "payment.remit", "po.close",
+         *(("invoice_draft.create",) if by_documents else ())),
     )  # fmt: skip
+    c.true(
+        "the order was approved by its rule (the buyer's own issue), not by a person",
+        all(a.startswith("rule:") for a in actors_of(d, "po.buyer_issue_approved")) and not actors_of(d, "po.approve"),
+        str(actors_of(d, "po.buyer_issue_approved")),
+    )
     separation_of_duties(
         d, c, co,
         {
             "requester": {"request.submit": "buyer"},
-            "approver": {"po.approve": "manager"},
             "receiver": {"grn.post": "operations"},
             "invoice approver": {"invoice.release_block": "manager"},
             "payer": {"payment_run.propose": "finance", "payment_run.approve": "finance", "payment.settle": "finance"},

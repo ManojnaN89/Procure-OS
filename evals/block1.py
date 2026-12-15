@@ -940,6 +940,9 @@ def separated(
 # The demo companies are made with the Autopilot on (the administrator's published policy, D60). An eval written for the
 # person-confirmed flow sets this to False for its run (and puts it back), so every reset of its companies has it off.
 DEMO_AUTOPILOT = True
+# An eval that needs a Purchase Manager and a Director above the buyer (`tiers.py`) sets this for its run: the Apex company
+# is made with those two people and the three-band `po` rows (rules and roles are data).
+DEMO_TIERS = False
 
 
 class Company:
@@ -973,6 +976,12 @@ class Company:
         policy = company.data.get("autopilot_policy")
         if not DEMO_AUTOPILOT and policy:  # published off from the start: the demand loaded at the reset is not planned by it
             company = dataclasses.replace(company, data={**company.data, "autopilot_policy": {**policy, "enabled": False}})
+        if DEMO_TIERS and self.name == "apex":
+            import tiers
+
+            demo.ensure_dataset(self.dataset, company)
+            tiers.patch(self.dataset)
+            company = dataclasses.replace(company, approver_roles=[*company.approver_roles, *tiers.CHAIN_ROLES])
         demo.reset_company(company, self.dataset, credentials=folder / "credentials", slug=self.slug)
         self.db = Session(routing.engine_for(self.slug))
         self.password = demo.DEV_PASSWORD

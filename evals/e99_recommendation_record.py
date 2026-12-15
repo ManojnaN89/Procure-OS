@@ -150,7 +150,7 @@ def _tenant_and_permission(check: b.Checker, co: s2.Co, bw: s2.Co, rec_id: int) 
     items = listed if isinstance(listed, list) else listed.get("recommendations") or listed.get("rows") or []
     leaked = [x for x in items if x.get("kind") == KIND and x.get("id") not in theirs]
     check(not leaked, f"Brightwave's list shows {len(leaked)} of Apex's recommendations")
-    requester = next(c for c, held in sorted(co.roles.items()) if held == {"requester"})
+    requester = co.holders("requester")[0]  # the four-role Apex: Operations asks, and reads no audit
     r = co.call(requester, "GET", "/api/admin/recommendations")
     aif.check_status(check, r, 403, "a requester without audit.view listing recommendations")
     r = co.call(requester, "GET", f"/api/admin/recommendations/{rec_id}")
