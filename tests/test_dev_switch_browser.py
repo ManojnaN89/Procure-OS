@@ -94,7 +94,7 @@ def test_the_old_admin_entry_opens_the_main_switcher_and_can_switch_from_the_top
     page.locator("#devUser").select_option(label="Admin Person — Admin")
     page.get_by_role("button", name="Open as this user").click()
     expect(page.locator(".user-badge .who")).to_have_text("Admin Person")
-    expect(page.locator("#navGroups")).to_contain_text("Configuration")
+    expect(page.locator("#navGroups")).to_contain_text("Users and roles")
 
     page.locator(".dev-switch #devUser").select_option(label="Requester Person — Requester")
     expect(page.locator(".user-badge .who")).to_have_text("Requester Person")
