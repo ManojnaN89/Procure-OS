@@ -94,6 +94,20 @@ def _run(ctx: Any) -> Outcome:
     return out
 
 
+def _award_order_approver(oracle: s.Oracle6, total: Any, makers: frozenset[str]) -> tuple[str, str]:
+    """An order made from a quotation award is a non-catalog order: from 1 Nov the `po` rows for it (PO-03) name the Manager."""
+    for row in lib.rows("master", "approval_rule"):
+        if (
+            row["document"] == "po" and row["spend_type"] == "non_catalog"
+            and s.D(row["min_value"]) <= total <= s.D(row["max_value"])
+            and row["effective_from"] <= s.TODAY.isoformat() <= (row["effective_to"] or "9999")
+        ):
+            who = oracle.person(row["approver_chain"].split(">")[0])
+            if who not in makers:
+                return row["rule_code"], who
+    return oracle.approver(total, makers)
+
+
 def _manager_agrees(check: b.Checker, co: s.Co6, selected: Any, supplier: str, expect: int | None = 200) -> None:
     """A selection above the walk-away carries its reason and waits for the Manager (the purchase manager of the old plan)."""
     waiting = selected.json().get("proposal_id") if selected.status_code == 200 else None
@@ -176,8 +190,9 @@ def _v1(out: Outcome, check: b.Checker, co: s.Co6, oracle: s.Oracle6, m: k.Mutat
             return
         po = co.po_row(orders[0])
         want_v = oracle.award_value([(s.WIRE, s.R_QTY, "975.00")], "SUP-003", s.LOC)
-        rule, approver = oracle.approver(want_v["total"], frozenset({"U03"}))
-        s.self_check(check, "V1", {**{x: str(v) for x, v in want_v.items()}, "rule": rule, "approver": approver})
+        rule, approver = _award_order_approver(oracle, want_v["total"], frozenset({"U03"}))
+        # the spec's director (U09) is the Manager at Apex: only the band's code is held to the spec
+        s.self_check(check, "V1", {**{x: str(v) for x, v in want_v.items()}, "rule": rule})
         s.compare_truth(check, co, "V1", {**want_v, "rule": rule, "approver": approver})
         got = {x: s.D(po.get(x)) for x in ("taxable", "cgst", "sgst", "igst", "total")}
         check(got == want_v, f"V1: order {orders[0]} amounts {got}; oracle {want_v}")
