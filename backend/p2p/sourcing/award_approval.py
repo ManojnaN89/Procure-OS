@@ -1,7 +1,7 @@
 """Award approval of a period RFQ (task 12.2, D45, C1): the buyer proposes, the band's approver decides.
 
 Selecting suppliers on a period RFQ makes an award decision instead of final awards: the award rows wait as 'proposed'
-and the RFQ as 'award_proposed'. Its value (with GST, the same basis as an order's band) names the approver from the
+and the RFQ as 'award_proposed'. Its value (before GST, the same basis as an order's band) names the approver from the
 `po` approval rows (OP-1, interim: `approver_for`); never an automatic band and never the buyer. Only that person (or
 their deputy) decides, and never anyone who proposed the award, entered one of its quotes or confirmed its sending.
 Before the approval runs, its figures are checked again (quotes still the latest, not expired, suppliers still usable):

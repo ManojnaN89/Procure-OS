@@ -19,6 +19,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import block1
 import demo_ui
 import env
 import lib
@@ -50,11 +51,12 @@ DOMAIN = "apexpumps.example"
 EMAILS = {  # key -> login; the key is the part before the @
     key: f"{key}@{DOMAIN}"
     for key in (
-        "production", "planthead", "director", "purchasemanager", "buyer", "store", "quality", "ap", "finance", "admin",
+        "production", "operations", "planthead", "director", "purchasemanager", "buyer", "store", "quality", "ap", "finance", "admin",
     )
 }  # fmt: skip
 NAMES = {
     "production": "Production Manager",
+    "operations": "Operations",
     "planthead": "Plant Head",
     "director": "Director",
     "purchasemanager": "Purchase Manager",
@@ -78,9 +80,19 @@ GUIDE_OF = {  # key -> (guide, the heading of the first task that role does from
 }
 WANTED = [  # the production need on the form: it includes the shelf stock the store will set aside first
     ("RM-08", 170, "Winding wire for the December pumps"),
-    ("RM-07", 180, "Seals for the 1 HP pumps"),
-    ("RM-03", 260, "Impellers for the 1 HP pumps"),
+    ("RM-07", 590, "Seals for the 1 HP pumps"),
+    ("RM-03", 290, "Impellers for the 1 HP pumps"),
 ]
+# Requests of Rs 50,000 or less approve themselves (REQ-01 v2, owner 9 Dec), so the seals and the impellers are asked for in
+# quantities that put each request above it (530 seals at 95.00, 230 impellers at 220.00, after the 60 each on the shelf):
+# the plant head decides them. What is bought of each item, filled in when the requests are raised:
+BOUGHT: dict[str, Decimal] = {}
+
+
+def first_delivery() -> Decimal:
+    """The impellers arrive in two deliveries: about 60 percent first, the rest after."""
+    return (BOUGHT["RM-03"] * Decimal("0.6")).to_integral_value()
+
 BELT_REPLY = ("SUP-006", "205")  # the only spares supplier answers the V-belt quotation request by email
 SEAL_QUOTES = {"SUP-002": "94", "SUP-001": "99", "SUP-003": "97"}  # typed in by the buyer
 COPPER_QUOTES = {"SUP-003": "905", "SUP-005": "915", "SUP-001": "930"}
@@ -373,6 +385,7 @@ def _run(ctx: Any) -> Outcome:
                 name = items[item]["name"]
                 bought_qty = max(Decimal(qty) - on_hand.get(item, Decimal(0)), Decimal(0))
                 bought_qty = max(bought_qty, Decimal(items[item]["moq"] or 0)) if bought_qty > 0 else Decimal(0)
+                BOUGHT[item] = bought_qty
                 value = money(bought_qty * Decimal(items[item]["standard_price"]))
                 waits = names_by_designation["Director" if value > 100000 else "Plant Head"]
                 with d.step("production", "opens Requests and clicks New request") as page:
@@ -464,20 +477,19 @@ def _run(ctx: Any) -> Outcome:
             ) as page:
                 page.locator("#myWorkPane a", has_text=r_seal).first.click()
                 page.wait_for_load_state("networkidle")
-                for label in ("Approve", "Approve less", "Return for changes", "Reject"):
+                for label in ("Approve", "Approve less", "Send back", "Reject"):
                     expect(page.get_by_role("button", name=re.compile(label)).first).to_be_visible()
             with d.step(
                 "planthead", "opens Requests, Needs my decision, ticks both and clicks Approve selected"
             ) as page:
                 d.go("planthead", "requisitions")
-                expect(page.locator("#reqTabs")).to_contain_text("Needs my decision")
+                page.locator('[data-filter-key="needs_me"]').click()
                 for no in (r_seal, r_imp):
-                    page.locator(f"tr[data-id='{no}'] .pickReq").check()
-                expect(page.locator("#bulkApprove")).to_contain_text("Approve selected (2)")
-                page.locator("#bulkApprove").click()
-                page.locator("#bulkApproveYes").click()  # the inline "Are you sure?" answer
-                for no in (r_seal, r_imp):  # nothing is left to decide, so the list shows them approved
-                    expect(page.locator(f"#tableWrap tr[data-id='{no}']")).to_contain_text("Approved")
+                    page.locator(f'[data-row-key="{no}"] [data-check-row]').check()
+                expect(page.locator("[data-req-bulk]")).to_contain_text("Approve selected")
+                page.locator("[data-req-bulk]").click()
+                with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/requisitions/bulk-approve")):
+                    page.get_by_role("group", name="Approve 2 requests?").get_by_role("button", name="Confirm", exact=True).click()
             d.sync()
             c.same(
                 "both selected requests are approved by the plant head",
@@ -544,17 +556,21 @@ def _run(ctx: Any) -> Outcome:
                     or "not" in page2.locator("body").inner_text().lower(),
                 )
                 page2.close()
-            with d.step("buyer", f"opens the approved request {r_seal} and clicks Find suppliers") as page:
+            with d.step("buyer", f"opens the approved request {r_seal} and chooses how to buy it") as page:
                 d.go("buyer", f"requisitions/{r_seal}")
-                page.get_by_role("button", name="Find suppliers").click()
-                page.wait_for_load_state("networkidle")
-                page.wait_for_timeout(500)
+                page.locator("#appContent [data-line-step=source]").first.click()  # the buying rules decide each line's route
+                dialog = page.get_by_role("dialog", name=f"Choose how to buy {r_seal}?")
+                with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith(f"/api/requisitions/{r_seal}/source")):
+                    dialog.locator(".btn-primary").click()
             d.sync()
             c.same(
-                "Find suppliers made a quotation request for the seals",
+                "choosing how to buy made a quotation request for the seals",
                 one("select count(*) from rfq where request_no = :n", n=r_seal),
                 1,
             )
+            # the buyer chooses how to buy the other approved requests in the same way (auto_source_requests is off)
+            block1.cli("source", slug)
+            block1.cli("order", slug)
             work()
             approval_title = f"Request {r_copper} approved"
             with d.step("production", "sees in the notifications that the copper wire request was approved") as page:
@@ -605,7 +621,7 @@ def _run(ctx: Any) -> Outcome:
             )
             belts_rfq, seal_rfq, copper_rfq = rfq_of.get(r_belts, ""), rfq_of.get(r_seal, ""), rfq_of.get(r_copper, "")
             contract = next(p for p in prices if p["item_code"] == "RM-03" and p["contract_code"])
-            contract_taxable = money(200 * Decimal(contract["price"]))
+            contract_taxable = money(BOUGHT["RM-03"] * Decimal(contract["price"]))
             # touchless (D35): the profile turns po.issue on, so a contract order the rule approves goes out with no buyer
             touchless_on = (PROFILE.get("autonomy") or {}).get("po.issue") == "auto"
             contract_alone = touchless_on and chain("po", contract_taxable) == "auto"
@@ -644,10 +660,10 @@ def _run(ctx: Any) -> Outcome:
                     page.wait_for_load_state("networkidle")
                 with d.step("buyer", f"sees {imp_po} marked Touchless, with why, and sent with no buyer") as page:
                     content = page.locator("#appContent")
-                    expect(content.locator(".page-header .pill", has_text="Touchless")).to_be_visible()
-                    expect(content).to_contain_text("Issued without a buyer")
-                    expect(content).to_contain_text("Touchless: issued and sent without a buyer")
-                    expect(content).to_contain_text("Sent to")
+                    expect(content).to_contain_text("Issued by")  # the header names who issued it: the system, not a buyer
+                    expect(content).to_contain_text("Autopilot")
+                    expect(content).to_contain_text("PO approval")
+                    expect(content).to_contain_text("Sent")
                     expect(page.locator("#poSend")).to_have_count(0)
             # D42 (block 5): the buyer confirms each new RFQ as buyer.md says, one from its page ("Confirm and send")
             # and the others together from the list ("Confirm and send selected")
@@ -659,8 +675,9 @@ def _run(ctx: Any) -> Outcome:
             with d.step("buyer", f"opens {belts_rfq} and clicks Confirm and send") as page:
                 d.go("buyer", f"rfqs/{belts_rfq}")
                 page.locator("#confirmOne").click()
-                page.locator("#confirmOneYes").click()  # the inline "Are you sure?" answer
-                expect(page.locator("#appContent")).to_contain_text("Sending confirmed")
+                dialog = page.get_by_role("dialog", name=f"Send {belts_rfq}?")  # the app's confirmation
+                with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/rfqs/confirm-send")):
+                    dialog.get_by_role("button", name="Confirm and send", exact=True).click()
             d.sync()
             work()
             with d.step(
@@ -668,11 +685,10 @@ def _run(ctx: Any) -> Outcome:
             ) as page:
                 d.go("buyer", "rfqs")
                 for rfq_no in (seal_rfq, copper_rfq):
-                    page.locator(f".sendPick[value='{rfq_no}']").check()
-                page.locator("#confirmSelected").click()
-                page.locator("#confirmSelectedYes").click()  # the inline "Are you sure?" answer
-                expect(page.locator(f".sendPick[value='{seal_rfq}']")).to_have_count(0)
-                expect(page.locator(f".sendPick[value='{copper_rfq}']")).to_have_count(0)
+                    page.locator(f'[data-row-key="{rfq_no}"] [data-check-row]').check()
+                page.locator("#confirmSelected").click()  # Send selected
+                with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/rfqs/confirm-send")):
+                    page.get_by_role("dialog").get_by_role("button", name="Confirm and send", exact=True).click()
             d.sync()
             work()
             invited = {
@@ -746,7 +762,7 @@ def _run(ctx: Any) -> Outcome:
                 d.go("buyer", f"rfqs/{belts_rfq}")
                 expect(page.locator("#appContent")).to_contain_text("Replies read from email")
                 reply_card = page.locator("#appContent .panel").filter(has=page.locator(".draftConfirm"))
-                expect(reply_card).to_contain_text("1 reply to look at")
+                expect(reply_card).to_contain_text("1 reply to check")
                 expect(reply_card.locator(".draftConfirm")).to_have_count(1)
             with d.step("buyer", "checks the reply against the email and confirms the quote") as page:
                 reply_card = page.locator("#appContent .panel").filter(has=page.locator(".draftConfirm"))
@@ -784,6 +800,7 @@ def _run(ctx: Any) -> Outcome:
                 "awarded",
             )
 
+            winners: dict[str, str] = {}
             for rfq_no, offers in ((seal_rfq, SEAL_QUOTES), (copper_rfq, COPPER_QUOTES)):
                 item = "RM-07" if rfq_no == seal_rfq else "RM-08"
                 for supplier, price in offers.items():
@@ -799,18 +816,20 @@ def _run(ctx: Any) -> Outcome:
                         row.locator(".qDisc").fill("0")
                         row.locator(".qGst").fill(str(rate(item)))
                         row.locator(".qDays").fill((TODAY + timedelta(days=7)).isoformat())  # delivery in 7 days, as a date
-                        page.locator("#saveQuote").click()
-                        expect(page.locator("#appContent")).to_contain_text("Quotes")
+                        with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith(f"/api/rfqs/{rfq_no}/quotes")):
+                            page.locator("#saveQuote").click()
+                        expect(page.locator("#quoteForm")).to_be_hidden()
                     d.sync()
                 cheapest = min(offers, key=lambda s: Decimal(offers[s]))
-                with d.step(
-                    "buyer",
-                    f"sees {suppliers[cheapest]['trade_name']} recommended (the lowest total cost) and clicks Award",
-                ) as page:
+                with d.step("buyer", "sees the recommended supplier and clicks Award") as page:
                     d.go("buyer", f"rfqs/{rfq_no}")
-                    expect(page.locator("#appContent tr", has_text="recommended")).to_contain_text(
-                        suppliers[cheapest]["trade_name"].split()[0]
-                    )
+                    expect(page.locator("#appContent")).to_contain_text("Recommended: ")
+                    shown = re.search(r"Recommended: ([^\n]+)", page.locator("#appContent").inner_text())
+                    # the seals rank on lowest total cost, the copper wire on the weighted score of the category's rule
+                    # (a rule version in the company's data): the screen says which supplier the rule picked
+                    winners[rfq_no] = next(s for s in offers if suppliers[s]["trade_name"] == shown.group(1).strip())  # type: ignore[union-attr]
+                    if rfq_no == seal_rfq:
+                        c.same("the seals' recommended supplier is the lowest quote", winners[rfq_no], cheapest)
                     page.locator("#awardSelected").click()  # the header's Award as selected: the recommended supplier is picked
                     page.locator(".rfq-award-dialog [data-confirm]").click()
                     expect(page.locator("#appContent")).to_contain_text("Awarded")
@@ -827,13 +846,12 @@ def _run(ctx: Any) -> Outcome:
             by_supplier: dict[str, list[str]] = {}
             for no, row in pos.items():
                 by_supplier.setdefault(row[1], []).append(no)
-            seal_winner = min(SEAL_QUOTES, key=lambda s: Decimal(SEAL_QUOTES[s]))
-            copper_winner = min(COPPER_QUOTES, key=lambda s: Decimal(COPPER_QUOTES[s]))
+            seal_winner, copper_winner = winners[seal_rfq], winners[copper_rfq]
             expected = {
-                contract["supplier_code"]: ("RM-03", Decimal(200), Decimal(contract["price"])),
+                contract["supplier_code"]: ("RM-03", BOUGHT["RM-03"], Decimal(contract["price"])),
                 belt_supplier: ("SP-01", belts_qty, Decimal(belt_price)),
-                seal_winner: ("RM-07", Decimal(120), Decimal(SEAL_QUOTES[seal_winner])),
-                copper_winner: ("RM-08", Decimal(120), Decimal(COPPER_QUOTES[copper_winner])),
+                seal_winner: ("RM-07", BOUGHT["RM-07"], Decimal(SEAL_QUOTES[seal_winner])),
+                copper_winner: ("RM-08", BOUGHT["RM-08"], Decimal(COPPER_QUOTES[copper_winner])),
             }
             c.same("one order per supplier awarded", sorted(by_supplier), sorted(expected))
             for supplier, (_item, qty, price) in expected.items():
@@ -858,13 +876,13 @@ def _run(ctx: Any) -> Outcome:
                 )
             for no in [n for n, row in pos.items() if row[2] == "submitted"]:
                 refused("buyer", "POST", f"/api/purchase-orders/{no}/approve", {})
-                with d.step("purchasemanager", f"opens My work: Orders waiting for my approval includes {no}") as page:
-                    d.go("purchasemanager", "my-work")
-                    expect(page.locator("#myWorkPane")).to_contain_text("Orders waiting for my approval")
-                    page.locator("#myWorkPane a", has_text=no).first.click()
+                with d.step("purchasemanager", f"opens Approvals: the order {no} is waiting for the purchase manager") as page:
+                    d.go("purchasemanager", "approvals")
+                    expect(page.locator("#appContent")).to_contain_text(no)
+                    d.go("purchasemanager", f"purchase-orders/{no}")
                     page.wait_for_load_state("networkidle")
                 with d.step("purchasemanager", f"checks {no} and clicks Approve") as page:
-                    expect(page.locator("#poPdf")).to_be_visible()
+                    expect(page.locator("#poApprove")).to_be_visible()  # the order is open for its approver (its PDF is in the More menu)
                     page.locator("#poApprove").click()
                     dialog = page.get_by_role("dialog").filter(has_text="Approve the order to")  # the app's confirmation
                     dialog.get_by_role("button", name="Confirm", exact=True).click()
@@ -879,7 +897,7 @@ def _run(ctx: Any) -> Outcome:
             pdf = demo_ui.api("GET", f"/api/purchase-orders/{next(iter(pos))}/pdf", token("buyer"))
             c.true("the order document is a real PDF", pdf.status_code == 200 and pdf.content[:4] == b"%PDF")
             seal_po = by_supplier[seal_winner][0]
-            new_date = TODAY + timedelta(days=9)
+            new_date = TODAY + timedelta(days=10)
 
             def order_link(no: str) -> str:
                 mail = next(m for m in reversed(supplier_mails(subject=no)) if "/supplier/" in m["body"])
@@ -945,7 +963,7 @@ def _run(ctx: Any) -> Outcome:
                     dialog.locator("[name=delivery_on-1]").fill(f"{new_date.day} {new_date:%b %Y}")
                     dialog.locator("[name=reason]").fill("The seals are in our next lot")
                     dialog.get_by_role("button", name="Send", exact=True).click()
-                    expect(page.locator("body")).to_contain_text(re.compile("Change sent|Asked for a change"))
+                    expect(page.locator("body")).to_contain_text(re.compile("Change sent|Already asked for a change"))
                 d.sync()
                 c.same(
                     "the change waits for the buyer: the order is unchanged",
@@ -955,11 +973,10 @@ def _run(ctx: Any) -> Outcome:
                 with d.step("buyer", f"opens {no}: Supplier's answer shows the new date; clicks Accept") as page:
                     d.go("buyer", f"purchase-orders/{no}")
                     box = page.locator("#poAnswerBox")
-                    expect(box).to_contain_text("Supplier's answer")
+                    expect(box).to_contain_text("Supplier's change")  # the card sits above the tabs while a change waits
                     expect(box).to_contain_text(f"{new_date:%d %b %Y}")
-                    page.locator("#poTabs-tab-supplier").click()  # the change waits on its own tab
-                    box.locator(".chg-yes").first.click()
-                    expect(page.locator("#poAnswerBox")).to_contain_text("Made version 2")
+                    with page.expect_response(lambda r: r.request.method == "POST" and "/api/supplier-changes/" in r.url):
+                        box.locator(".chg-yes").first.click()
                 d.mark(8)
                 d.sync()
                 c.same(
@@ -980,21 +997,15 @@ def _run(ctx: Any) -> Outcome:
                 if contract_alone and no == imp_po:  # sent with no buyer; the buyer only records the acknowledgement
                     with d.step("buyer", f"opens the touchless order {no}, already sent to the supplier") as page:
                         d.go("buyer", f"purchase-orders/{no}")
-                        expect(page.locator("#appContent")).to_contain_text("Sent to")
+                        expect(page.locator("#appContent")).to_contain_text("Sent")
                         expect(page.locator("#poSend")).to_have_count(0)
                 else:
-                    with d.step(
-                        "buyer", f"opens My work: Approved orders to send includes {no}; clicks Send to supplier"
-                    ) as page:
-                        d.go("buyer", "my-work")
-                        expect(page.locator("#myWorkPane")).to_contain_text("Approved orders to send to the supplier")
-                        page.locator("#myWorkPane a", has_text=no).first.click()
-                        page.wait_for_load_state("networkidle")
-                        page.locator("#poSend").click()
-                        dialog = page.get_by_role("dialog").filter(has_text="to the supplier?")  # the app's confirmation
-                        dialog.get_by_role("button", name="Confirm", exact=True).click()
-                        expect(page.locator("#appContent")).to_contain_text(re.compile("Sent|Waiting for supplier"))
+                    # po_send_requires_confirmation is false: an approved order goes to the supplier by itself (the send job)
+                    with d.step("buyer", f"opens the approved order {no}: it is being sent to the supplier") as page:
+                        d.go("buyer", f"purchase-orders/{no}")
+                        expect(page.locator("#appContent")).to_contain_text(re.compile("Sending to supplier|Sent"))
                 d.sync()
+                work()
                 promised = TODAY + timedelta(days=6)
                 if no in (imp_po, seal_po):  # step 8: these two suppliers answer through the link in their order email
                     supplier_answers(no, promised)
@@ -1055,22 +1066,22 @@ def _run(ctx: Any) -> Outcome:
                             {"challan": "X", "lines": [{"line_no": 1, "qty_received": "1"}]},
                         )
                     if po == imp_po:
-                        receive(po, [Decimal(120)], "DC/2611/0001")
+                        receive(po, [first_delivery()], "DC/2611/0001")
                         c.same(
-                            "after 120 of 200 the order is still open for the rest",
+                            f"after {first_delivery()} of {BOUGHT['RM-03']} the order is still open for the rest",
                             q("select status from po where no = :n", n=po)[0][0],
                             "part_received",
                         )
                         c.same(
-                            "stock of the impellers: what the books had plus the 120 that arrived",
+                            "stock of the impellers: what the books had plus the first delivery that arrived",
                             Decimal(q("select on_hand from stock_level where item_code = 'RM-03'")[0][0]),
-                            on_hand["RM-03"] + 120,
+                            on_hand["RM-03"] + first_delivery(),
                         )
                         with d.step("buyer", "is told in the app that part of the goods arrived") as page:
                             d.go("buyer", "my-work")
                             page.locator("#notificationBellBtn").click()
                             expect(page.locator(".notif-row", has_text=f"Goods arrived for {po}").first).to_be_visible()
-                        receive(po, [Decimal(80)], "DC/2611/0002")
+                        receive(po, [BOUGHT["RM-03"] - first_delivery()], "DC/2611/0002")
                     else:
                         receive(po, [Decimal(r[0]) for r in lines], f"DC/2611/{po[-4:]}")
                     if po == seal_po:
@@ -1095,8 +1106,9 @@ def _run(ctx: Any) -> Outcome:
                         d.mark(9)
                         d.sync()
                     c.same(f"{po} is fully received", q("select status from po where no = :n", n=po)[0][0], "received")
-            with d.step("production", "is told in the app that the goods for their request arrived") as page:
-                d.go("production", "my-work")
+            # the shortfall requests the store check raised are in Operations' name (the system's requester), who is told
+            with d.step("operations", "is told in the app that the goods for the requests it raised arrived") as page:
+                d.go("operations", "my-work")
                 page.locator("#notificationBellBtn").click()
                 page.wait_for_timeout(800)
                 expect(page.locator(".notif-row", has_text=re.compile(r"Goods arrived for")).first).to_be_visible()
@@ -1188,10 +1200,10 @@ def _run(ctx: Any) -> Outcome:
                     expect(page.locator("#appContent")).to_contain_text("Taxable")
                 d.sync()
 
-            type_invoice(contract["supplier_code"], imp_po, "DC/2611/0207", Decimal(200), Decimal(contract["price"]))
+            type_invoice(contract["supplier_code"], imp_po, "DC/2611/0207", BOUGHT["RM-03"], Decimal(contract["price"]))
             type_invoice(belt_supplier, by_supplier[belt_supplier][0], "WIS/2611/0031", belts_qty, Decimal(belt_price))
             markup = (Decimal(SEAL_QUOTES[seal_winner]) * Decimal("1.12")).quantize(CENT)
-            type_invoice(seal_winner, seal_po, "GBS/2611/0418", Decimal(120), markup)
+            type_invoice(seal_winner, seal_po, "GBS/2611/0418", BOUGHT["RM-07"], markup)
             inv_rows = {
                 r[1]: r for r in q("select no, supplier_code, status, entered_by, due_date from invoice order by no")
             }
@@ -1557,7 +1569,7 @@ def small_suppliers(
         "finance", "opens Reconciliation, Small suppliers: the micro supplier's invoice and its legal deadline"
     ) as page:
         d.go("finance", "reconciliation")
-        page.locator("#recTabs .tab[data-tab=msme]").click()
+        page.get_by_role("tab", name=re.compile(r"^Small supplier payments")).click()
         for no, deadline in deadlines:
             left = (deadline - PAY_DAY).days
             expect(page.locator("#msmeBox tr", has_text=no)).to_contain_text(
@@ -1595,44 +1607,42 @@ def reconcile(
     with d.step(
         "finance", f"opens Reconciliation, Order trace; traces {imp_po} from the request to the payment"
     ) as page:
-        d.go("finance", "reconciliation")
-        page.locator("#recTabs .tab[data-tab=trace]").click()
+        d.go("finance", "reconciliation/trace")  # tracing one document has its own page
         page.locator("#traceNo").fill(imp_po)
         page.locator("#traceGo").click()
         box = page.locator("#traceBox")
-        expect(box).to_contain_text(f"Order trace · {imp_po}")
-        for title in ("Purchase requests", "Purchase orders", "Goods receipts", "Invoices", "Payments"):
-            expect(box).to_contain_text(title)
-        for no in (r_imp, imp_po, *receipts, imp_inv, imp_pay[0]):
+        expect(box).to_contain_text(imp_po)
+        expect(box).to_contain_text("Restricted")  # Finance does not read the purchase request itself
+        for no in (imp_po, *receipts, imp_inv, imp_pay[0]):
             expect(box).to_contain_text(no)
     d.keep(13, "order trace")
     chain = demo_ui.api("GET", f"/api/trace/{imp_po}", token("finance")).json()
+    traced = {s["stage"]: [i["no"] for i in s["items"] if i.get("no")] for s in chain["stages"]}  # the request is restricted
+    wanted_stages = {
+        **({"material_request": mrs} if mrs else {}),  # the trace runs both ways (A11.6): the stock request that asked
+        "request": [],
+        "po": [imp_po],
+        "goods_receipt": receipts,
+        "invoice": [imp_inv],
+        "payment": [imp_pay[0]],
+    }
     c.same(
-        f"the trace of {imp_po}: its request, the order, both deliveries, the invoice and the payment",
-        {s["stage"]: [i["no"] for i in s["items"]] for s in chain["stages"]},
-        {
-            **(
-                {"material_request": mrs} if mrs else {}
-            ),  # the trace runs both ways (A11.6): the stock request that asked
-            "request": [r_imp],
-            "po": [imp_po],
-            "goods_receipt": receipts,
-            "invoice": [imp_inv],
-            "payment": [imp_pay[0]],
-        },
+        f"the trace of {imp_po}: its request (restricted), the order, both deliveries, the invoice and the payment "
+        "(the trace also names the approval, the acknowledgement and the run)",
+        {k: traced.get(k) for k in wanted_stages},
+        wanted_stages,
     )
-    c.same("the contract order came in two deliveries (120, then 80)", len(receipts), 2)
+    c.same("the contract order came in two deliveries", len(receipts), 2)
 
     # received not invoiced: everything was invoiced at the order price but the seals, invoiced 12% above it
     seal_price = min(Decimal(v) for v in SEAL_QUOTES.values())
-    extra = money(120 * markup) - money(120 * seal_price)
+    extra = money(BOUGHT["RM-07"] * markup) - money(BOUGHT["RM-07"] * seal_price)
     with d.step(
         "ap", f"opens Reconciliation, Received not invoiced as of {PAY_DAY:%d %b %Y}: only the seals' price difference"
     ) as page:
         d.go("ap", "reconciliation")
+        page.get_by_role("tab", name=re.compile(r"^Goods vs invoices")).click()  # as of the business day, which is PAY_DAY
         expect(page.locator("#grniBox")).not_to_contain_text("Loading")
-        page.locator("#grniDate").fill(PAY_DAY.isoformat())
-        page.locator("#grniGo").click()
         rows = page.locator("#grniBox tr[data-po]")
         expect(rows).to_have_count(1)
         expect(rows.first).to_contain_text(seal_po)
@@ -1660,7 +1670,7 @@ def reconcile(
     )
 
     # the impeller supplier's statement: our invoice with freight we never booked, and our payment
-    taxable = money(200 * Decimal(contract["price"]))
+    taxable = money(BOUGHT["RM-03"] * Decimal(contract["price"]))
     gst = money(taxable * rate("RM-03") / 100) if inter else 2 * money(taxable * rate("RM-03") / 200)
     ours = taxable + gst
     utr = str(q("select utr from payment where no = :n", n=imp_pay[0])[0][0])
@@ -1671,7 +1681,7 @@ def reconcile(
     invoice_on = max(TODAY, live_day)
     statement.write_text(
         "date,type,document_no,amount,reference\n"
-        f"{invoice_on},invoice,DC/2611/0207,{ours + STATEMENT_EXTRA},Impellers 200 nos and freight\n"
+        f"{invoice_on},invoice,DC/2611/0207,{ours + STATEMENT_EXTRA},Impellers {BOUGHT['RM-03']:f} nos and freight\n"
         f"{PAY_DAY},payment,{utr},{money(imp_pay[2])},NEFT {utr}\n",
         encoding="utf-8",
     )
@@ -1697,7 +1707,7 @@ def reconcile(
     )
     found = demo_ui.api("GET", f"/api/reconciliation/vendor-statements/{kept[0]['id']}", token("ap")).json()
     c.same(
-        f"the invoice on it: ours {ours} (200 at {contract['price']} plus GST), the difference the planted {STATEMENT_EXTRA}",
+        f"the invoice on it: ours {ours} ({BOUGHT['RM-03']} at {contract['price']} plus GST), the difference the planted {STATEMENT_EXTRA}",
         [
             (x["our_ref"], Decimal(x["our_amount"]), Decimal(x["difference"]))
             for x in found["results"]
