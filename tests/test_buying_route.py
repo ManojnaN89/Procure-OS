@@ -553,7 +553,7 @@ def test_a_direct_buy_agreed_after_its_supplier_was_blocked_makes_no_order(shop:
     shop.execute(text("update supplier set status = 'blocked' where code = 'S2'"))  # blocked while it waited
     shop.commit()
 
-    with pytest.raises(permissions.PermissionDenied, match="S2 is blocked"):
+    with pytest.raises(proposals.StaleError, match="S2 is blocked"):
         proposals.approve(shop, pid, people["procurement"])
 
     shop.rollback()
@@ -562,6 +562,33 @@ def test_a_direct_buy_agreed_after_its_supplier_was_blocked_makes_no_order(shop:
     assert (
         shop.execute(text("select count(*) from audit_event where action = 'sourcing.direct_agreed'")).scalar_one() == 0
     )
+
+
+def test_blocking_a_supplier_closes_its_pending_direct_buy_and_hands_the_line_back_to_the_buyer(
+    shop: Session,
+) -> None:
+    people = _logins(shop)
+    route.mark_single_source(shop, ADMIN, "A", "S2", "Only Bravo makes this bearing")
+    _price(shop, "S2", "A", "100", contract=None)
+    big = _ask(shop, "R-32", [("A", "251", None)])
+    (pid,) = _source(shop, big, dispatch=False).proposals
+    payload = {"request_no": big, "line_no": 1}
+
+    got = supplier_status._apply(shop, {"supplier": "S2", "to": "blocked", "reason": "fraud alert"}, ADMIN)
+
+    assert got["closed_proposals"] == [pid]
+    status = shop.execute(text("select status from proposal where id = :i"), {"i": pid}).scalar_one()
+    assert status != "pending"  # closed through the proposals helper, which audits it
+    assert shop.execute(text("select count(*) from audit_event where entity = 'proposal' and entity_id = :i "
+                             "and action like 'proposal.%'"), {"i": str(pid)}).scalar_one() >= 1  # fmt: skip
+    assert (
+        shop.execute(text("select method from sourcing_decision where request_no = :n"), {"n": big}).scalar_one()
+        == "manual"
+    )
+    tasks_ = shop.execute(text("select assignee, payload from task where kind = 'source_again'")).all()
+    assert len(tasks_) == 1 and tasks_[0][0] == people["buyer"] and tasks_[0][1]["lines"] == [[big, 1]]
+    with pytest.raises(proposals.StaleError, match="S2 is blocked"):  # asked again directly, the guard says stale
+        proposals.GUARDS["sourcing.agree_direct"](shop, payload, ADMIN)
 
 
 def test_blocking_a_supplier_lists_its_open_orders_in_a_task_for_the_buyer(shop: Session) -> None:

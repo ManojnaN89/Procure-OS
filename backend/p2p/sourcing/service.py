@@ -1069,7 +1069,8 @@ def _direct_supplier_usable(db: Session, payload: dict[str, Any], actor: Actor) 
         {"n": payload["request_no"], "l": int(payload["line_no"])},
     ).scalar()
     if supplier and (problem := route.Router(db, business_today()).supplier_problem(str(supplier))):
-        raise route.RouteError(f"{problem}: the line cannot be bought directly; the buyer sources it another way")
+        # stale, not a plain refusal: the proposal stays in the lists and approving it is refused
+        raise proposals.StaleError(f"{problem}: the line cannot be bought directly; the buyer sources it another way")
 
 
 @proposals.executor("sourcing.agree_direct")
