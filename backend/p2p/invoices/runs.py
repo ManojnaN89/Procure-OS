@@ -1737,6 +1737,90 @@ def generate_file(db: Session, run_no: str, user_id: int) -> str:
     return text_
 
 
+CANCEL_FILE = "payment_run.cancel_file"
+
+
+def _file_cancel_problem(db: Session, run: dict[str, Any]) -> str | None:
+    """Why this run's file cannot be taken back, or None: only while the bank has been told of no payment in it."""
+    if run["status"] != "file_generated":
+        return f"{run['no']} is {run['status']}; only a run with a bank file made can have its file taken back"
+    states = db.execute(
+        text("select status from payment where run_no = :r and amount > 0"), {"r": run["no"]}
+    ).scalars().all()  # fmt: skip
+    started = sorted({str(s) for s in states if s != "in_file"})
+    if started:
+        return (
+            f"{run['no']} has payments already {', '.join(started)}: a file is taken back only before any is recorded"
+        )
+    return None
+
+
+def request_cancel_file(db: Session, run_no: str, reason: str, user_id: int, *, tenant: str | None = None) -> int:
+    """Ask for a bank file to be taken back (it was wrong, never sent or refused by the bank). The file may already have
+    reached the bank, so a second person decides (rule 5); the payments then wait in the approved run again."""
+    if not reason.strip():
+        raise InvoiceError("a reason is needed")
+    run = db.execute(text("select * from payment_run where no = :r"), {"r": run_no}).mappings().first()
+    if run is None:
+        raise InvoiceError(f"{run_no} does not exist")
+    if problem := _file_cancel_problem(db, dict(run)):
+        raise InvoiceError(problem)
+    if db.execute(
+        text("select 1 from proposal where action = :a and status = 'pending' and payload->>'run_no' = :r"),
+        {"a": CANCEL_FILE, "r": run_no},
+    ).first():
+        raise InvoiceError(f"taking back the file of {run_no} is already waiting for approval")
+    late = (
+        " After the run date it can no longer be filed again and will lapse."
+        if business_today() > run["run_date"]
+        else ""
+    )
+    return proposals.propose(
+        db,
+        user(user_id),
+        action=CANCEL_FILE,
+        summary=f"Take back the bank file of {run_no} ({format_inr(D(run['total']))}): {reason.strip()}.{late}",
+        payload={
+            "run_no": run_no,
+            "reason": reason.strip(),
+            "asked_by": str(user_id),
+            **({"tenant": tenant} if tenant else {}),
+        },
+        required_permission="payment.approve",
+        risk="high",
+    )
+
+
+@proposals.executor(CANCEL_FILE)
+def _cancel_file(db: Session, payload: dict[str, Any], actor: Actor) -> dict[str, Any]:
+    """Re-check under the run's lock, then take the file back: the run is approved again with no file."""
+    run_no = str(payload["run_no"])
+    run = db.execute(text("select * from payment_run where no = :r for update"), {"r": run_no}).mappings().first()
+    if run is None:
+        raise InvoiceError(f"{run_no} does not exist")
+    if problem := _file_cancel_problem(db, dict(run)):
+        raise InvoiceError(problem)
+    db.execute(text("update payment set status = 'planned' where run_no = :r and status = 'in_file'"), {"r": run_no})
+    db.execute(
+        text("update payment_run set status = 'approved', file_text = null, file_hash = null where no = :r"),
+        {"r": run_no},
+    )
+    audit.record(
+        db, actor, "payment_run.cancel_file", "payment_run", run_no,
+        before={"status": "file_generated", "file_hash": run["file_hash"]}, after={"status": "approved"},
+        reason=str(payload.get("reason") or ""),
+    )  # fmt: skip
+    return {"run": run_no, "status": "approved"}
+
+
+@proposals.guard(CANCEL_FILE)
+def _check_cancel_file(db: Session, payload: dict[str, Any], actor: Actor) -> None:
+    if actor.kind != "user":
+        raise permissions.PermissionDenied("only a person approves taking back a bank file")
+    if str(payload.get("asked_by") or "") == actor.id:
+        raise permissions.PermissionDenied("segregation of duties: the person who asked cannot also approve it")
+
+
 def run_page(db: Session, run_no: str) -> dict[str, Any]:
     """The run's steps and whether the caller may decide the current one."""
     run = db.execute(text("select * from payment_run where no = :n"), {"n": run_no}).mappings().first()
