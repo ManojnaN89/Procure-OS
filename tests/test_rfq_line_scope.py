@@ -2,6 +2,7 @@
 source for the item); a supplier with nothing for any line is asked for all of them."""
 
 import io
+from decimal import Decimal
 from types import SimpleNamespace
 
 import openpyxl
@@ -14,11 +15,12 @@ from p2p.formulas.calendar import business_now
 from p2p.formulas.sourcing import line_scope
 from p2p.main import app
 from p2p.orders import quotes
-from p2p.platform import users
+from p2p.platform import sod, users
 from p2p.sourcing import line_scope as scope
 from p2p.sourcing import replies, rfq_document, service
 from p2p.suppliers import portal, portal_quotes
 
+D = Decimal
 client = TestClient(app)
 
 
@@ -144,3 +146,24 @@ def test_the_rfq_page_says_what_each_supplier_was_asked_for(db: Session, outbox:
                      "S4": None}  # fmt: skip
     assert page["comparison"]["asked"] == {"S2": [2], "S3": [1]}
     assert quotes.comparison(db, rfq, TODAY).asked == {"S2": [2], "S3": [1]}
+
+
+def test_a_price_for_a_line_the_supplier_was_not_asked_is_shown_but_never_ranked_or_recommended(
+    db: Session, outbox: Outbox
+) -> None:
+    _auto_send(db)
+    rfq = _three_lines(db)  # S2 is asked for line 2 (the seal) only
+    asked = quotes.QuoteLineInput(rfq_line_no=2, unit_price=D("70"), gst_rate=D("18"), delivery_days=5)
+    extra = quotes.QuoteLineInput(rfq_line_no=1, unit_price=D("10"), gst_rate=D("18"), delivery_days=5)
+    quotes.enter_quote(
+        db, rfq, quotes.QuoteInput(supplier_code="S2", lines=[asked, extra]), sod.user(1)
+    )  # a typed quote is accepted, as before
+
+    page = quotes.comparison(db, rfq, TODAY)
+
+    seal, bearing = page.lines[1], page.lines[0]
+    assert [o.supplier_code for o in seal.offers] == ["S2"] and seal.recommended == "S2"  # the line it was asked
+    (unasked,) = bearing.offers
+    assert unasked.supplier_code == "S2" and not unasked.compliant and unasked.rank is None
+    assert "not asked to quote this line" in (unasked.why_not or "")
+    assert bearing.recommended is None and bearing.qualifying == 0  # its price does not count for the asked lines

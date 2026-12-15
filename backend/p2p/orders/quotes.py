@@ -53,7 +53,7 @@ from p2p.orders import award_plan, selection_rule, short_award, small_decisions
 from p2p.platform import audit, input_policy, proposals, small_rules, task_lifecycle, tasks, worker
 from p2p.platform.read_memo import remembered
 from p2p.platform.sod import Actor
-from p2p.sourcing import documents, mrp_shares, price_history, price_review
+from p2p.sourcing import documents, line_scope, mrp_shares, price_history, price_review
 from p2p.suppliers import scoring
 
 AWARD_DECISION = "rfq.award"
@@ -1119,6 +1119,7 @@ def comparison(
     vendors = _VendorScores(db, as_of)
     standing = {q["supplier_code"]: prospects.counts_as_checked(db, q["supplier_code"]) for q in quotes}
     linked = _flag_links(db, list(standing))
+    scope = {str(q["supplier_code"]): line_scope.asked(db, rfq_no, str(q["supplier_code"])) for q in quotes}
     per_line: dict[int, list[Offer]] = {}
     of_quote: dict[str, list[Offer]] = defaultdict(list)  # a quote's offers, in line order
     line_of: dict[int, dict[str, Any]] = {}  # an offer (by id) to its RFQ line
@@ -1180,6 +1181,13 @@ def comparison(
                         "Delivery date supported", False, "the quoted delivery date is outside the supported calendar"
                     )
                 )
+            allowed = scope[q["supplier_code"]]
+            if allowed is not None and line["line_no"] not in allowed:
+                # a price for a line the supplier was not asked for is kept as information and never ranked (as SAP
+                # and Coupa keep an unsolicited bid line): the buyer can ask for it on a new round
+                reason = "not asked to quote this line; the price is shown for information"
+                offer.flags.append(reason)
+                offer.checks.append(sel.MustHaveCheck("Asked for this line", False, reason))
             if offer.flags and offer.why_not is None:  # dropped for a must-have: say which, beside the "dropped" rank
                 offer.why_not = "; ".join(offer.flags)
             offers.append(offer)
