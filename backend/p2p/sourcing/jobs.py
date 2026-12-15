@@ -31,6 +31,7 @@ def _run(ctx: worker.JobContext) -> None:
             autopilot_buying.advance_buying(
                 db, ctx.tenant, str(ctx.payload["request_no"]), now=ctx.now, attempt_key=f"job:{ctx.id}"
             )
+            db.commit()  # keep whatever buying left open; a failure above leaves the Session to roll back
         except service.SourcingError as exc:
             # not approved (any more) or gone: nothing to do, and trying again later would not change that
             db.rollback()
