@@ -1320,12 +1320,14 @@ def comparison(
     plans: sel.AwardPlans | None = None
     plan_applied = False
     planned = award_plan.open_lines(result_lines)
-    if walk_aways is not None and rule.method == "total_cost" and planned:
+    if walk_aways is not None and planned:
         already = {s for x in result_lines if x.awarded for s, _ in x.awarded_parts}
-        items = award_plan.items_of(planned, split_inputs, walk)
+        weighted = rule.method == "weighted"
+        items = award_plan.items_of(planned, split_inputs, walk, weighted=weighted)
         plans = sel.plan_award(
             items, terms, min_saving_pct=rule.split_min_saving_pct, max_suppliers=rule.max_suppliers, already=already,
             names={q["supplier_code"]: q["supplier_name"] for q in quotes},
+            weights=rule.weights if weighted else None,
         )  # fmt: skip
         plan_applied = award_plan.apply(planned, plans, items, terms, already, rule)
     limit_note = (
@@ -1958,7 +1960,12 @@ def award(
         )  # fmt: skip
         too_few = [f"too few counting quotes ({'; '.join(short)}; {agreement})"] if agreement else []
         return AwardResult(
-            rfq_no, {}, overridden, False, proposal_id=pid, why="Waiting for the Manager: " + "; ".join(manager_always + too_few)
+            rfq_no,
+            {},
+            overridden,
+            False,
+            proposal_id=pid,
+            why="Waiting for the Manager: " + "; ".join(manager_always + too_few),
         )
     if rfq[2] == "period":  # the band's approver decides; no order is made from a period award
         from p2p.sourcing import award_approval  # noqa: PLC0415 - sourcing builds on orders

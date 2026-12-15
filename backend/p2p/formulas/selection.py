@@ -6,7 +6,7 @@ Plain comparisons and arithmetic on the numbers in the quotes and our own record
 """
 
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
 from itertools import combinations
@@ -598,6 +598,18 @@ def cover_within(
 
 
 @dataclass(frozen=True)
+class OfferMarks:
+    """How the weighted rule marked one offer on its item: its place in the rule's order (0 is best) and the parts of its
+    score besides the price, each 0 to 1. An offer the rule did not score (part of the quantity) has none."""
+
+    supplier_code: str
+    rank: int
+    delivery: Decimal
+    quality: Decimal
+    terms: Decimal
+
+
+@dataclass(frozen=True)
 class PlanItem:
     """One open item of the RFQ: what is needed, who offered it, and the most we will pay a unit (None: no limit)."""
 
@@ -606,6 +618,7 @@ class PlanItem:
     qty: Decimal
     offers: tuple[SplitOffer, ...]  # the offers that count; a SplitOffer's own `fixed` is not used here
     walk_away: Decimal | None = None
+    marks: tuple["OfferMarks", ...] = ()  # the weighted rule's marks for the offers it scored (empty: total cost)
 
     def allowed(self, offer: SplitOffer) -> bool:
         """Inside the walk-away: the quoted price a unit, before freight and GST; exactly at the walk-away is allowed."""
@@ -641,6 +654,7 @@ class PlanPart:
 class AwardPlan:
     parts: tuple[PlanPart, ...]
     fixed: tuple[tuple[str, Decimal], ...]  # each supplier used, and the charges counted once for its order
+    score: Decimal | None = None  # 0 to 100, only for the weighted rule (`plan_score`)
 
     @property
     def suppliers(self) -> tuple[str, ...]:
@@ -660,6 +674,11 @@ class AwardPlan:
 
     def of_item(self, key: int) -> list[tuple[str, Decimal]]:
         return [(p.supplier_code, p.qty) for p in self.parts if p.item == key]
+
+    @property
+    def assignment(self) -> frozenset[tuple[int, str, Decimal]]:
+        """Who gets what, whatever the order of the parts."""
+        return frozenset((p.item, p.supplier_code, p.qty) for p in self.parts)
 
     def of_supplier(self, code: str) -> Decimal:
         """What the order to this supplier comes to: its goods and its charges."""
@@ -729,15 +748,27 @@ def _plan_part(item: PlanItem, offer: SplitOffer, qty: Decimal) -> PlanPart:
 
 
 def _allocate(
-    items: Sequence[PlanItem], terms: Mapping[str, SupplierTerms], members: Collection[str], already: Collection[str]
+    items: Sequence[PlanItem],
+    terms: Mapping[str, SupplierTerms],
+    members: Collection[str],
+    already: Collection[str],
+    *,
+    by_rule: bool = True,
 ) -> AwardPlan | None:
-    """Every item from these suppliers, each at its lowest price a unit (an all-or-none supplier first, taking what it
-    offered), cheapest first up to what each offers. None when an item cannot be covered or a condition breaks."""
+    """Every item from these suppliers (an all-or-none supplier first, taking what it offered), each item by the weighted
+    rule's order when it has one (`by_rule`) and otherwise at its lowest price a unit, cheapest first up to what each
+    offers. None when an item cannot be covered or a condition breaks."""
     parts: list[PlanPart] = []
     for item in items:
         left = item.qty
         mine = [o for o in item.usable() if o.supplier_code in members]
-        mine.sort(key=lambda o: (not terms.get(o.supplier_code, SupplierTerms("")).all_or_none, *_unit_cost(o)))
+        place = {m.supplier_code: m.rank for m in item.marks} if by_rule else {}
+        mine.sort(
+            key=lambda o: (
+                not terms.get(o.supplier_code, SupplierTerms("")).all_or_none, place.get(o.supplier_code, len(place)),
+                *_unit_cost(o),
+            )
+        )  # fmt: skip
         for o in mine:
             take = left if o.available is None else min(left, o.available)
             if take <= 0 or (o.moq is not None and take < o.moq):
@@ -807,6 +838,27 @@ def _words(plan: AwardPlan, items: Sequence[PlanItem], names: Mapping[str, str])
     return ", ".join(out)
 
 
+def plan_score(plan: AwardPlan, items: Sequence[PlanItem], weights: Weights, cheapest_total: Decimal) -> Decimal:
+    """The weighted rule's score of a whole plan, 0 to 100: its price part is the cheapest plan's total over this one's
+    (freight and the other charges counted once for each supplier), the other parts the averages of the marks of the
+    offers it uses, each weighed by the goods it takes from that offer. An offer the rule did not score marks 0."""
+    marks = {(i.key, m.supplier_code): m for i in items for m in i.marks}
+    value = sum((p.value for p in plan.parts), D(0))
+
+    def mark(part: str) -> Decimal:
+        got = [
+            (p.value, getattr(marks[(p.item, p.supplier_code)], part) if (p.item, p.supplier_code) in marks else D(0))
+            for p in plan.parts
+        ]
+        if value <= 0:
+            return sum((m for _, m in got), D(0)) / len(got) if got else D(0)
+        return sum((v * m for v, m in got), D(0)) / value
+
+    return weighted_score(
+        weights, price_score(cheapest_total, plan.total), mark("delivery"), mark("quality"), mark("terms")
+    )
+
+
 def plan_award(
     items: Sequence[PlanItem],
     terms: Mapping[str, SupplierTerms],
@@ -815,11 +867,16 @@ def plan_award(
     max_suppliers: int = MAX_SUPPLIERS,
     already: Collection[str] = (),
     names: Mapping[str, str] | None = None,
+    weights: Weights | None = None,
 ) -> AwardPlans:
     """The plan for every open item of an RFQ. The best single supplier and the best mix (two or more, at most
     `max_suppliers`, those `already` awarded counted among them) are found over every set of suppliers; the single one
     is recommended unless the mix saves at least `min_saving_pct` percent of it (exactly the percent counts), or no one
-    supplier can supply everything, in which case the mix is. Cheapest first, then fewer suppliers, then by code."""
+    supplier can supply everything, in which case the mix is. Cheapest first, then fewer suppliers, then by code.
+
+    With `weights` (the weighted rule) each item goes to the offers its rule ranks first, every plan is scored
+    (`plan_score`), and the best score wins in place of the lowest cost: the best single plan, the best mix, and of the
+    two the one that scores more (a tie goes to the fewer orders, then the lower total). The cost totals are the same."""
     names = names or {}
 
     def who(code: str) -> str:
@@ -832,43 +889,75 @@ def plan_award(
         return AwardPlans(None, None, None, None, why, unsupplied)
     pool = [c for c in _pool(items, terms) if c not in already]
     room = max_suppliers - len(set(already))
-    single: AwardPlan | None = None
-    mix: AwardPlan | None = None
-
-    def order(p: AwardPlan) -> tuple[Decimal, int, tuple[str, ...]]:
-        return p.total, p.orders, p.suppliers
-
+    found: list[AwardPlan] = []
+    cheapest_total: Decimal | None = None  # by price alone, the reference of the weighted price part
     for size in range(0 if already else 1, min(len(pool), room) + 1):
         for extra in combinations(pool, size):
-            plan = _allocate(items, terms, [*already, *extra], already)
+            members = [*already, *extra]
+            if weights is not None and (cost := _allocate(items, terms, members, already, by_rule=False)):
+                cheapest_total = cost.total if cheapest_total is None else min(cheapest_total, cost.total)
+            plan = _allocate(items, terms, members, already)
             if plan is None or not set(extra) <= set(plan.suppliers):
                 continue  # a member given nothing: the smaller set is that plan
-            if plan.orders == 1:
-                single = plan if single is None or order(plan) < order(single) else single
-            elif plan.orders > 1:
-                mix = plan if mix is None or order(plan) < order(mix) else mix
+            found.append(plan)
+    if weights is not None and cheapest_total is not None:
+        found = [replace(p, score=plan_score(p, items, weights, cheapest_total)) for p in found]
+
+    def order(p: AwardPlan) -> tuple[Decimal, int, Decimal, tuple[str, ...]]:
+        if p.score is not None:
+            return -p.score, p.orders, p.total, p.suppliers
+        return p.total, p.orders, D(0), p.suppliers
+
+    single = min((p for p in found if p.orders == 1), key=order, default=None)
+    mix = min((p for p in found if p.orders > 1), key=order, default=None)
     winners = {min(i.usable(), key=lambda o: (*_unit_cost(o), o.supplier_code)).supplier_code for i in items}
-    cheapest = _allocate(items, terms, winners, already)
+    cheapest = _allocate(items, terms, winners, already, by_rule=False)
     if single is None and mix is None:
         return AwardPlans(None, None, cheapest, None, (
             f"No plan: no set of at most {count(max_suppliers, 'supplier')} covers every item inside its walk-away "
             "and the suppliers' conditions"), ())  # fmt: skip
     saving = single.total - mix.total if single is not None and mix is not None else D(0)
     pct = (saving * 100 / single.total).quantize(D("0.01"), rounding=ROUND_DOWN) if single is not None and single.total > 0 and saving > 0 else D(0)  # fmt: skip
-    take_mix = mix is not None and (single is None or (saving > 0 and saving * 100 >= single.total * min_saving_pct))
+    if weights is not None:
+        take_mix = mix is not None and (single is None or order(mix) < order(single))
+    else:
+        take_mix = mix is not None and (
+            single is None or (saving > 0 and saving * 100 >= single.total * min_saving_pct)
+        )
     chosen = mix if take_mix else single
     assert chosen is not None
-    rule = f"{format_qty(min_saving_pct)}% the rule asks"
+    reason = _plan_reason(chosen, single, mix, items, names, take_mix, saving, pct, min_saving_pct, weights is not None)
+    return AwardPlans(single, mix, cheapest, chosen, reason, (), max(saving, D(0)), pct)
+
+
+def _plan_reason(
+    chosen: AwardPlan, single: AwardPlan | None, mix: AwardPlan | None, items: Sequence[PlanItem],
+    names: Mapping[str, str], take_mix: bool, saving: Decimal, pct: Decimal, min_saving_pct: Decimal, weighted: bool,
+) -> str:  # fmt: skip
+    """Why the plan is the one recommended, in one line."""
+
+    def who(code: str) -> str:
+        return names.get(code, code)
+
     if single is None:
-        reason = (
+        return (
             f"No one supplier can supply every item inside its walk-away and conditions: {_words(chosen, items, names)}"
         )
-    elif take_mix:
-        reason = (f"A mix of {count(chosen.orders, 'supplier')} ({_words(chosen, items, names)}) saves {format_inr(saving)} "
-                  f"({pct}%) over all to {who(single.suppliers[0])}, at least the {rule}")  # fmt: skip
-    elif mix is None or saving <= 0:
-        reason = f"All to {who(single.suppliers[0])}: a mix saves nothing"
-    else:
-        reason = (f"All to {who(single.suppliers[0])}: a mix of {count(mix.orders, 'supplier')} saves {format_inr(saving)} "
-                  f"({pct}%), below the {rule}")  # fmt: skip
-    return AwardPlans(single, mix, cheapest, chosen, reason, (), max(saving, D(0)), pct)
+    if weighted:
+        both = f"{format_inr(single.total)} with freight counted once for each supplier"
+        if mix is None:
+            return f"All to {who(single.suppliers[0])}: score {single.score}, {both}"
+        if take_mix:
+            return (f"A mix of {count(mix.orders, 'supplier')} ({_words(mix, items, names)}) scores {mix.score} "
+                    f"({format_inr(mix.total)}) against {single.score} for all to {who(single.suppliers[0])} ({both})")  # fmt: skip
+        return (f"All to {who(single.suppliers[0])} scores {single.score} ({both}) against {mix.score} "
+                f"({format_inr(mix.total)}) for a mix of {count(mix.orders, 'supplier')}")  # fmt: skip
+    rule = f"{format_qty(min_saving_pct)}% the rule asks"
+    if take_mix:
+        assert mix is not None
+        return (f"A mix of {count(chosen.orders, 'supplier')} ({_words(chosen, items, names)}) saves {format_inr(saving)} "
+                f"({pct}%) over all to {who(single.suppliers[0])}, at least the {rule}")  # fmt: skip
+    if mix is None or saving <= 0:
+        return f"All to {who(single.suppliers[0])}: a mix saves nothing"
+    return (f"All to {who(single.suppliers[0])}: a mix of {count(mix.orders, 'supplier')} saves {format_inr(saving)} "
+            f"({pct}%), below the {rule}")  # fmt: skip

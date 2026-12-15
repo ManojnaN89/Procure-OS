@@ -795,3 +795,121 @@ def test_changing_an_autopilot_order_to_a_supplier_above_the_walk_away_is_refuse
         == "held"
     )
     assert shop.execute(text("select count(*) from proposal where action = 'rfq.award_short'")).scalar_one() == 0
+
+
+# ---- the weighted rule: the plan is ranked by score, with the cost totals counted as ever --------------------------
+
+
+WEIGHTS = sel.Weights(D(50), D(30), D(15), D(5))
+
+
+def marked(strong: str, fair: str, weak: str) -> list[sel.PlanItem]:
+    """Copper 200, bearing 100 and gasket 500 with no walk-away: Shree and Deccan's marks given as (delivery, quality,
+    terms) all alike, `strong` the one the rule ranks first on bearing and gasket, copper only Shree or Pune quoted."""
+    grade = {"strong": D(1), "fair": D("0.6"), "weak": D("0.3")}
+    code = {"SH": "SH", "DE": "DE", "PU": "PU"}
+    level = {strong: grade["strong"], fair: grade["fair"], weak: grade["weak"]}
+
+    def marks(order: list[str]) -> tuple[sel.OfferMarks, ...]:
+        return tuple(sel.OfferMarks(code[c], i, level[c], level[c], level[c]) for i, c in enumerate(order))
+
+    items = example(
+        [("SH", "875"), ("PU", "910")], [("SH", "445"), ("PU", "418"), ("DE", "420")],
+        [("SH", "20"), ("PU", "22"), ("DE", "17.50")],
+    )  # fmt: skip
+    order = {1: [c for c in (strong, fair, weak) if c != "DE"], 2: [strong, fair, weak], 3: [strong, fair, weak]}
+    return [
+        sel.PlanItem(i.key, i.label, i.qty, i.offers, None, marks(order[i.key])) for i in items
+    ]  # fmt: skip
+
+
+def test_the_cost_rule_keeps_all_to_shree_because_the_mix_saves_under_two_percent() -> None:
+    got = plan(marked("DE", "SH", "PU"))  # no weights: the marks are not used
+
+    assert got.recommended is not None and got.recommended.orders == 1 and got.recommended.total == D("232500.00")
+    assert got.recommended.score is None
+
+
+def test_the_weighted_rule_recommends_the_mix_when_it_scores_higher_and_counts_freight_once_for_each_supplier() -> None:
+    # Given Deccan marked best on delivery, quality and terms, then Shree, then Pune
+    got = plan(marked("DE", "SH", "PU"), weights=WEIGHTS)
+
+    # Then the mix of Shree and Deccan scores 84.5 against 79.5 for all to Shree, and its total has each freight once
+    assert got.single is not None and got.mix is not None and got.recommended is got.mix
+    assert (got.single.score, got.mix.score) == (D("79.5"), D("84.5"))
+    assert (got.mix.total, got.mix.orders) == (D("230250.00"), 2)
+    assert {c: got.mix.of_supplier(c) for c in got.mix.suppliers} == {"SH": D("178000.00"), "DE": D("52250.00")}
+    assert got.single.total == D("232500.00")
+    assert "scores 84.5 (₹ 2,30,250.00) against 79.5 for all to Shree" in got.reason
+
+
+def test_the_weighted_rule_keeps_one_supplier_when_it_scores_higher_than_any_mix() -> None:
+    got = plan(marked("SH", "DE", "PU"), weights=WEIGHTS)  # Shree is marked best everywhere
+
+    assert got.recommended is got.single and got.single is not None
+    assert got.single.score == D("99.5")  # 49.5 for the price part (230,250 over 232,500) and 50 for the marks
+    assert got.mix is None or (got.mix.score or D(0)) < got.single.score  # the rule never gives Deccan an item
+    assert got.reason.startswith("All to Shree scores 99.5")
+
+
+def test_an_equal_score_goes_to_the_plan_with_fewer_orders_and_then_the_lower_total() -> None:
+    flat = [sel.PlanItem(i.key, i.label, i.qty, i.offers, None, ()) for i in marked("SH", "DE", "PU")]  # nothing marked
+
+    got = plan(flat, weights=sel.Weights(D(0), D(1), D(1), D(1)))  # the price does not count: every plan scores 0
+
+    assert got.single is not None and got.mix is not None
+    assert got.single.score == got.mix.score == D("0.0") and got.recommended is got.single
+
+
+def test_the_weighted_rule_still_uses_only_prices_inside_the_walk_away() -> None:
+    items = [
+        sel.PlanItem(i.key, i.label, i.qty, i.offers, D("419") if i.key == 2 else None, i.marks)
+        for i in marked("DE", "SH", "PU")
+    ]  # Deccan's 420 for the bearing is above its walk-away
+
+    got = plan(items, weights=WEIGHTS)
+
+    assert got.recommended is not None and ("DE", D(100)) not in got.recommended.of_item(2)
+
+
+def test_the_price_part_of_a_plan_is_the_cheapest_total_over_its_own_and_is_a_hundred_for_the_cheapest() -> None:
+    got = plan(marked("DE", "SH", "PU"), weights=sel.Weights(D(1), D(0), D(0), D(0)))  # only the price counts
+
+    assert got.single is not None and got.mix is not None
+    assert (got.mix.total, got.mix.score) == (D("230250.00"), D("100.0"))  # the cheapest of all
+    assert (got.single.total, got.single.score) == (D("232500.00"), D("99.0"))  # 230250 over 232500
+    assert got.recommended is got.mix
+
+
+def test_the_comparison_builds_the_plan_for_the_weighted_rule_too_with_scores_and_the_cost_totals(
+    shop: Session, outbox: Outbox
+) -> None:
+    # Given a company whose selection rule is the weighted 50/30/15/5 and the owner's round 2 quotes
+    selection_rule.save_rule(shop, sod.user(1), effective_from=TODAY, method="weighted", weights=WEIGHTS)
+    rfq = _round_two(shop, outbox)
+
+    # When the RFQ is compared
+    comp = quotes.planned_comparison(shop, rfq, TODAY)
+
+    # Then the whole-RFQ plan exists, is ranked by score and shows what each supplier's order costs with freight once
+    got = comp.award_plan
+    assert got is not None and got["method"] == "weighted"
+    best = got["recommended"]
+    assert best is not None and best["score"] is not None and 0 <= D(best["score"]) <= 100
+    assert best["total"] == str(sum((D(s["total"]) for s in best["suppliers"]), D(0)))
+    assert all(D(s["charges"]) >= 0 and s["items"] for s in best["suppliers"])
+    for plan_name in ("single", "mix"):
+        other = got[plan_name]
+        assert other is None or D(other["score"]) <= D(best["score"])  # the recommended one scores most
+    # and the lines recommend what the plan says
+    assert {x.rfq_line_no: x.recommended for x in comp.lines if x.recommended} == {
+        int(line): parts[0]["supplier"] for line, parts in best["lines"].items() if len(parts) == 1
+    }
+
+
+def test_the_cost_rule_plan_has_no_score(shop: Session, outbox: Outbox) -> None:
+    rfq = _round_two(shop, outbox)
+
+    got = quotes.planned_comparison(shop, rfq, TODAY).award_plan
+
+    assert got is not None and got["method"] == "total_cost" and got["recommended"]["score"] is None
