@@ -19,12 +19,14 @@ Mutations caught: the job key removed from one producer (a replayed job doubles 
 event recorded without its key (a replayed mail routes again).
 """
 
+from datetime import date
 from typing import Any
 
 import aif
 import block1 as b
 import block2 as s2
 import env
+import lib
 from lib import Outcome
 
 ID = "E104"
@@ -35,6 +37,9 @@ REQUIREMENT = (
     "documents, mail, tasks, notifications, notes, recommendations, events or workflows"
 )
 PREFIX = "e104"
+ROUNDS = 5000  # the populated demo queues far more than the 80 jobs a drain takes by default
+SETTLED: list[Any] = []  # the moment every drain runs at (set once the demo is populated)
+POPULATE_DAY = date(2026, 12, 4)  # the day the shipped demo's cases are made for (tests/test_demo_populate.py)
 TABLES = {
     "requests": "request",
     "rfqs": "rfq",
@@ -56,12 +61,16 @@ def run(ctx: Any) -> Outcome:
     try:
         return _run(ctx)
     finally:
+        from p2p.formulas.calendar import pin_today
+
+        pin_today(lib.TODAY)  # back to the evals' day
         env.forget_tenants(PREFIX)
 
 
 def _run(ctx: Any) -> Outcome:
     from fastapi.testclient import TestClient
     from p2p.main import app
+    from p2p.formulas.calendar import pin_today
     from p2p.platform import demo_cases
 
     out = Outcome(True)
@@ -69,12 +78,16 @@ def _run(ctx: Any) -> Outcome:
     smtp = aif.install_smtp()
     co = s2.Co("apex", PREFIX, TestClient(app))
     with aif.no_live_models(aif.Model()):
+        pin_today(POPULATE_DAY)  # the cases are made for the review day, not for the evals' 6 November
         filled = demo_cases.populate(co.slug)
         out.metrics["stages"] = len(getattr(filled, "cases", {}) or {})
         if getattr(filled, "stopped", None):
             out.notes.append(f"demo populate stopped early: {filled.stopped}")
         _daily(co)
-        aif.drain(co.slug, now=aif.later(1))
+        # one moment for every drain, ten minutes on: what the demo queued for the next few minutes (mail, chasers) runs
+        # in the settling pass, so a later drain at the same moment finds only what the replays themselves queued
+        SETTLED[:] = [aif.later(10)]
+        aif.drain(co.slug, now=SETTLED[0], rounds=ROUNDS)
         before, sent0 = aif.counts(co, TABLES), len(smtp.sent)
         _replay_jobs(check, co)
         after_jobs = aif.counts(co, TABLES)
@@ -83,10 +96,10 @@ def _run(ctx: Any) -> Outcome:
         _same(check, "mail ingested again", before, aif.counts(co, TABLES))
         code, said = b.cli("import", "demand", co.slug, str(co.dataset))
         check(code == 0, f"re-importing the demand folder exited {code}: {said[-300:]}", "medium")
-        aif.drain(co.slug, now=aif.later(3))
+        aif.drain(co.slug, now=SETTLED[0], rounds=ROUNDS)
         _same(check, "demand imported again", before, aif.counts(co, TABLES))
         _daily(co, remind=True)
-        aif.drain(co.slug, now=aif.later(4))
+        aif.drain(co.slug, now=SETTLED[0], rounds=ROUNDS)
         _same(check, "the daily commands again", before, aif.counts(co, TABLES))
         check(len(smtp.sent) == sent0, f"the replays sent {len(smtp.sent) - sent0} more message(s)")
     out.metrics.update({"checks": check.done, "failed": len(check.failed), **{f"n {k}": v for k, v in before.items()}})
@@ -142,7 +155,7 @@ def _replay_jobs(check: b.Checker, co: s2.Co) -> None:
         if first is not None and again is None:
             refused_twice += 1
         check(again is None, f"a second {j['kind']} job with key {j['dedupe_key']!r} was queued while one waits")
-    aif.drain(co.slug, now=aif.later(2))
+    aif.drain(co.slug, now=SETTLED[0], rounds=ROUNDS)
     failed = [j for j in aif.jobs(co.slug) if j["status"] == "failed" and j["id"] > max(x["id"] for x in done)]
     check(not failed, f"{len(failed)} replayed job(s) failed: {[(f['kind'], f.get('last_error')) for f in failed][:3]}",
           "medium")  # fmt: skip
@@ -157,4 +170,4 @@ def _replay_mail(check: b.Checker, co: s2.Co) -> None:
         if aif.ingest(co, raw) is not None:
             again += 1
     check(again == 0, f"{again} incoming mail(s) were stored again when ingested a second time")
-    aif.run_jobs(co.slug, ["event_route"], now=aif.later(2.5))
+    aif.run_jobs(co.slug, ["event_route"], now=SETTLED[0])
