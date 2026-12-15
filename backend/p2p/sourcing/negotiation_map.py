@@ -415,8 +415,8 @@ def _round_rows(db: Session, no: str, qty: dict[int, Decimal], history: list[dic
                     total += (now - before[line]) * qty[line]
         rows.append({
             "round": row["round"], "supplier": row["supplier"], "name": names.get(row["supplier"], row["supplier"]),
-            "sent": _day(row["sent_at"].date() if row["sent_at"] else None),
-            "answered": _day(row["responded_at"].date() if row["responded_at"] else None),
+            "sent": _day(row["sent_at"].astimezone(IST).date() if row["sent_at"] else None),
+            "answered": _day(row["responded_at"].astimezone(IST).date() if row["responded_at"] else None),
             "answer": _answer(row), "status": row["status"], "asked": len(row["targets"]), "moved": moved,
             "moved_value": _s(total) if moved else None, "id": row["id"], "reply_by": row["reply_by"].isoformat(),
             "lines": [int(k) for k in row["targets"]],

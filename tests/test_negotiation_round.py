@@ -1254,3 +1254,28 @@ def test_a_last_price_paid_that_equals_another_suppliers_quote_by_coincidence_is
         _try_send(shop, rfq, message)
     shop.rollback()
     assert _try_send(shop, rfq, _one_item_message(shop, rfq, "414.99"), "414.99")["lines"] == [2]
+
+
+# ---- the dates the Negotiation tab shows ------------------------------------------------------------------------
+
+
+def test_a_round_sent_and_answered_after_midnight_ist_shows_the_ist_day_not_the_utc_day(
+    shop: Session,
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    # Given a round sent at 00:40 IST (19:10 UTC the day before) and answered at 00:50 IST
+    rfq = _opening_quote(shop, outbox)
+    offer = _send(shop, rfq)
+    sent = datetime.combine(TODAY, time(0, 40), IST)
+    shop.execute(
+        text("update rfq_counter_offer set sent_at = :s, responded_at = :r, response = 'decline' where id = :i"),
+        {"s": sent, "r": sent + timedelta(minutes=10), "i": offer["id"]},
+    )
+    shop.commit()
+
+    # When the tab is read
+    (row,) = negotiation_map.build(shop, rfq, TODAY, can_send=True)["rounds"]["rows"]
+
+    # Then both dates are the IST day
+    day = f"{TODAY.day} {TODAY:%b}"
+    assert (row["sent"], row["answered"]) == (day, day)
