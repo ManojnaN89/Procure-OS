@@ -5,12 +5,12 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import text
 from sqlalchemy.orm import Session
-from test_approvals import TODAY, Logins, _audit, db, logins  # noqa: F401 - fixtures
+from test_approvals import PASSWORD, TODAY, Logins, _audit, _request, _submit, db, logins  # noqa: F401 - fixtures
 from test_email_approvals import _gasket, _step
 
 from p2p.approvals import deputies, workflow
 from p2p.formulas.calendar import BusinessCalendar, pin_today
-from p2p.platform import decisions
+from p2p.platform import decisions, users
 
 
 @pytest.fixture(autouse=True)
@@ -93,3 +93,35 @@ def _step_delegate(db: Session, no: str) -> str | None:
     return db.execute(
         text("select delegate from approval_step where request_no = :n order by step limit 1"), {"n": no}
     ).scalar()
+
+
+def test_given_a_deputy_who_approved_the_first_step_when_they_also_stand_in_for_the_second_then_it_is_not_listed(
+    db: Session,
+    logins: Logins,  # noqa: F811
+) -> None:
+    # Given a two-step chain (stores head U3, then procurement head U5) and U2 deputises for both approvers
+    slug = db.info["slug"]
+    users.create_user(slug, f"pur{db.info['sfx']}@x.example", PASSWORD, "Procure Vikram", "Approver")
+    db.execute(
+        text("insert into approval_rule (rule_code, document, min_value, max_value, category_code, department_code, "
+             "spend_type, approver_chain, version, effective_from) values "
+             "('REQ-PUR', 'request', 0, 999999999, 'ANY', 'PUR', 'ANY', 'manager>dept_head', 1, '2024-11-01')")
+    )  # fmt: skip
+    db.execute(
+        text("insert into delegation (from_user, to_user, start_date) values ('U3', 'U2', '2026-01-01'), ('U5', 'U2', '2026-01-01')")
+    )
+    db.commit()
+    no = _request(db, "R-DW5", "20000.00", dept="PUR", requester="U4")
+    _submit(db, no)
+    assert no in _inbox(db, "U2")  # as the first approver's deputy it is theirs to decide
+
+    # When U2 approves the first step
+    assert workflow.approve(db, slug, no, logins.cfo, "standing in") == "submitted"
+
+    # Then the second step, which they cannot approve (one person never approves two steps), is not in their list
+    with pytest.raises(workflow.ApprovalError, match="already approved a step"):
+        workflow.approve(db, slug, no, logins.cfo, "and this one")
+    db.rollback()
+    assert no not in _inbox(db, "U2")
+    assert no in _inbox(db, "U5")  # the approver of the second step still has it
+
