@@ -24,7 +24,7 @@ from p2p.ai_steps.adapters import Messages
 from p2p.ai_steps.masking_dictionary import Dictionary
 from p2p.ai_steps.masking_patterns import NEVER_RESTORED, Span, pattern_spans
 
-_PLACEHOLDER = re.compile(r"\[([A-Z]+)-(\d+)\]")
+PLACEHOLDER = re.compile(r"\[([A-Z]+)-(\d+)\]")
 _LOG_NAME = {"ACCOUNT": "bank_account"}  # the kinds the log counted before the placeholders keep their names
 
 
@@ -71,7 +71,7 @@ class MaskSession:
         return self._placeholders[key]
 
     def mask(self, text: str) -> str:
-        text = _PLACEHOLDER.sub(r"(\1-\2)", text)  # a text that already looks like a placeholder must not be restored
+        text = PLACEHOLDER.sub(r"(\1-\2)", text)  # a text that already looks like a placeholder must not be restored
         # the company's own records first: where a pattern finds the same text, the record's kind (SUPPLIER) wins
         spans = (self.dictionary.spans(text) if self.dictionary is not None else []) + pattern_spans(text)
         out: list[str] = []
@@ -97,7 +97,7 @@ class MaskSession:
                 return m.group(0)
             return json.dumps(raw, ensure_ascii=False)[1:-1] if json_text else raw
 
-        return _PLACEHOLDER.sub(one, text)
+        return PLACEHOLDER.sub(one, text)
 
 
 def mask(text: str) -> tuple[str, Counter[str]]:
