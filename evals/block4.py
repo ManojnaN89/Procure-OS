@@ -36,6 +36,7 @@ from typing import Any
 import block1 as b
 import block2 as s2
 import lib
+import tiers
 import yaml
 from block1 import D, dec, js
 from sqlalchemy import text
@@ -57,6 +58,7 @@ SPEC_AMOUNTS = {  # (qty, unit price) -> (taxable, CGST, SGST, total), inside Ma
     (480, "905.00"): ("434400.00", "39096.00", "39096.00", "512592.00"),
 }
 SPEC_VARIANCE = {("925.00", 120): "2400.00", ("923.11", 120): "2173.20"}  # (new price, qty) from base 905.00
+SPEC_PRICE_PCT = Decimal("2.00")  # the price tolerance the spec's figures assume
 SPEC_EDGE = (("923.10", True), ("923.11", False), ("920.00", True), ("925.00", False))  # from 905.00 at 2%
 
 
@@ -241,6 +243,7 @@ class Oracle:
         )
         self.profile = profile
         self.role_map = {r[0]: (r[1], r[2]) for r in profile.get("approver_roles") or []}
+        self.role_map.update({r: (s, v) for r, s, v in tiers.CHAIN_ROLES})  # a company made with the tiers (b.DEMO_TIERS)
         self.location_head = (profile.get("location") or {}).get("head")
 
     # ---- settings ----
@@ -340,11 +343,13 @@ def self_check(check: b.Checker, oracle: Oracle, supplier: str) -> None:
         _, value = price_rule(Decimal("905.00"), Decimal("920.00"), Decimal(new), oracle.price_pct(), Decimal(qty))
         check(value == Decimal(want), f"oracle self-check: variance of {new} is {value}, the spec says {want}", "medium")
     for new, within in SPEC_EDGE:
-        got, _ = price_rule(Decimal("905.00"), Decimal("905.00"), Decimal(new), oracle.price_pct(), Decimal(120))
+        got, _ = price_rule(Decimal("905.00"), Decimal("905.00"), Decimal(new), SPEC_PRICE_PCT, Decimal(120))
         check(got == within, f"oracle self-check: {new} from 905.00 within={got}, the spec says {within}", "medium")
-    check(oracle.date_days() == 3 and oracle.price_pct() == Decimal("2.00") and oracle.code_limit() == Decimal(500000),
+    # the spec's figures assume 2.00%; the company's own tolerance is zero since 9 Dec (the buyer decides every supplier
+    # price change), so the self-check runs the rule at the spec's 2.00 and expects the company's setting to say zero
+    check(oracle.date_days() == 3 and oracle.price_pct() == Decimal("0.00") and oracle.code_limit() == Decimal(500000),
           f"oracle self-check: tolerances {oracle.date_days()} days, {oracle.price_pct()}%, code limit "
-          f"{oracle.code_limit()}; the spec's figures assume 3, 2.00 and 5,00,000.00", "medium")  # fmt: skip
+          f"{oracle.code_limit()}; expected 3, 0.00 (owner, 9 Dec) and 5,00,000.00", "medium")  # fmt: skip
 
 
 # ---- the truth file -------------------------------------------------------------------------------------------------
@@ -370,6 +375,8 @@ def compare_truth(check: b.Checker, co: "Co", mine: list[dict[str, Any]]) -> int
     rows = b.read_csv(path)
     compared = 0
     for r in rows:
+        if b.DEMO_TIERS:  # the file names the shipped company's approver (the Manager); a company made with tiers has others
+            r = {**r, "approver": ""}
         try:
             key = (r.get("scenario", "").strip().upper(), int(r.get("version") or 0))
         except ValueError:
