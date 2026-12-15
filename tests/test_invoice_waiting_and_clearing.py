@@ -879,3 +879,28 @@ def test_a_manual_block_and_a_duplicate_get_no_task(ledger: Session, outbox: Out
 
     # then nobody is given a task for it
     assert [t for t in _held_tasks(ledger, held.no) if t["status"] == "open"] == []
+
+
+# ---- a credit note for goods not accepted clears the quantity hold (L3-23) --------------------
+
+
+@pytest.mark.parametrize(("credited", "cleared"), [("2", True), ("1", False)])
+def test_an_approved_credit_note_for_the_rejected_goods_clears_the_quantity_hold_only_when_it_covers_them(
+    ledger: Session, outbox: Outbox, credited: str, cleared: bool  # noqa: F811
+) -> None:  # fmt: skip
+    # given 10 ordered at 100, 10 arrived of which 2 were rejected, and an invoice for all 10 at the order price
+    po_no, _ = _sent(ledger, qty="10", price="100")
+    _receive(ledger, po_no, "10", rejected="2", reason="Cracked")
+    held = _invoice(ledger, po_no, "10", "100", number="REJ-QTY")
+    assert held.reasons == [m.QTY]
+
+    # when a credit note for the rejected pieces is entered and then approved by a second person
+    note = _credit_note(ledger, held.no, "100", number="CN-QTY", qty=credited)
+    assert _status(ledger, held.no) == ("blocked", "match")  # not approved yet: it does not count
+    notes.approve(ledger, note, 2)
+
+    # then the invoice is matched again: the hold clears only when the credit covers every piece not accepted
+    assert (_status(ledger, held.no)[0] == "approved") is cleared
+    if cleared:
+        (row,) = _audit(ledger, "invoice.auto_cleared", held.no)
+        assert "credit note" in row["reason"] and row["before"]["reasons"] == [m.QTY]

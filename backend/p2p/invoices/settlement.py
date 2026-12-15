@@ -564,29 +564,29 @@ def reversed(
         payment_no,
         after={"reason": reason.strip(), "invoices": invoices, "line": bank_line_id},
     )
-    if as_failure:
-        supplier = db.execute(
-            text("select coalesce(trade_name, legal_name) from supplier where code = :c"),
-            {"c": pay["supplier_code"]},
-        ).scalar()
-        _return_notice(db, payment_no, reason.strip())
-        if tenant:
-            tasks.create_task(
-                db,
-                tenant,
-                kind="payment_failed",
-                title=f"Pay {supplier} again: {reason.strip()}",
-                assignee=users.first_with_role(db, "Finance", "AP"),
-                sla_hours=24,
-                payload={"payment": payment_no, "supplier": pay["supplier_code"], "reason": reason.strip()},
-                actor=actor,
-            )
+    # a reversal tells the same people as a bank return: the supplier, and Finance to pay again
+    supplier = db.execute(
+        text("select coalesce(trade_name, legal_name) from supplier where code = :c"),
+        {"c": pay["supplier_code"]},
+    ).scalar()
+    _return_notice(db, payment_no, reason.strip(), reversal=not as_failure)
+    tenant = tenant or db.info.get("slug")
+    if tenant:
+        tasks.create_task(
+            db,
+            tenant,
+            kind="payment_failed",
+            title=f"Pay {supplier} again: {reason.strip()}",
+            assignee=users.first_with_role(db, "Finance", "AP"),
+            sla_hours=24,
+            payload={"payment": payment_no, "supplier": pay["supplier_code"], "reason": reason.strip()},
+            actor=actor,
+        )
     db.commit()
     from p2p.orders import closure  # noqa: PLC0415 - closure reads payments
 
     closure.recheck(db, orders, f"payment {payment_no} reversed", actor)
-    if as_failure:
-        emails.commit_and_send(db)
+    emails.commit_and_send(db)
     return {"status": "failed" if as_failure else "reversed", "payment": payment_no, "invoices": invoices}
 
 
@@ -711,8 +711,8 @@ def _remit(db: Session, payment_no: str, on: date) -> None:
     db.info.setdefault("queued_mail", []).append(payment_no)
 
 
-def _return_notice(db: Session, payment_no: str, reason: str) -> None:
-    """Told only when an advice went before: the payment came back and the invoices are open again."""
+def _return_notice(db: Session, payment_no: str, reason: str, *, reversal: bool = False) -> None:
+    """Told only when an advice went before: the payment came back (or was reversed) and the invoices are open again."""
     pay = db.execute(text("select * from payment where no = :n"), {"n": payment_no}).mappings().one()
     if pay["remittance_sent_at"] is None:
         return
@@ -720,18 +720,26 @@ def _return_notice(db: Session, payment_no: str, reason: str) -> None:
     if contact is None:
         return
     on = pay["value_date"] or pay["run_date"]
+    what = "was reversed" if reversal else "was returned by the bank"
     body = (
         f"Our payment {pay['no']} of {format_inr(pay['amount'])} on {on:%d %b %Y} "
-        f"(reference {pay['utr'] or pay['no']}) was returned by the bank: {reason}. "
+        f"(reference {pay['utr'] or pay['no']}) {what}: {reason}. "
         "The invoices are open and will be paid again."
     )
     emails.send_linked_email(
         db,
         contact[0],
-        f"Payment {pay['no']} was returned",
+        f"Payment {pay['no']} was reversed" if reversal else f"Payment {pay['no']} was returned",
         body,
         linked_type="payment",
         linked_ref=payment_no,
         supplier_code=pay["supplier_code"],
     )
-    audit.record(db, audit.SYSTEM, "payment.remit", "payment", payment_no, after={"returned": True, "reason": reason})
+    audit.record(
+        db,
+        audit.SYSTEM,
+        "payment.remit",
+        "payment",
+        payment_no,
+        after={"returned": True, "reversal": reversal, "reason": reason},
+    )

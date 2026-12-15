@@ -292,6 +292,58 @@ def test_goods_above_the_tolerance_are_refused_before_receipt_or_stock_changes(s
     assert at_limit.accepted == {1: D("21")} and at_limit.excess == {1: D(0)}
 
 
+def test_goods_above_the_tolerance_are_left_on_the_dock_and_recorded_with_a_reason_and_the_others_are_told(
+    store: Session, outbox: Outbox  # noqa: F811
+) -> None:  # fmt: skip
+    # given 20 ordered with a 5% tolerance (21 may be taken), and a supplier contact
+    po_no, _ = _sent(store, qty="20")
+    store.execute(text("update po set buyer = 'U5'"))  # the procurement head bought it
+    store.execute(
+        text("insert into supplier_contact (supplier_code, name, email, is_primary) "
+             "select 'S1', 'Dispatch', 'd@s1.example', true where not exists (select 1 from supplier_contact where supplier_code = 'S1')")
+    )  # fmt: skip
+    store.execute(text("update supplier_contact set email = 'd@s1.example' where supplier_code = 'S1'"))
+    store.commit()
+
+    # when 25 arrive, the store takes 21 and records the 4 it left on the vehicle (a reason is needed)
+    with pytest.raises(ReceiptError, match="reason is needed for the quantity refused") as bare:
+        goods.post_receipt(
+            store, po_no, [LineIn(1, D("21"), qty_refused=D("4"))], Header(challan="DC/9"), 1, as_of=TODAY
+        )
+    assert bare.value.status == 422
+    done = goods.post_receipt(
+        store, po_no,
+        [LineIn(1, D("21"), qty_refused=D("4"), refused_reason="Over the order; the vehicle took it back")],
+        Header(challan="DC/9"), 1, as_of=TODAY,
+    )  # fmt: skip
+    slug = store.info["slug"]
+    assert goods.tell_refused(store, slug, done.no) == 2
+
+    # then the receipt carries delivered, taken and refused, and only the 21 counted and reached stock
+    row = store.execute(
+        text("select qty_received, qty_refused, refused_reason from gr_line where gr_no = :g"), {"g": done.no}
+    ).one()
+    assert (row[0], row[1], row[2]) == (D("21"), D("4"), "Over the order; the vehicle took it back")
+    assert done.refused == {1: D("4")} and done.accepted == {1: D("21")} and done.excess == {1: D(0)}
+    assert _line(store) == (D("21"), "received") and _on_hand(store) == D("21")
+    assert store.execute(text("select count(*) from receipt_excess")).scalar_one() == 0
+    audited = store.execute(
+        text("select after from audit_event where action = 'grn.post' and entity_id = :g"), {"g": done.no}
+    ).scalar_one()
+    assert audited["refused"] == {"1": "4"}
+
+    # and the buyer is notified and the supplier is mailed what was refused
+    buyer = store.execute(
+        text("select count(*) from notification where kind = 'goods_refused' and body like '%4 NOS%'")
+    ).scalar_one()
+    assert buyer == 1
+    mails = store.execute(
+        text("select body_text from email_message where subject = :s and to_addr = 'd@s1.example'"),
+        {"s": f"Goods refused at the dock on {po_no}"},
+    ).scalars().all()  # fmt: skip
+    assert len(mails) == 1 and "Over the order" in mails[0] and "DC/9" in mails[0]
+
+
 def test_the_same_full_receipt_posted_twice_is_refused_and_takes_nothing_more_into_stock(
     store: Session, outbox: Outbox
 ) -> None:  # noqa: F811
@@ -563,6 +615,8 @@ def test_the_api_lets_a_store_person_receive_and_nobody_else(store: Session, out
             "received": "6",
             "accepted": "6",
             "rejected": "0",
+            "refused": None,
+            "refused_reason": None,
             "excess": "0",
             "excess_status": None,
             "reason": None,

@@ -546,6 +546,18 @@ def make_file(
     return _call(lambda: {"run": no, "status": "file_generated", "file": runs.generate_file(db, no, ctx.user_id)})
 
 
+@router.post("/payment-runs/{no}/cancel-file")
+def cancel_file(
+    no: str, payload: dict[str, Any], db: Db, ctx: Annotated[routing.TenantContext, Depends(require("payment.propose"))]
+) -> dict[str, Any]:
+    """Ask for the bank file to be taken back (wrong, never sent, refused by the bank): a second person decides."""
+    reason = str(payload.get("reason") or "")
+    if not reason.strip():
+        raise HTTPException(422, "a reason is needed")
+    pid = _call(lambda: runs.request_cancel_file(db, no, reason, ctx.user_id, tenant=ctx.slug))
+    return {"run": no, "proposal_id": pid, "status": "waiting for approval"}
+
+
 @router.get("/payment-runs/{no}/file")
 def get_file(
     no: str, db: Db, ctx: Annotated[routing.TenantContext, Depends(require("payment.view"))]
@@ -628,7 +640,7 @@ def reverse(
         raise HTTPException(422, "a reason is needed")
     evidence = _proof(proof, need=bank_line_id is None)
     return _call(lambda: settlement.reversed(
-        db, no, ctx.user_id, reason=reason, bank_line_id=bank_line_id, evidence=evidence,
+        db, no, ctx.user_id, reason=reason, bank_line_id=bank_line_id, evidence=evidence, tenant=ctx.slug,
     ))  # fmt: skip
 
 

@@ -33,7 +33,7 @@ from p2p.formulas.money import format_qty
 from p2p.formulas.quantities import Policy, ReceiptLimit
 from p2p.invoices import tolerances
 from p2p.orders import sources as po_sources
-from p2p.platform import audit, input_policy, notifications, numbering, reference, settings, sod_rules, tasks
+from p2p.platform import audit, input_policy, notifications, numbering, outbox, reference, settings, sod_rules, tasks
 from p2p.platform.sod import Actor, user
 from p2p.receiving import batches, quality
 from p2p.receiving.kinds import service_lines
@@ -63,6 +63,8 @@ class LineIn:
     batch_no: str | None = None  # the batch, for an item kept by batch
     mfg_date: date | None = None
     expiry_date: date | None = None
+    qty_refused: Decimal | None = None  # delivered above the tolerance and left on the vehicle: never taken in (L3-11)
+    refused_reason: str | None = None
 
 
 @dataclass
@@ -85,6 +87,7 @@ class Posted:
     accepted: dict[int, Decimal] = field(default_factory=dict)
     excess: dict[int, Decimal] = field(default_factory=dict)  # units above the order held for the buyer
     return_no: str | None = None  # the gate rejection's return challan
+    refused: dict[int, Decimal] = field(default_factory=dict)  # units refused at the dock, by order line
     rematched: list[str] = field(default_factory=list)  # blocked invoices matched again after the goods were accepted
 
 
@@ -278,6 +281,10 @@ def check_arrival(
         policy.quantity(
             received.qty_rejected or Decimal(0), line["uom"], "Quantity rejected", whole=limit.whole, zero=True
         )
+        refused = received.qty_refused or Decimal(0)
+        policy.quantity(refused, line["uom"], "Quantity refused at the dock", whole=limit.whole, zero=True)
+        if refused > 0 and not (received.refused_reason or "").strip():
+            raise ValueError("a reason is needed for the quantity refused at the dock")
         arriving = rules.split(received.qty_received, received.qty_rejected)
         if item["stocked"]:
             policy.stock_quantity(
@@ -608,6 +615,7 @@ def post_receipt(
         )
     accepted_by_line: dict[int, Decimal] = {}
     excess_by_line: dict[int, Decimal] = {}
+    refused_by_line = {ln.po_line_no: ln.qty_refused for ln, *_ in plan if ln.qty_refused and ln.qty_refused > 0}
     quarantined: dict[int, str] = {}
     gate: list[dict[str, Any]] = []
     lots_made: dict[int, str] = {}
@@ -630,8 +638,8 @@ def post_receipt(
         db.execute(
             text(
                 "insert into gr_line (gr_no, po_no, po_line_no, qty_received, qty_accepted, qty_rejected, "
-                "reject_reason, qty_excess, external_line, batch_no, mfg_date, expiry_date, lot_id) values "
-                "(:g, :p, :l, :r, :a, :x, :why, :e, :ext, :b, :m, :ex, :lot)"
+                "reject_reason, qty_excess, external_line, batch_no, mfg_date, expiry_date, lot_id, qty_refused, "
+                "refused_reason) values (:g, :p, :l, :r, :a, :x, :why, :e, :ext, :b, :m, :ex, :lot, :rf, :rfwhy)"
             ),
             {
                 "g": gr_no,
@@ -647,6 +655,8 @@ def post_receipt(
                 "m": mfg_date,
                 "ex": expiry_date,
                 "lot": lot_id,
+                "rf": ln.qty_refused or Decimal(0),
+                "rfwhy": (ln.refused_reason or "").strip() or None,
             },
         )
         if result is None:
@@ -701,6 +711,7 @@ def post_receipt(
             "lines": {ln.po_line_no: str(ln.qty_received) for ln in lines},
             "accepted": {k: str(v) for k, v in accepted_by_line.items()},
             "excess": {k: str(v) for k, v in excess_by_line.items()},
+            **({"refused": {k: str(v) for k, v in refused_by_line.items()}} if refused_by_line else {}),
             "pending_inspection": pending,
             "quarantine": quarantined,
             "batches": lots_made,
@@ -715,7 +726,9 @@ def post_receipt(
     autopilot_receipts.queue(db, po_no, gr_no, "post", on=as_of)
     db.commit()
     rematched = _rematch_accepted(db, po_no, [line for line, qty in accepted_by_line.items() if qty > 0], gr_no)
-    return Posted(gr_no, po_no, status, pending, accepted_by_line, excess_by_line, return_no, rematched)
+    return Posted(
+        gr_no, po_no, status, pending, accepted_by_line, excess_by_line, return_no, refused_by_line, rematched
+    )
 
 
 def inspect(
@@ -1026,6 +1039,63 @@ def tell_requesters(db: Session, tenant: str, gr_no: str, *, inspected: bool = F
     except Exception:  # noqa: BLE001 - telling people must never undo or hide a receipt
         db.rollback()
         log.warning("could not notify about receipt %s", gr_no, exc_info=True)
+        return 0
+
+
+def tell_refused(db: Session, tenant: str, gr_no: str) -> int:
+    """The buyer and the supplier hear what was left on the vehicle: the units refused at the dock and why. Returns how
+    many people were told; a notice that fails never undoes the receipt."""
+    try:
+        gr = (
+            db.execute(text("select po_no, delivery_challan_no from goods_receipt where no = :n"), {"n": gr_no})
+            .mappings()
+            .one()
+        )
+        lines = db.execute(
+            text(
+                "select g.qty_refused, g.refused_reason, d.uom, coalesce(d.description, d.item_code) as what "
+                "from gr_line g join po_line d on d.po_no = g.po_no and d.line_no = g.po_line_no "
+                "where g.gr_no = :n and g.qty_refused > 0 order by g.po_line_no"
+            ),
+            {"n": gr_no},
+        ).mappings().all()  # fmt: skip
+        if not lines:
+            return 0
+        po = db.execute(text("select buyer, supplier_code from po where no = :p"), {"p": gr["po_no"]}).mappings().one()
+        words = [
+            f"{format_qty(r['qty_refused'])} {r['uom'] or ''} {r['what']}: {r['refused_reason']}".replace("  ", " ")
+            for r in lines
+        ]
+        told = 0
+        uid = notifications.login_of(db, tenant, str(po["buyer"])) if po["buyer"] else None
+        if uid is not None:
+            notifications.notify(
+                db, tenant, uid, "goods_refused", f"Goods refused at the dock on {gr['po_no']}",
+                f"On {gr_no} the store refused what came above the tolerance: " + "; ".join(words),
+                link=f"#/receiving/{gr_no}",
+            )  # fmt: skip
+            told += 1
+        from p2p.masters import suppliers  # noqa: PLC0415 - supplier records build on masters
+
+        found = suppliers.order_contact(db, str(po["supplier_code"]))
+        if found:
+            challan = f" (your challan {gr['delivery_challan_no']})" if gr["delivery_challan_no"] else ""
+            body = (
+                f"Your delivery against {gr['po_no']}{challan} had more than the order allows. "
+                "The store took in what the order allows and did not accept the rest, which stays with you:\n"
+                + "\n".join(f"- {w}" for w in words)
+            )
+            outbox.queue_email(
+                db, to=found[0], subject=f"Goods refused at the dock on {gr['po_no']}", body=body, record=body,
+                linked_type="goods_receipt", linked_ref=gr_no, supplier_code=po["supplier_code"],
+            )  # fmt: skip
+            audit.record(db, audit.SYSTEM, "grn.refused_mail", "goods_receipt", gr_no, after={"to": found[0]})
+            told += 1
+        db.commit()
+        return told
+    except Exception:  # noqa: BLE001 - telling people must never undo or hide the receipt
+        db.rollback()
+        log.warning("could not notify about the goods refused on %s", gr_no, exc_info=True)
         return 0
 
 

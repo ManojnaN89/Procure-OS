@@ -247,3 +247,61 @@ def test_the_api_lists_a_persons_rows_and_a_company_never_sees_anothers(svc: Ses
         assert client.get("/api/exceptions").status_code == 401
     finally:
         routing.clear_engine_cache()
+
+
+# ---- reconciliation work (L3-59) --------------------------------------------------------------
+
+
+def test_given_open_reconciliation_work_when_finance_looks_then_it_shows_each_kind_with_its_age_and_a_buyer_sees_none(
+    svc: Session, outbox: Outbox  # noqa: F811
+) -> None:  # fmt: skip
+    # given an open bank line, a supplier statement with an unexplained difference, and a small supplier's invoice
+    # past its payment deadline
+    po_no, logins = _goods(svc, qty="10", price="100")
+    inv = _invoice(svc, po_no, "10", "100", number="S1-RX")
+    svc.execute(
+        text("update supplier set msme_category = 'small', msme_agreement = true, agreed_payment_days = 30 where code = 'S1'")
+    )  # fmt: skip
+    svc.execute(
+        text(
+            "insert into bank_statement_line (line_key, row_no, value_date, narration, amount, status, imported_by, "
+            "imported_at, direction) values ('k1', 1, '2026-12-01', 'NEFT UNKNOWN PAYEE', 1000, 'open', 'U1', now(), 'debit')"
+        )
+    )
+    statement = svc.execute(
+        text(
+            "insert into vendor_statement (supplier_code, period_from, period_to, file_hash, lines, matched, amount_differs, "
+            "only_theirs, only_ours, imported_by) values ('S1', '2026-10-01', '2026-11-30', 'h1', 2, 1, 1, 0, 0, 'U1') returning id"
+        )
+    ).scalar_one()
+    svc.execute(
+        text(
+            "insert into vendor_statement_line (statement_id, row_no, doc_type, outcome, reason) values "
+            "(:s, 1, 'invoice', 'amount_differs', 'their amount is 5.00 more'), (:s, 2, 'invoice', 'matched', '')"
+        ),
+        {"s": statement},
+    )
+    svc.commit()
+    slug, sfx = svc.info["slug"], svc.info["sfx"]
+    finance = users.create_user(slug, f"fin{sfx}@x.example", PASSWORD, "A Finance", "Finance")
+
+    # when Finance reads the exceptions on a day after the deadline
+    rows = {r["kind"]: r for r in _rows(svc, finance, today=date(2026, 12, 14))}
+
+    # then each reconciliation kind has a row with a reason, a next step, a link to its tab and an age
+    bank = rows["bank_line"]
+    assert bank["area"] == "payments" and bank["link"] == "#/reconciliation/bank" and bank["age_days"] > 0
+    assert "NEFT UNKNOWN PAYEE" in bank["reason"] and bank["amount"] == "1000.00"
+    diff = rows["statement_difference"]
+    assert diff["link"] == "#/reconciliation/supplier-statements" and "1 line" in diff["reason"]
+    small = rows["msme_deadline"]
+    assert (
+        small["ref"] == inv.no
+        and "past its payment deadline" in small["reason"]
+        and small["link"] == "#/reconciliation/msme"
+    )
+    assert small["age_days"] > 0
+
+    # and a buyer, who has no part in these, sees none of them
+    seen = {r["kind"] for r in _rows(svc, logins["buyer"], today=date(2026, 12, 14))}
+    assert not seen & {"bank_line", "statement_difference", "msme_deadline"}

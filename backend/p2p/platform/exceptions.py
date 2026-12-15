@@ -27,12 +27,12 @@ from p2p.formulas.invoice_holds import WAITING_WORDS
 from p2p.formulas.kpis import working_days_between
 from p2p.formulas.money import format_inr, format_qty
 from p2p.formulas.payment import bank_return_reason
-from p2p.formulas.words import job_name, place_words, unit_words
-from p2p.invoices import release
+from p2p.formulas.words import count, job_name, place_words, unit_words
+from p2p.invoices import reconciliation, release
 from p2p.invoices.service import READ_PERMISSIONS, asked_or_confirmed
 from p2p.orders import document as po_document
 from p2p.orders.workflow import NO_APPROVER
-from p2p.platform import alerts, permissions
+from p2p.platform import alerts, permissions, settings
 from p2p.platform.rows import rows as _rows
 from p2p.receiving import goods, services, unordered
 from p2p.requests import demand_cases, shortage_cases, supply_cases
@@ -73,6 +73,9 @@ KINDS: dict[str, str] = {
     "tds_to_confirm": "Tax at source to confirm",
     "payment_unsettled": "Payments recorded, not settled",
     "advance_unused": "Advances paid and not used",
+    "bank_line": "Bank lines to confirm",
+    "statement_difference": "Supplier statement differences",
+    "msme_deadline": "Small-supplier invoices near their deadline",
     # WP11: the planning signals and the monitoring items (agents/triggers.py, agents/monitoring.py)
     "po_late": "Orders supplying the plan are late",
     "plan_changed": "The ERP plan changed",
@@ -98,7 +101,8 @@ AREA_KINDS: dict[str, tuple[str, ...]] = {
     "receiving": ("unordered", "receipt_excess", "return_outcome", "inspection", "return_draft", "held_stock",
                   "stock_discrepancy"),
     "invoices": ("invoice", "invoice_authorise", "invoice_approve", "invoice_sender_check", "service"),
-    "payments": ("payment_failed", "payment_left_out", "tds_to_confirm", "payment_unsettled", "advance_unused"),
+    "payments": ("payment_failed", "payment_left_out", "tds_to_confirm", "payment_unsettled", "advance_unused",
+                 "bank_line", "statement_difference", "msme_deadline"),
 }  # fmt: skip
 AREA_BY_KIND = {kind: area for area, kinds in AREA_KINDS.items() for kind in kinds}
 PARTY_BY_KIND: dict[str, Literal["supplier", "bank"]] = {
@@ -114,6 +118,7 @@ CASE_ACTIONS = {
     "return_draft": "Dispatch return", "held_stock": "Review hold", "stock_discrepancy": "Check stock",
     "payment_failed": "Pay", "payment_left_out": "Review payment run", "tds_to_confirm": "Confirm tax",
     "payment_unsettled": "Check settlement", "advance_unused": "Recover advance",
+    "bank_line": "Match bank line", "statement_difference": "Explain differences", "msme_deadline": "Plan the payment",
     "rfq_no_response": "Review replies", "quote_sender_check": "Check sender", "quote_expired": "Renew quote",
     "path_case": "Choose buying route", "source_again": "Source again", "supplier_ack_confirm": "Record acknowledgement",
     "supplier_sender_check": "Check sender", "order": "Review order", "consolidated_source": "Review order",
@@ -1032,6 +1037,53 @@ def _payments(db: Session, today: date, calendar: BusinessCalendar) -> Iterator[
         )
 
 
+def _reconciliation(db: Session, today: date) -> Iterator[Stuck]:
+    """Reconciliation work nobody has finished: bank lines no payment is matched to, differences left on a supplier's
+    statement, and small suppliers' invoices at or near the MSMED Act deadline. Read from the tables and services the
+    Reconciliation tabs use; nothing is written."""
+    books, banker = ("invoice.view", "payment.view"), ("payment.view", "payment.propose")
+    for r in _rows(
+        db,
+        "select id, value_date, narration, utr, amount, why, imported_at, direction from bank_statement_line "
+        "where status = 'open' order by value_date nulls last, id limit 200",
+    ):
+        what = f"{'Debit' if r['direction'] == 'debit' else 'Credit'} of {format_inr(Decimal(r['amount']))}"
+        said = str(r["narration"] or r["utr"] or "").strip()
+        yield Stuck(
+            "bank_line", str(r["id"]), "#/reconciliation/bank",
+            f"{what} on the bank statement" + (f" ({said})" if said else "") + (f": {r['why']}" if r["why"] else " is not matched to a payment"),
+            "Finance", "Match it to a payment, or say it is a bank charge or not ours",
+            _day(r["value_date"] or r["imported_at"]), amount=Decimal(r["amount"]), act="payment.propose", see=banker,
+            short_title=said or None,
+        )  # fmt: skip
+    for r in _rows(
+        db,
+        "select v.id, v.imported_at, coalesce(s.trade_name, s.legal_name) as supplier, "
+        "count(*) filter (where l.resolved_by is null) as open_lines, count(*) as lines from vendor_statement v "
+        "join supplier s on s.code = v.supplier_code join vendor_statement_line l on l.statement_id = v.id "
+        "where l.outcome not in ('matched', 'balance') and l.row_no is not null group by v.id, s.trade_name, s.legal_name "
+        "having count(*) filter (where l.resolved_by is null) > 0 order by v.imported_at, v.id",
+    ):
+        yield Stuck(
+            "statement_difference", str(r["id"]), "#/reconciliation/supplier-statements",
+            f"{r['supplier']}'s statement differs from our books on {count(int(r['open_lines']), 'line')} "
+            f"({int(r['lines']) - int(r['open_lines'])} explained)",
+            "AP", "Explain each difference with a note, or ask the supplier for the missing document",
+            _day(r["imported_at"]), act="invoice.book", see=books, short_title=r["supplier"],
+        )  # fmt: skip
+    warn = int(settings.number(db, "msme_warn_days", "7"))
+    for r in reconciliation.msme_due(db, today, warn):
+        late = r["days_late"] > 0
+        yield Stuck(
+            "msme_deadline", str(r["invoice"]), "#/reconciliation/msme",
+            f"{r['supplier']} ({str(r['msme_category']).replace('_', ' ')}): invoice {r['number']} of {format_inr(Decimal(r['total']))} "
+            + (f"is {count(int(r['days_late']), 'day')} past its payment deadline" if late else f"is due by the deadline of {r['deadline']:%d %b %Y}"),
+            "Finance", "Pay it in the next run, or plan one before the deadline",
+            min(r["deadline"], today), amount=Decimal(r["total"]), act="payment.propose", see=books,
+            short_title=r["supplier"], record_no=r["number"],
+        )  # fmt: skip
+
+
 def _monitoring(db: Session, today: date, calendar: BusinessCalendar) -> Iterator[Stuck]:
     """The monitoring capability's items (WP11): a check nobody confirmed, a shelf lower than the books, a draft nobody
     submitted. The rule is in `agents/monitoring.py`; the sweep gives each row its one case, deadline and escalation."""
@@ -1096,6 +1148,7 @@ def collect(db: Session, today: date, calendar: BusinessCalendar) -> list[Stuck]
         *_sourcing_cases(db, RECEIPT_NEXT, owner_prefix="Buyer"),
         *_sourcing_cases(db, shortage_cases.NEXT, owner_prefix="Buyer"),
         *_payments(db, today, calendar),
+        *_reconciliation(db, today),
         *_monitoring(db, today, calendar),
         *_planning_signals(db),
     ]

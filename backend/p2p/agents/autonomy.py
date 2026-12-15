@@ -32,6 +32,7 @@ AUTOPILOT_ONLY = frozenset({"rfq.send", "stock_check.confirm"})
 HUMAN_ONLY = frozenset(
     {
         "payment_run.approve",
+        "payment_run.cancel_file",
         "payment.approve",
         "payment.record",
         "payment.fail",
@@ -60,6 +61,7 @@ LABELS = {
     "stock_check.confirm": "Confirm a stock check without a person",
     "planning.trigger": "Raise a planning signal (a late order, a plan change, an item below its level, a date at risk)",
     "payment_run.approve": "Approve a payment run",
+    "payment_run.cancel_file": "Take back a payment run's bank file",
     "supplier.set_status": "Activate or block a supplier",
     "invoice.release_block": "Release a payment block on an invoice",
     # the other permissions a proposal can wait for, named for the admin's home page

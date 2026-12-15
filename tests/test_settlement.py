@@ -191,11 +191,21 @@ def test_a_reversed_settlement_takes_the_budget_back_and_reopens_the_order_line(
     )  # fmt: skip
     assert ledger.execute(text("select status from po_line")).scalar_one() == "closed"
 
+    outbox.sent.clear()
     settlement.reversed(
         ledger, pay_no, finance, reason="wrong beneficiary",
         evidence=settlement.Evidence(b"%PDF-1.4 bank note", "return.pdf", "application/pdf"),
     )  # fmt: skip
     assert (_row(ledger, inv_no)["status"], _row(ledger, inv_no)["paid_on"]) == ("approved", None)
+    # the supplier whose advice went is told it was taken back, and Finance is asked to pay again (as for a bank return)
+    told = [m for m in outbox.sent if m["subject"] == f"Payment {pay_no} was reversed"]
+    assert len(told) == 1 and "wrong beneficiary" in told[0]["body"] and "will be paid again" in told[0]["body"]
+    assert (
+        ledger.execute(
+            text("select count(*) from task where kind = 'payment_failed' and payload->>'payment' = :p"), {"p": pay_no}
+        ).scalar_one()
+        == 1
+    )
     assert ledger.execute(text("select status from po_line")).scalar_one() == "received"
     amounts = (
         ledger.execute(text("select amount from budget_actual where source = 'payment' order by id")).scalars().all()

@@ -1236,3 +1236,63 @@ def test_when_no_model_answers_the_header_of_a_text_pdf_is_still_read_by_code(
         totals[0], totals[1], totals[1], totals[2],
     )  # fmt: skip
     assert draft["problems"][0].startswith("the assistant did not read this document")
+
+
+# ---- an invoice that arrives as Excel, CSV, text or HTML (L3-55) ---------------------------------
+
+
+def _as_files(spec: Spec) -> dict[str, bytes]:
+    """The same invoice as a mail body (text and HTML) and as a sheet (xlsx and csv)."""
+    import io
+
+    import openpyxl
+
+    lines = docs.text_lines(spec)
+    book = openpyxl.Workbook()
+    for line in lines:
+        book.active.append([line])  # type: ignore[union-attr]
+    out = io.BytesIO()
+    book.save(out)
+    page = "<html><head><title>x</title><style>p{}</style></head><body>" + "".join(f"<p>{ln}</p>" for ln in lines)
+    return {
+        "inv.txt": "\n".join(lines).encode(),
+        "inv.html": (page + "<script>alert(1)</script></body></html>").encode(),
+        "inv.xlsx": out.getvalue(),
+        "inv.csv": "\n".join(f'"{ln}"' for ln in lines).encode(),
+    }
+
+
+@pytest.mark.parametrize("name", ["inv.txt", "inv.html", "inv.xlsx", "inv.csv"])
+def test_the_text_of_an_excel_csv_text_or_html_invoice_is_read_locally_with_its_amounts_whole(name: str) -> None:
+    # given the invoice printed as a sheet or as the body of a mail, with an amount that has thousands commas
+    spec = Spec(rows=[Row("Bearing", D(10), D(1250))])
+    data = _as_files(spec)[name]
+
+    # when its text is taken out
+    found = reading.extract_text(data, name)
+
+    # then the number, the date and every amount are there as printed, and a script in a page is not
+    assert spec.number in found and "12,500.00" in found and "alert" not in found and "<p>" not in found
+    assert f"{spec.total:,.2f}" in found
+
+
+def test_ap_uploads_an_html_invoice_over_the_api_and_it_is_read_like_a_pdf(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
+    # given an invoice that came as the body of a mail, saved as a page
+    po_no, _ = _goods(ledger)
+    slug, sfx = ledger.info["slug"], ledger.info["sfx"]
+    ap = users.create_user(slug, f"ap{sfx}@x.example", PASSWORD, "An AP", "AP")
+    spec = _spec(po_no)
+    gw, provider = _gateway(_says(spec))
+    ui_api.use_gateway(gw)
+    try:
+        # when AP uploads it (a made-up type is still refused)
+        files = {"file": ("mail.html", _as_files(spec)["inv.html"], "text/html")}
+        up = client.post(
+            "/api/invoice-drafts/upload", files=files, headers=_headers(slug, ap, "AP"), params={"supplier_code": "S1"}
+        )
+    finally:
+        ui_api.use_gateway(None)
+
+    # then it is read by the same step as a PDF and a draft waits for AP
+    assert up.status_code == 201 and provider.calls == ["cheap"]
+    assert (up.json()["status"], up.json()["path"], up.json()["number"]) == ("pending", "model", spec.number)

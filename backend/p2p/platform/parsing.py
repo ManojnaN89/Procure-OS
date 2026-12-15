@@ -1,13 +1,15 @@
 """Document parsing: PDF, scans, Word, Excel and CSV into text and tables with page positions.
 
 PDF, Word and images go through Docling (with RapidOCR for scans). Excel and CSV are read directly so the cell
-values stay exact. The original file is stored separately by the file store; this only reads it.
+values stay exact; an HTML page (a mailed invoice) is reduced to its visible text locally. The original file is stored separately by the file store; this only reads it.
 """
 
 import csv
 import io
+import re
 import threading
 from dataclasses import dataclass, field
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 from zipfile import ZipFile
@@ -116,8 +118,56 @@ def _parse_csv(data: bytes) -> ParsedDocument:
     return ParsedDocument(text="\n".join(" | ".join(r) for r in rows), tables=[ParsedTable(rows=rows)], engine="csv")
 
 
+def read_text(data: bytes) -> str:
+    """A plain text file as written: UTF-8 (or the Windows code page an Indian mail client saves), lines kept."""
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return data.decode("cp1252", errors="replace")
+
+
+class _HtmlText(HTMLParser):
+    """The visible text of an HTML page: a block ends a line, a table cell is divided from the next by ' | '."""
+
+    BLOCKS = {"p", "div", "br", "tr", "li", "h1", "h2", "h3", "h4", "h5", "h6", "table", "section", "hr"}
+    SKIP = {"script", "style", "head", "title"}
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+        self.hidden = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in self.SKIP:
+            self.hidden += 1
+        elif tag in self.BLOCKS:
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in self.SKIP:
+            self.hidden = max(self.hidden - 1, 0)
+        elif tag in ("td", "th"):
+            self.parts.append(" | ")
+        elif tag in self.BLOCKS:
+            self.parts.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        if not self.hidden:
+            self.parts.append(data)
+
+
+def _parse_html(data: bytes) -> ParsedDocument:
+    """The text of an HTML page (a mailed invoice), read locally with the standard library; nothing is fetched or run."""
+    reader = _HtmlText()
+    reader.feed(read_text(data))
+    lines = [re.sub(r"[ \t\xa0]+", " ", line).strip(" |") for line in "".join(reader.parts).split("\n")]
+    return ParsedDocument(text="\n".join(line for line in lines if line.strip()), engine="html")
+
+
 def parse_document(data: bytes, filename: str) -> ParsedDocument:
     suffix = Path(filename).suffix.lower()
+    if suffix in (".html", ".htm"):
+        return _parse_html(data)
     if suffix in (".xlsx", ".xlsm"):
         return _parse_xlsx(data)
     if suffix in (".csv", ".txt"):

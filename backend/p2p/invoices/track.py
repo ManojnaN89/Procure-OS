@@ -23,6 +23,8 @@ _READS = {
     "rfq": permissions.QUOTATIONS,
     "po": tuple(action for action in permissions.ORDERS if action != "po.approve"),
     "goods_receipt": permissions.RECEIVING,
+    "inspection": permissions.RECEIVING,
+    "supplier_return": permissions.RECEIVING,
     "service_entry": ("grn.create", "invoice.view", "invoice.book", "invoice.match"),
     "invoice": permissions.INVOICES,
     "payment": permissions.PAYMENTS,
@@ -45,6 +47,8 @@ _SCOPES = {
 }
 _ORDER_LINKS = {
     "goods_receipt": "select po_no from goods_receipt where no = :no",
+    "inspection": "select po_no from goods_receipt where no = :no",
+    "supplier_return": "select distinct po_no from supplier_return_line where return_no = :no and po_no is not null",
     "service_entry": "select po_no from service_entry where no = :no",
     "invoice": "select distinct po_no from invoice_line where invoice_no = :no",
     "payment": """
@@ -68,6 +72,8 @@ def document_key(db: Session, number: str) -> tuple[str, str] | None:
     for candidate in dict.fromkeys((number, number.upper())):
         if candidate and (kind := trace.kind_of(db, candidate)):
             return kind, candidate
+    if (full := trace.expand_number(db, number)) and (kind := trace.kind_of(db, full)):
+        return kind, full  # a short number ('PO-12') when only one document can be meant
     return None
 
 
@@ -561,7 +567,10 @@ _QUANTITIES = {
               where rfq_no = any(:nos) order by rfq_no, line_no""",
     "po": """select po_no as no, coalesce(description, item_code) as item, qty, uom from po_line
              where po_no = any(:nos) order by po_no, line_no""",
-    "goods_receipt": """select g.gr_no as no, coalesce(l.description, l.item_code) as item, g.qty_received as qty, l.uom
+    "supplier_return": """select r.return_no as no, coalesce(r.description, r.item_code) as item, r.qty, r.uom
+                          from supplier_return_line r where r.return_no = any(:nos) order by r.return_no, r.line_no""",
+    "goods_receipt": """select g.gr_no as no, coalesce(l.description, l.item_code) as item, g.qty_received as qty, l.uom,
+                        g.qty_accepted as accepted, g.qty_rejected as rejected, g.qty_refused as refused
                         from gr_line g join po_line l on l.po_no = g.po_no and l.line_no = g.po_line_no
                         where g.gr_no = any(:nos) order by g.gr_no, g.po_line_no""",
     "service_entry": """select e.no, coalesce(l.description, l.item_code) as item, e.qty_accepted as qty, l.uom

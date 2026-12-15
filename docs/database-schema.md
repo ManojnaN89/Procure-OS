@@ -237,7 +237,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **goods_receipt** · no* text, po_no text, location_code text, gate_entry_at timestamptz, received_by text, delivery_challan_no? text, supplier_invoice_ref? text, eway_bill_no? text, vehicle_no? text, inspection_status text, accepted_on? date, remarks? text, posted_by text, created_at timestamptz, tolerance_version? int, status text, source text, external_ref? text, inspected_by? text, inspected_at? timestamptz, reversed_on? date, reversed_by? text, reversal_reason? text, reversal_proposal_id? bigint
 
-**gr_line** · gr_no* text, po_no text, po_line_no* int, qty_received num, qty_accepted? num, qty_rejected? num, reject_reason? text, qty_excess num, external_line? text, batch_no? text, mfg_date? date, expiry_date? date, lot_id? bigint
+**gr_line** · gr_no* text, po_no text, po_line_no* int, qty_received num, qty_accepted? num, qty_rejected? num, reject_reason? text, qty_excess num, external_line? text, batch_no? text, mfg_date? date, expiry_date? date, lot_id? bigint, qty_refused num, refused_reason? text
 
 **gst_registration** · gstin* text, state_code? text, legal_address? text, pincode? text, is_default? bool
 

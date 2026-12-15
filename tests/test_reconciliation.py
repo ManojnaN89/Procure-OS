@@ -24,6 +24,7 @@ from test_invoices import (  # noqa: F401 - fixtures
     _sent,
     ledger,
 )
+from test_notes import _credit_note
 from test_orders import shop  # noqa: F401 - fixtures
 from test_payments import _file, _people, _propose, _statement_for, _two_suppliers
 from test_receiving import store  # noqa: F401 - fixtures
@@ -32,7 +33,7 @@ from test_sourcing import Outbox, db, outbox  # noqa: F401 - fixtures
 from p2p.formulas import payment as pay_rules
 from p2p.formulas import reconciliation as rec
 from p2p.formulas.calendar import pin_today
-from p2p.invoices import bank_statement, notes, reconciliation, trace, vendor_statement
+from p2p.invoices import bank_statement, notes, reconciliation, trace, track, vendor_statement
 from p2p.invoices import payment as payments
 from p2p.invoices import service as invoices
 from p2p.invoices.service import InvoiceError
@@ -425,6 +426,42 @@ def test_given_a_paid_order_when_traced_from_any_document_then_the_whole_chain_c
 
 
 # ---- a supplier's statement on the books ----------------------------------------------------------
+
+
+def test_the_trace_shows_the_return_the_inspection_result_and_the_credit_note_and_takes_a_short_number(
+    ledger: Session, outbox: Outbox  # noqa: F811
+) -> None:  # fmt: skip
+    # given 10 received of which 2 were rejected at the gate and sent back, an invoice for all 10, and a credit note
+    # for the 2 that a second person approved
+    po_no, _ = _sent(ledger, qty="10", price="100")
+    posted = _receive(ledger, po_no, "10", rejected="2", reason="Cracked")
+    billed = _invoice(ledger, po_no, "10", "100", number="TR-1")
+    credit = _credit_note(ledger, billed.no, "2", "100", number="CN-TR")
+    notes.approve(ledger, credit, 2)
+
+    # when the order is traced
+    chain = trace.chain(ledger, po_no)
+
+    # then the rejection, the return challan and the credit note are in the chain, not only the receipt and invoice
+    assert chain is not None
+    stages = {s["stage"]: s["items"] for s in chain["stages"]}
+    (returned,) = stages["supplier_return"]
+    assert (
+        returned["no"] == posted.return_no
+        and returned["qty"] == D("2")
+        and "Rejected at the gate" in returned["detail"]
+    )
+    (inspected,) = stages["inspection"]
+    assert inspected["no"] == posted.no and "8.0000 accepted, 2.0000 rejected" in inspected["detail"]
+    assert "Cracked" in inspected["detail"]
+    assert {i["no"] for i in stages["invoice"]} == {billed.no, credit}
+    assert next(i for i in stages["invoice"] if i["no"] == credit)["type"] == "credit_note"
+
+    # and the number part alone finds the order when only one document has it, and nothing when it is ambiguous or unknown
+    short = "PO-" + str(int(po_no.rsplit("-", 1)[1]))
+    assert trace.expand_number(ledger, short) == po_no
+    assert track.document_key(ledger, short) == ("po", po_no)
+    assert trace.expand_number(ledger, "PO-98765") is None and trace.expand_number(ledger, "PO") is None
 
 
 def _statement(rows: list[str]) -> bytes:

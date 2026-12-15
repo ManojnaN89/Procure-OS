@@ -164,6 +164,7 @@ PROPOSALS = {
     "sourcing.agree_direct": ("Direct buy", "#/rfqs"),
     "sourcing.loosen_route": ("Looser buying route", "#/rfqs"),
     "payment_run.approve": ("Payment run", "#/payments"),
+    "payment_run.cancel_file": ("Take back a bank file", "#/payments"),
     "invoice.release_block": ("Blocked invoice", "#/invoices"),
     "supplier.set_status": ("Supplier status", "#/vendors"),
     "supplier.set_bank": ("Supplier bank change", "#/vendors"),

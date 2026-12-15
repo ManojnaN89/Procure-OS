@@ -11,7 +11,7 @@ what was confirmed is blocked as not confirmed. The GST rate and the tax on each
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
 
 MATCHED = "matched"
 WITHIN = "within_tolerance"
@@ -114,6 +114,18 @@ def price_credit(credit: Decimal, invoice_price: Decimal, qty: Decimal, availabl
     return max(credit - for_qty, Decimal(0)), for_qty
 
 
+def credited_units(for_qty: Decimal, invoice_price: Decimal, qty: Decimal, available: Decimal) -> Decimal:
+    """The billed units an approved credit note has paid back, from the part of its credit that went to goods not
+    accepted (`price_credit`'s second figure): all of them when it covers their whole value, else the whole units
+    its money buys at the invoice price (to four decimals)."""
+    short = min(max(qty - available, Decimal(0)), qty)
+    if short <= 0 or for_qty <= 0 or invoice_price <= 0:
+        return Decimal(0)
+    if for_qty >= (short * invoice_price).quantize(TWO_PLACES, rounding=ROUND_HALF_UP):
+        return short
+    return min((for_qty / invoice_price).quantize(Decimal("0.0001"), rounding=ROUND_DOWN), short)
+
+
 def judge_line(
     order_price: Decimal,
     invoice_price: Decimal,
@@ -123,6 +135,7 @@ def judge_line(
     *,
     service: bool = False,
     credit: Decimal = Decimal(0),
+    credited_qty: Decimal = Decimal(0),
 ) -> LineVerdict:
     """One invoice line. The price passes only within both the percentage and the rupee limit; the quantity must be
     within what was accepted. Every reason is kept, so a price block no longer hides a quantity problem.
@@ -149,7 +162,7 @@ def judge_line(
     if credit > 0:
         variance = max(variance - credit, Decimal("0.00"))
     allowed = available + available * tol.qty_pct / 100
-    if qty > allowed:
+    if qty - max(credited_qty, Decimal(0)) > allowed:  # units a credit note paid back are not over-invoiced
         reasons.append(SERVICE if service else QTY)
     qty_var = max(qty - available, Decimal(0))
     if reasons:

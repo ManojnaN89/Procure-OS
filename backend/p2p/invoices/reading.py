@@ -43,6 +43,7 @@ from p2p.platform.sod import Actor
 
 SERVICE = Actor("service", "invoice_reading")
 SUPPORTED = (".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp")
+TEXT_FORMATS = (".xlsx", ".csv", ".txt", ".html", ".htm")  # read locally to text; accepted on upload (L3-55)
 MIN_TEXT = 40  # a PDF with less text than this is a scan: it goes to the OCR parser
 RATES = {Decimal(x) for x in ("0", "0.25", "3", "5", "12", "18", "28")}
 D = Decimal
@@ -74,6 +75,8 @@ def extract_text(data: bytes, filename: str) -> str:
             pass
     from p2p.platform import parsing
 
+    if filename.lower().endswith(".txt"):  # plain text: a comma in an amount must not split a line
+        return parsing.read_text(data)
     parsed = parsing.parse_document(data, filename)
     return merge_tables(parsed.text, [cells for t in parsed.tables for cells in t.rows])
 

@@ -3835,6 +3835,8 @@ def get_receipt(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
                 if ln["qty_accepted"] is not None
                 else None,
                 "rejected": _qty(ln["qty_rejected"]),
+                "refused": _qty(ln["qty_refused"]) if ln["qty_refused"] else None,
+                "refused_reason": ln["refused_reason"],
                 "excess": _qty(ln["qty_excess"]),
                 "excess_status": excess.get(int(ln["po_line_no"]), {}).get("status"),
                 # a line kept by batch shows which one, with its dates and what the lot is doing
@@ -3902,6 +3904,8 @@ def receive_goods(
                 str(raw["batch_no"]) if raw.get("batch_no") else None,
                 date.fromisoformat(str(raw["mfg_date"])) if raw.get("mfg_date") else None,
                 date.fromisoformat(str(raw["expiry_date"])) if raw.get("expiry_date") else None,
+                _decimal(raw["qty_refused"], "qty_refused") if raw.get("qty_refused") not in (None, "") else None,
+                str(raw["refused_reason"]).strip()[:300] if raw.get("refused_reason") else None,
             )
             for raw in raw_lines
         ]
@@ -3920,9 +3924,11 @@ def receive_goods(
     def post() -> dict[str, Any]:
         done = goods.post_receipt(db, no, lines, header, ctx.user_id, as_of=business_today(), tenant=ctx.slug)
         goods.tell_requesters(db, ctx.slug, done.no)
+        goods.tell_refused(db, ctx.slug, done.no)
         goods.reserve_arrived(db, ctx.slug, done.no)
         return {
             "receipt": done.no,
+            "refused": {k: str(v) for k, v in done.refused.items()},
             "po_status": done.po_status,
             "pending_inspection": done.pending_inspection,
             "accepted": {k: str(v) for k, v in done.accepted.items()},

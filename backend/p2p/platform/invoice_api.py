@@ -1019,6 +1019,19 @@ def send_query(no: str, payload: dict[str, Any], db: Db, ctx: Ctx) -> dict[str, 
     return sent
 
 
+@router.post("/invoices/{no}/withdraw-approval")
+def withdraw_approval(
+    no: str, payload: dict[str, Any], db: Db, ctx: Annotated[routing.TenantContext, Depends(require("invoice.approve"))]
+) -> dict[str, Any]:
+    """Take an approved invoice back to review while it is not in a payment run (L3-53)."""
+
+    def go() -> dict[str, Any]:
+        invoices.withdraw_approval(db, no, str(payload.get("reason") or ""), ctx.user_id)
+        return {"invoice": no, "status": "blocked"}
+
+    return _error(go)
+
+
 @router.post("/invoices/{no}/cancel")
 def cancel(
     no: str, payload: dict[str, Any], db: Db, ctx: Annotated[routing.TenantContext, Depends(require("invoice.match"))]
