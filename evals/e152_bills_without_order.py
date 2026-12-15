@@ -111,19 +111,22 @@ def run(ctx) -> Outcome:
         if D(row[3]) != totals["N1"]:
             out.find("high", f"the recorded total is {row[3]}")
 
-    # ---- N2: the finance band, with its engagement letter ----
+    # ---- N2: the manager's band, with its engagement letter ----
+    # NPO-02 names the Manager (U07), who owns CC-ADM and would authorise the bill himself and then be left out of its chain:
+    # the fee is booked to CC-PRD (owner U01, Operations), so U01 authorises and the Manager approves
     n2_resp = bill("PRF", "75000.00", supplier_code="SUP-011", number="MG/2627/112", on=date(2026, 11, 19),
-                   documents=[{"id": copy, "kind": "copy"}, {"id": letter, "kind": "supporting"}])
+                   documents=[{"id": copy, "kind": "copy"}, {"id": letter, "kind": "supporting"}],
+                   cost_centre_code="CC-PRD")
     if n2_resp.status_code not in (200, 201):
         out.find("high", f"the accountant's bill with its letter was refused: {n2_resp.status_code} {n2_resp.text[:200]}")
     else:
         no2 = (n2_resp.json().get("invoice") or {}).get("no") if isinstance(n2_resp.json().get("invoice"), dict) else n2_resp.json().get("invoice")
-        client.post(f"/api/invoices/{no2}/authorise", json={}, headers=b.org_login(world, "U07"))
+        client.post(f"/api/invoices/{no2}/authorise", json={}, headers=b.org_login(world, "U01"))
         db.expire_all()
         status = b.one(world, "select status from invoice where no = :n", n=no2)
         steps = b.all_rows(world, "select approver from invoice_approval_step where invoice_no = :n order by step", n=no2)
-        if status != "awaiting_approval" or [s[0] for s in steps] != ["U05"]:
-            out.find("high", f"the PRF bill is {status} with steps {steps}; NPO-02 names U05 alone")
+        if status != "awaiting_approval" or [s[0] for s in steps] != ["U07"]:
+            out.find("high", f"the PRF bill is {status} with steps {steps}; NPO-02 names the Manager U07 alone")
 
     # ---- N3 and the limits: each refusal, and nothing written ----
     before = int(b.one(world, "select count(*) from invoice"))
