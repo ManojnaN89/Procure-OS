@@ -106,9 +106,12 @@ def over_pct(db: Session, category: str | None, on: date | None = None) -> Decim
 BUYER_MAY_RECEIVE = "buyer_may_receive"
 
 
-def requester_of(db: Session, po: dict[str, Any]) -> str | None:
+def requester_of(db: Session, po: dict[str, Any], *, person_only: bool = False) -> str | None:
+    """Who asked for the goods. A request the system made (stock level, ERP demand) has no requester: its owner is the
+    department's head, who answers for it but did not ask. `person_only` leaves that owner out."""
     return db.execute(
-        text("select coalesce(requester, owner_code) from request where no = :r"), {"r": po["request_no"]}
+        text(f"select {'requester' if person_only else 'coalesce(requester, owner_code)'} from request where no = :r"),  # noqa: S608
+        {"r": po["request_no"]},
     ).scalar()
 
 
@@ -129,6 +132,7 @@ def conflict_of(
     *,
     requester_may: bool = False,
     receiving: bool = False,
+    inspecting: bool = False,
     on: date | None = None,
 ) -> str | None:
     """Why this person may not receive this order, or None. The receiver differs from the buyer, the approvers and the
@@ -136,7 +140,8 @@ def conflict_of(
     `receiving`: the question is about booking (or reversing) a receipt. A small team may let the order's buyer do that
     (setting `buyer_may_receive`), since the buyer holds none of the five duties of segregation; never an inspection.
     The requester may book it when the company's `sod_rule` for requester+receiver on the date is `allowed_logged`
-    (`requester_shares`: with a reason); never inspect it."""
+    (`requester_shares`: with a reason); never inspect it. `inspecting`: only a person who asked for the goods counts as
+    the requester, not the head of the department that a system-made request belongs to (so the store can inspect them)."""
     me = org_code_of(db, user_id)
     if me is None:
         return None  # a login with no place in the organisation holds none of those duties
@@ -150,7 +155,7 @@ def conflict_of(
         return "the buyer who ordered cannot also receive the goods"
     if me in approvers:
         return "an approver of the order cannot also receive the goods"
-    if me == requester_of(db, po) and not requester_may:
+    if me == requester_of(db, po, person_only=inspecting) and not requester_may:
         if receiving and requester_shares(db, po, user_id, on) is not None:
             return None
         return "the person who asked for the goods cannot also receive them"
@@ -733,7 +738,7 @@ def inspect(
             reason="the company allows the person who received the goods to inspect them (receiver_may_inspect)",
         )  # fmt: skip
     po = dict(db.execute(text("select * from po where no = :n for update"), {"n": gr["po_no"]}).mappings().one())
-    conflict = conflict_of(db, po, user_id)
+    conflict = conflict_of(db, po, user_id, inspecting=True)
     if conflict:
         raise ReceiptError(
             "segregation of duties: "

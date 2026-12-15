@@ -5,6 +5,9 @@ submitted, and each later step checks again when it opens (approvals/rules.py de
 request was submitted still gets the steps that open while the approver is away. The deputy must be able to approve, and
 never decides a request they raised themselves (workflow checks that at every decision).
 
+A deputy named for a range that has started also takes the requests already waiting with the approver: when they are
+named (workflow.bind_deputy), and when they first act on one (workflow `_stand_in`, for a range that started later).
+
 A deputy also stands in for the store check and for a draft request, but only for the work the delegation names
 (`covers`: approvals, stock_check, draft_requests) and only while it runs. They act with the delegator's roles, so the
 delegator's location and department limit what they may do, and the audit row keeps the person the work was for.
@@ -153,6 +156,8 @@ def name_deputy(
         f"From {start:%d %b %Y} to {end:%d %b %Y}, {_and([WORDS[w] for w in work])} for {workflow.name_of(db, me)} "
         f"come to you.",
     )  # fmt: skip
+    if APPROVALS in work and start <= business_today():  # requests already waiting with the approver move over
+        workflow.bind_deputy(db, tenant, me)
     return new_id
 
 

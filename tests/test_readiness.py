@@ -115,6 +115,17 @@ def test_one_finance_person_for_the_run_controls_passes_only_with_the_single_sig
     assert any("proposes, signs and records payment runs" in p for p in _problems(found, "payment_payers"))
 
 
+def test_operations_alone_may_inspect_what_it_receives_only_with_the_receiver_may_inspect_setting(apex: str) -> None:
+    """Owner, 15 Dec: Operations receives and inspects in the Apex demo (Finance holds no `grn.inspect`)."""
+    with Session(routing.engine_for(apex)) as db:
+        on = _problems(readiness.check(db, apex, group="setup"), "separation")
+        db.execute(text("update org_setting set value = 'false' where key = 'receiver_may_inspect'"))
+        off = _problems(readiness.check(db, apex, group="setup"), "separation")
+        db.rollback()
+    assert not any("(SEP-16)" in p for p in on), on
+    assert any("could not get an inspection decided done (SEP-16)" in p for p in off), off
+
+
 def test_a_maker_who_is_their_own_only_checker_fails_separation(apex: str) -> None:
     """Finance proposes payment runs; with the payment run rule naming Finance too, nobody else may approve them."""
     with Session(routing.engine_for(apex)) as db:

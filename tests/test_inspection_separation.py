@@ -83,6 +83,34 @@ def test_given_the_same_order_when_its_buyer_or_requester_inspects_then_the_duti
         goods.inspect(store, gr, [goods.Decision(1, D("10"), D("0"))], logins["procurement"], as_of=TODAY)
 
 
+def test_given_a_request_the_system_made_when_the_department_head_it_belongs_to_inspects_then_it_is_accepted(
+    store: Session, outbox: Outbox
+) -> None:  # noqa: F811
+    """L1-42: a stock-level or ERP request has no requester; its owner is the department's head, who did not ask."""
+    gr, logins = _waiting(store)
+    store.execute(text("update request set requester = null, owner_code = 'U4', channel = 'planning'"))
+    store.commit()
+
+    done = goods.inspect(store, gr, [goods.Decision(1, D("10"), D("0"))], logins["keeper"], as_of=TODAY)
+
+    assert done.accepted == {1: D("10")}
+
+
+def test_given_a_request_the_system_made_when_its_head_receives_the_goods_then_a_reason_is_still_needed(
+    store: Session, outbox: Outbox
+) -> None:  # noqa: F811
+    """Only the inspection leaves the department head out of the requester rule; receiving is unchanged."""
+    _, logins = _waiting(store)
+    store.execute(text("update request set requester = null, owner_code = 'U4', channel = 'planning'"))
+    store.commit()
+    po = dict(store.execute(text("select * from po")).mappings().one())
+
+    assert (
+        goods.conflict_of(store, po, logins["keeper"]) == "the person who asked for the goods cannot also receive them"
+    )
+    assert goods.conflict_of(store, po, logins["keeper"], inspecting=True) is None
+
+
 def test_given_a_receipt_when_another_store_person_inspects_it_then_it_is_accepted(
     store: Session, outbox: Outbox
 ) -> None:  # noqa: F811
@@ -133,3 +161,17 @@ def test_readiness_has_the_inspection_separation_rule() -> None:
     sep = next(s for s in readiness.SEPARATION if s.code == "SEP-16")
     assert (sep.what, sep.makers, sep.checkers) == ("an inspection decided", "grn.create", "grn.inspect")
     assert "receiving/goods.py" in sep.enforced_in
+
+
+def test_apex_operations_inspects_goods_and_finance_does_not() -> None:
+    """Owner, 15 Dec: Operations inspects what it receives (logged); Finance approves invoices and never touches goods."""
+    import pathlib
+
+    import yaml
+
+    apex = yaml.safe_load(
+        (pathlib.Path(__file__).parent.parent / "datagen/catalog/apex/company.yaml").read_text(encoding="utf-8")
+    )
+
+    assert "grn.inspect" in apex["role_permissions"]["Operations"]
+    assert "grn.inspect" not in apex["role_permissions"]["Finance"]

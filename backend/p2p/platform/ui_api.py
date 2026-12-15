@@ -2981,7 +2981,7 @@ def _po_record_context(db: Session, po: dict[str, Any], people: People) -> dict[
     )[0]
     sender = _rows(
         db,
-        "select case when a.actor_type = 'user' then a.actor_id else a.actor_type end as actor "
+        "select case when a.actor_type = 'user' then a.actor_id else a.actor_type || ':' || a.actor_id end as actor "
         "from audit_event a where a.entity = 'po' and a.entity_id = :n "
         "and a.action in ('po.send', 'po.supplier_answer_reopened') "
         "and (a.at = :sent_at or a.after->>'version' = :version) "
@@ -3010,8 +3010,13 @@ def _po_record_context(db: Session, po: dict[str, Any], people: People) -> dict[
 
 
 def _po_person(people: People, actor: str | int | None) -> str | None:
-    if actor and str(actor).partition(":")[0] in {"service", "rule", "system", "agent"}:
+    """A person's name; "Autopilot" only for what Autopilot or the touchless rule did; any other service reads "System"
+    (the dispatch that sends an order a person approved is not Autopilot)."""
+    kind, _, name = str(actor or "").partition(":")
+    if kind in {"rule", "agent"} or (kind in {"service", "system"} and name.startswith("autopilot")):
         return "Autopilot"
+    if kind == "buyer":  # the approval of a catalog order is the buyer's own issue (orders/workflow.py)
+        return f"{people.display(people(name)) or name} (buyer's issue)"
     return people.display(people(actor))
 
 
@@ -3725,7 +3730,7 @@ def _inspect_blocked(db: Session, ctx: routing.TenantContext, g: dict[str, Any])
     if receiver and settings.value(db, "receiver_may_inspect", "false").strip().lower() != "true":
         return "You received these goods, so someone else must inspect them."
     po = db.execute(text("select * from po where no = :n"), {"n": g["po_no"]}).mappings().one()
-    conflict = goods.conflict_of(db, dict(po), ctx.user_id)
+    conflict = goods.conflict_of(db, dict(po), ctx.user_id, inspecting=True)
     if conflict:
         reason = conflict.replace("receive the goods", "inspect the goods").replace("receive them", "inspect them")
         return f"{reason[0].upper()}{reason[1:]}, so someone else must inspect them."

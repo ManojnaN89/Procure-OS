@@ -393,7 +393,8 @@ class History(Buying):
     def rule(self, document: str, value: Decimal, category: str | None) -> dict[str, str]:
         rules = [r for r in self.m["approval_rule"] if r["document"] == document
                  and D(r["min_value"]) <= value <= D(r["max_value"])
-                 and not r["approver_chain"].startswith("+") and r["location_code"] == "ANY"]  # fmt: skip
+                 and not r["approver_chain"].startswith("+") and r["location_code"] == "ANY"
+                 and r["spend_type"] not in ("catalog", "non_catalog")]  # fmt: skip  # order kinds, not bands
         mine = [r for r in rules if r["category_code"] == category]
         return (mine or [r for r in rules if r["category_code"] == "ANY"])[0]
 

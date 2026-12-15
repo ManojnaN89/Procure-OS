@@ -72,6 +72,7 @@ class ApprovalRule:
     sources: tuple[Source, ...] = ()  # one per role, in the same order
     chain: str = ""  # as stored: 'auto', 'buyer', 'amend' or roles
     max_pct: Decimal | None = None  # an optional percentage cap alongside the value band
+    spend_type: str = "ANY"  # the spend type the chosen row names ('ANY': it applies whatever the spend)
 
     @property
     def is_automatic(self) -> bool:
@@ -331,7 +332,7 @@ def find_rule(
                 sources.append(Source(int(r["id"]), r["rule_code"], int(r["version"]), _why(r, value, True), adds=True))
     return ApprovalRule(
         base["rule_code"], int(base["version"]), tuple(roles), base["min_value"], base["max_value"], tuple(sources),
-        chain.strip(), base["max_pct"],
+        chain.strip(), base["max_pct"], base["spend_type"],
     )  # fmt: skip
 
 
@@ -348,8 +349,9 @@ def _strictest(found: list[ApprovalRule]) -> ApprovalRule:
     # all automatic: the next band up is where the first of them ends
     top = min(r.max_value for r in found) if not roles else base.max_value
     return ApprovalRule(
-        base.code, base.version, tuple(roles), base.min_value, top, tuple(sources), base.chain, base.max_pct
-    )
+        base.code, base.version, tuple(roles), base.min_value, top, tuple(sources), base.chain, base.max_pct,
+        base.spend_type,
+    )  # fmt: skip
 
 
 def request_categories(db: Session, no: str) -> tuple[str | None, ...]:
