@@ -10,7 +10,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from p2p.formulas.calendar import business_today
-from p2p.masters import supplier_status, suppliers
+from p2p.masters import bank_proof, supplier_status, suppliers
 from p2p.platform import files, ratelimit, routing
 from p2p.platform.permissions import require, require_any
 from p2p.platform.sod import user as user_actor
@@ -76,6 +76,45 @@ async def verify_candidate(
     proof = await _evidence(ctx.slug, evidence)
     try:
         return suppliers.verify_candidate(db, ctx.slug, code, candidate_id, ctx.user_id, method.strip(), evidence=proof)
+    except suppliers.SupplierError as exc:
+        raise _refused(exc, db) from None
+
+
+@router.post("/{code}/bank-document", dependencies=[ratelimit.limited("upload")])
+async def read_bank_document(
+    code: str,
+    db: Db,
+    ctx: Reader,
+    file: UploadFile | None = None,
+    account_no: Annotated[str, Form()] = "",
+    ifsc: Annotated[str, Form()] = "",
+    holder_name: Annotated[str, Form()] = "",
+    bank_name: Annotated[str, Form()] = "",
+    branch: Annotated[str, Form()] = "",
+) -> dict[str, Any]:
+    """A cancelled cheque or bank letter (read here, never by a model) and/or typed details, as a draft the person
+    confirms through the bank change: account, IFSC, holder, bank, branch, and the holder against the legal name."""
+    proof = await _evidence(ctx.slug, file)
+    typed = {
+        "account_no": account_no,
+        "ifsc": ifsc,
+        "holder_name": holder_name,
+        "bank_name": bank_name,
+        "branch": branch,
+    }
+    try:
+        return bank_proof.read_proof(
+            db, code, proof.data if proof else None, proof.filename if proof else None, typed, ctx.user_id
+        )
+    except suppliers.SupplierError as exc:
+        raise _refused(exc, db) from None
+
+
+@router.post("/{code}/bank-candidates/{candidate_id}/document-check")
+def check_candidate_document(code: str, candidate_id: int, db: Db, ctx: Finance) -> dict[str, Any]:
+    """Finance: are the account and IFSC of a pending change on the document that came with it (yes or no)."""
+    try:
+        return bank_proof.check_candidate(db, ctx.slug, code, candidate_id, ctx.user_id)
     except suppliers.SupplierError as exc:
         raise _refused(exc, db) from None
 

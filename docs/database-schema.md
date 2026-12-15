@@ -333,7 +333,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **org_user_role** · id* bigint, user_code? text, role? text, scope_location? text, scope_department? text
 
-**payment** · no* text, run_no text, type text, supplier_code text, po_no? text, amount num, tds_amount num, msme_interest num, mode text, reference? text, utr? text, paid_on? date, remittance_sent_at? timestamptz, created_at timestamptz, status text, value_date? date, bank_account_id? bigint, recorded_by? text, recorded_at? timestamptz, evidence_document_id? bigint, settled_at? timestamptz, settled_line_id? bigint, failed_by? text, failed_at? timestamptz, fail_reason? text, fail_line_id? bigint, cancel_reason? text, legal_entity_code? text
+**payment** · no* text, run_no text, type text, supplier_code text, po_no? text, amount num, tds_amount num, msme_interest num, mode text, reference? text, utr? text, paid_on? date, remittance_sent_at? timestamptz, created_at timestamptz, status text, value_date? date, bank_account_id? bigint, recorded_by? text, recorded_at? timestamptz, evidence_document_id? bigint, settled_at? timestamptz, settled_line_id? bigint, failed_by? text, failed_at? timestamptz, fail_reason? text, fail_line_id? bigint, cancel_reason? text, legal_entity_code? text, bank_checked_by? text, bank_checked_at? timestamptz, bank_check_reason? text
 
 **payment_allocation** · payment_no* text, invoice_no* text, amount num, discount num
 
@@ -493,7 +493,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **supplier_address** · id* bigint, supplier_code? text, type? text, gstin? text, address? text, city? text, state_code? text, pincode? text
 
-**supplier_bank_account** · id* bigint, supplier_code? text, bank_code? text, account_no? text, ifsc? text, verified? bool, verified_on? date, submitted_by? text, verification_method? text, evidence_document_id? bigint, verified_by? text, verified_at? timestamptz, holder_name? text
+**supplier_bank_account** · id* bigint, supplier_code? text, bank_code? text, account_no? text, ifsc? text, verified? bool, verified_on? date, submitted_by? text, verification_method? text, evidence_document_id? bigint, verified_by? text, verified_at? timestamptz, holder_name? text, changed_on? date
 
 **supplier_bank_candidate** · id* bigint, supplier_code text, account_no text, ifsc text, submitted_by text, channel text, evidence_document_id? bigint, reason text, status text, submitted_at timestamptz, decided_at? timestamptz, decided_by? text, account_id? bigint, legacy_proposal_id? int
 

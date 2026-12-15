@@ -16,10 +16,21 @@ from sqlalchemy.orm import Session
 from p2p.formulas import payment as payment_rules
 from p2p.formulas import quantities as input_rules
 from p2p.formulas.calendar import business_today
-from p2p.invoices import advances, bank_details_links, bank_statement, notes, runs, settlement, tds, to_pay
+from p2p.invoices import (
+    advances,
+    bank_cooling,
+    bank_details_links,
+    bank_statement,
+    notes,
+    runs,
+    settlement,
+    statement_columns,
+    tds,
+    to_pay,
+)
 from p2p.invoices.service import InvoiceError
 from p2p.masters import bank_changes, suppliers
-from p2p.platform import input_policy, permissions, routing
+from p2p.platform import input_policy, parsing, permissions, routing
 from p2p.platform.permissions import refused, require
 from p2p.platform.reconciliation_api import wire
 from p2p.platform.rows import rows as _rows
@@ -309,6 +320,7 @@ def get_run(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     )
     selection = (evidence[0]["after"] or {}) if evidence else {}
     priority = {item["invoice"]: n for n, item in enumerate(selection.get("selection", []))}
+    cooling = {f["payment"]: f for f in bank_cooling.flags(db, no)}
     payments = []
     for p in _rows(
         db,
@@ -369,6 +381,7 @@ def get_run(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
                 "fail_reason": payment_rules.bank_return_reason(p["fail_reason"]) if p["fail_reason"] else None,
                 "owner_name": p["owner"],
                 "settled_at": p["settled_at"].isoformat() if p["settled_at"] else None,
+                "bank_changed": _bank_changed(cooling.get(p["no"])),
                 "invoices": [
                     {
                         "id": a["invoice_no"],
@@ -437,8 +450,19 @@ def get_run(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         "can_file": r["status"] == "approved",
         "can_record": permissions.can_anywhere(db, ctx.user_id, "payment.record"),
         "can_import_statement": permissions.can_anywhere(db, ctx.user_id, "payment.propose"),
+        "can_verify_bank": permissions.can_anywhere(db, ctx.user_id, "payment.propose"),
         "can_cancel": r["status"] in ("proposed", "approved"),
     }
+
+
+def _bank_changed(flag: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The warning on a payment whose bank account changed too recently (see invoices/bank_cooling.py)."""
+    if flag is None:
+        return None
+    return {
+        **{k: flag[k] for k in ("account", "checked", "checked_by", "reason", "wait_days")},
+        "changed_on": flag["changed_on"].isoformat(), "paid_from": flag["paid_from"].isoformat(),
+    }  # fmt: skip
 
 
 def _bank_preview(file_text: str | None) -> str | None:
@@ -520,6 +544,18 @@ def reject(no: str, payload: dict[str, Any], db: Db, ctx: Ctx) -> dict[str, Any]
         raise HTTPException(422, "a reason is required to reject a run")
     _call(lambda: runs.reject(db, no, ctx.user_id, reason))
     return {"status": "cancelled"}
+
+
+@router.post("/payment-runs/{no}/payments/{pay_no}/bank-verified")
+def bank_verified(
+    no: str,
+    pay_no: str,
+    payload: dict[str, Any],
+    db: Db,
+    ctx: Annotated[routing.TenantContext, Depends(require("payment.propose"))],
+) -> dict[str, Any]:
+    """Finance ticks 'verified with supplier' for a payment to a bank account changed a few days ago, with a reason."""
+    return _call(lambda: bank_cooling.mark_verified(db, no, pay_no, ctx.user_id, str(payload.get("reason") or "")))
 
 
 @router.post("/payment-runs/{no}/cancel")
@@ -649,34 +685,39 @@ async def import_bank_statement(
     request: Request,
     db: Db,
     ctx: Annotated[routing.TenantContext, Depends(require("payment.propose"))],
+    account: str | None = None,
 ) -> dict[str, Any]:
-    """The bank's statement as CSV text or an uploaded CSV. A debit settles its payment; possible returns are listed."""
+    """The bank's statement as CSV text, or an uploaded CSV or Excel file (our template, or the bank's own layout once
+    its columns are confirmed for the account). A debit settles its payment; possible returns are listed."""
     content_type = request.headers.get("content-type", "")
+    source: str | bytes | None
+    filename: str | None = None
     if content_type.startswith("multipart/form-data"):
         form = await request.form()
         upload = form.get("file")
         if upload is None or not hasattr(upload, "read"):
             raise HTTPException(422, "upload the statement in 'file'")
-        data = await upload.read(2_000_001)
-        if len(data) > 2_000_000:
+        source = await upload.read(2_000_001)
+        filename = getattr(upload, "filename", None) or "statement.csv"
+        if len(source) > 2_000_000:
             raise HTTPException(422, "the statement is too large")
-        try:
-            csv_text = data.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            raise HTTPException(422, "the statement must be a UTF-8 CSV file") from None
     else:
         try:
             payload = await request.json()
         except ValueError:
             raise HTTPException(422, "send the statement as JSON or upload a CSV file") from None
-        csv_text = payload.get("csv") if isinstance(payload, dict) else None
-    if not isinstance(csv_text, str) or not csv_text.strip():
-        raise HTTPException(422, "send the statement as CSV text in 'csv' or upload a CSV file")
-    if len(csv_text) > 2_000_000:
-        raise HTTPException(422, "the statement is too large")
+        source = payload.get("csv") if isinstance(payload, dict) else None
+        if isinstance(source, str) and len(source) > 2_000_000:
+            raise HTTPException(422, "the statement is too large")
+    if not source or (isinstance(source, str) and not source.strip()):
+        raise HTTPException(422, "send the statement as CSV text in 'csv' or upload a CSV or Excel file")
     try:
-        return bank_statement.import_statement(db, csv_text, ctx.user_id, today=business_today(), tenant=ctx.slug)
-    except InvoiceError as exc:
+        return bank_statement.import_statement(
+            db, source, ctx.user_id, today=business_today(), tenant=ctx.slug, filename=filename, account=account
+        )
+    except statement_columns.NeedsMapping as exc:
+        raise HTTPException(409, {"needs_mapping": True, "message": str(exc), "proposal": exc.proposal}) from None
+    except (InvoiceError, parsing.UnsupportedDocument) as exc:
         raise HTTPException(422, str(exc)) from None
 
 

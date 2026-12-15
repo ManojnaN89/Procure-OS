@@ -9,9 +9,9 @@ the same supplier is imported once (a second import shows the first result).
 """
 
 import hashlib
+import re
 from datetime import date, timedelta
 from decimal import Decimal
-from pathlib import Path
 from typing import Any
 
 from sqlalchemy import text
@@ -20,9 +20,11 @@ from sqlalchemy.orm import Session
 from p2p.formulas import reconciliation as rules
 from p2p.formulas.matching import normalize_invoice_no
 from p2p.formulas.money import format_inr
-from p2p.invoices.bank_statement import read_amount, read_date
+from p2p.invoices import statement_columns
+from p2p.invoices.bank_statement import read_amount, read_date, signed_amount
 from p2p.invoices.service import InvoiceError
-from p2p.platform import audit, parsing
+from p2p.invoices.statement_columns import OPTION_PREFIX, VendorLayout
+from p2p.platform import audit
 from p2p.platform.sod import user
 
 D = Decimal
@@ -36,7 +38,9 @@ COLUMNS = {
     "reference": ("reference", "narration", "remarks", "utr"),
 }
 TYPES = {
-    "invoice": "invoice", "bill": "invoice", "tax invoice": "invoice",
+    "invoice": "invoice", "bill": "invoice", "tax invoice": "invoice", "sales": "invoice", "sale": "invoice",
+    "sales invoice": "invoice", "sales return": "credit_note", "credit memo": "credit_note",
+    "bank receipt": "payment", "cash receipt": "payment",
     "credit note": "credit_note", "credit_note": "credit_note", "credit": "credit_note", "cn": "credit_note",
     "debit note": "debit_note", "debit_note": "debit_note", "dn": "debit_note",
     "payment": "payment", "receipt": "payment", "payment received": "payment",
@@ -46,40 +50,76 @@ OUTCOMES = ("matched", "amount_differs", "only_theirs", "only_ours")
 WINDOW_DAYS = 3  # a payment without a reference is matched on its amount within this many days of ours
 
 
-def _rows(data: bytes, filename: str) -> list[list[str]]:
-    suffix = Path(filename).suffix.lower()
-    if suffix not in (".csv", ".xlsx"):
-        raise InvoiceError("a statement must be a .csv or .xlsx file")
-    doc = parsing.parse_document(data, filename)
-    if not doc.tables:
-        raise InvoiceError("the statement is empty")
-    return doc.tables[0].rows
+_BALANCE_ROW = re.compile(r"\b(opening|closing)\s+balance\b", re.I)
+_CREDIT_NOTE_WORDS = re.compile(r"\b(?:credit note|cn|return|rejection|debit note adjust)\b", re.I)
+_SUMMARY = re.compile(r"\b(?:total|grand total|summary|carried forward|brought forward|end of|page \d+)\b", re.I)
 
 
-def parse(data: bytes, filename: str) -> tuple[list[rules.Theirs], list[dict[str, Any]]]:
-    """Their lines, and the rows that could not be read (with the row and why)."""
-    rows = _rows(data, filename)
-    header = [c.strip().lower().lstrip("﻿") for c in rows[0]]
-    col = {k: next((header.index(n) for n in names if n in header), None) for k, names in COLUMNS.items()}
-    if col["date"] is None or col["amount"] is None or col["document_no"] is None:
-        raise InvoiceError(f"the statement needs the columns of the template: {TEMPLATE.strip()}")
-    if len(rows) - 1 > MAX_LINES:
+def _kind_without_type(side: str | None, words: str, debit_is: str) -> str | None:
+    """With no type column the side decides: in the supplier's own books a debit is their invoice and a credit is our
+    payment (or a credit note when the words say so); a person can turn that round when confirming the columns."""
+    if side is None:
+        return None
+    bill_side = "debit" if debit_is == "invoice" else "credit"
+    if side == bill_side:
+        return "invoice"
+    return "credit_note" if _CREDIT_NOTE_WORDS.search(words) else "payment"
+
+
+def parse_with_skipped(
+    data: bytes, filename: str, db: Session | None = None, supplier: str | None = None
+) -> tuple[list[rules.Theirs], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Their lines, the rows that could not be read (row and why), and the rows left out with the reason (the heading
+    lines, totals, empty rows). Our template is read as it is; any other layout needs the supplier's columns confirmed."""
+    rows = statement_columns.read_rows(data, filename)
+    header, cols, mapping = VendorLayout.resolve(db, rows, supplier or "")
+    return read_theirs(rows, header, cols, mapping)
+
+
+def read_theirs(
+    rows: list[list[str]], header: int, cols: dict[str, int], mapping: dict[str, str]
+) -> tuple[list[rules.Theirs], list[dict[str, Any]], list[dict[str, Any]]]:
+    """The lines of rows whose heading row and columns are known (see `parse_with_skipped`)."""
+    if len(rows) - header - 1 > MAX_LINES:
         raise InvoiceError(f"a statement can have at most {MAX_LINES} lines")
-
-    def cell(r: list[str], k: str) -> str:
-        i = col[k]
-        return r[i].strip() if i is not None and i < len(r) else ""
-
+    debit_is = mapping.get(f"{OPTION_PREFIX}debit_is", "invoice")
+    split = "debit" in cols or "credit" in cols
     lines: list[rules.Theirs] = []
     bad: list[dict[str, Any]] = []
-    for n, r in enumerate(rows[1:], start=2):
-        on, amount = read_date(cell(r, "date")), read_amount(cell(r, "amount"))
-        kind = TYPES.get(cell(r, "type").lower().replace("-", " ") or "invoice")
-        number = cell(r, "document_no")
+    skipped = [{"row": n, "why": "account information above the column headings"} for n in range(1, header + 1)]
+    for i in range(header + 1, len(rows)):
+        r, n = rows[i], i + 1
+
+        def cell(k: str, r: list[str] = r) -> str:
+            return r[cols[k]].strip() if k in cols and cols[k] < len(r) else ""
+
+        side: str | None = None
+        if split:
+            d, c = read_amount(cell("debit")), read_amount(cell("credit"))
+            amount, side = (d, "debit") if d else (c, "credit") if c else (None, None)
+        else:
+            amount, side = signed_amount(cell("amount"))
+        on, number = read_date(cell("date")), cell("doc_no")
+        words = f"{cell('description')} {cell('doc_type')} {number}"
+        balance = _BALANCE_ROW.search(words)
+        if on is None and not cell("date") and (not amount or balance or _SUMMARY.search(" ".join(r))):
+            skipped.append({"row": n, "why": "a total, summary or balance line without a date"})
+            continue
+        type_text = cell("doc_type").lower().replace("-", " ")
+        if balance and not type_text:
+            kind: str | None = balance.group(1).lower()
+        elif type_text:
+            kind = TYPES.get(type_text)
+        elif split:
+            kind = _kind_without_type(side, words, debit_is)
+        else:
+            kind = "invoice"  # a blank type in our template is an invoice
+        if balance and not number:
+            number = balance.group(1).upper()
         why = (
             "the date cannot be read" if on is None
             else "the amount cannot be read" if amount is None or amount == 0
-            else f"the type '{cell(r, 'type')}' is not invoice, credit note, debit note, payment, opening or closing"
+            else f"the type '{cell('doc_type')}' is not invoice, credit note, debit note, payment, opening or closing"
             if kind is None
             else "the document number is missing" if not number
             else None
@@ -87,7 +127,13 @@ def parse(data: bytes, filename: str) -> tuple[list[rules.Theirs], list[dict[str
         if why or on is None or amount is None or kind is None:
             bad.append({"row": n, "why": why})
             continue
-        lines.append(rules.Theirs(n, on, kind, number, abs(amount), cell(r, "reference")))
+        lines.append(rules.Theirs(n, on, kind, number, abs(amount), cell("description")))
+    return lines, bad, skipped
+
+
+def parse(data: bytes, filename: str) -> tuple[list[rules.Theirs], list[dict[str, Any]]]:
+    """Their lines in our template's columns, and the rows that could not be read (with the row and why)."""
+    lines, bad, _ = parse_with_skipped(data, filename)
     return lines, bad
 
 
@@ -200,8 +246,8 @@ def import_statement(
         {"s": supplier, "h": digest},
     ).scalar()
     if earlier:
-        return {**_summary(db, int(earlier)), "already_imported": True, "unreadable": []}
-    theirs, bad = parse(data, filename)
+        return {**_summary(db, int(earlier)), "already_imported": True, "unreadable": [], "skipped": []}
+    theirs, bad, skipped = parse_with_skipped(data, filename, db, supplier)
     if not theirs:
         if bad:
             first = bad[0]
@@ -268,10 +314,11 @@ def import_statement(
         )  # fmt: skip
     audit.record(
         db, user(user_id), "vendor_statement.import", "vendor_statement", str(statement_id),
-        after={"supplier": supplier, "period": f"{start}..{end}", "lines": len(theirs), "unreadable": len(bad), **counts},
+        after={"supplier": supplier, "period": f"{start}..{end}", "lines": len(theirs), "unreadable": len(bad),
+               "skipped": len(skipped), **counts},
     )  # fmt: skip
     db.commit()
-    return {**_summary(db, int(statement_id)), "already_imported": False, "unreadable": bad}
+    return {**_summary(db, int(statement_id)), "already_imported": False, "unreadable": bad, "skipped": skipped[:50]}
 
 
 def statements(db: Session, supplier: str | None = None) -> list[dict[str, Any]]:

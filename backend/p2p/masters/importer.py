@@ -410,7 +410,11 @@ def save_column_mapping(
         text("insert into erp_column_map (kind, version, columns, created_by) values (:k, :v, cast(:c as jsonb), :by)"),
         {"k": kind, "v": version, "c": json.dumps(columns), "by": actor.identity},
     )
-    action = "masters.mapping" if kind.startswith("masters:") else "demand.mapping"
+    action = (
+        "masters.mapping" if kind.startswith("masters:")
+        else "statement.mapping" if kind.startswith(("bank_statement:", "vendor_statement:"))
+        else "demand.mapping"
+    )  # fmt: skip
     audit.record(
         db,
         actor,

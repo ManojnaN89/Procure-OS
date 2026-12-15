@@ -23,15 +23,15 @@ from sqlalchemy.orm import Session
 from p2p.formulas import reconciliation as rules
 from p2p.formulas.money import format_inr
 from p2p.formulas.words import count
-from p2p.invoices import settlement
+from p2p.invoices import settlement, statement_columns
 from p2p.invoices.service import InvoiceError
+from p2p.invoices.statement_columns import BankLayout
 from p2p.platform import audit, settings, tasks, users
 from p2p.platform.sod import user
 
 D = Decimal
 DATE_COLUMNS = ("date", "value date", "txn date", "transaction date", "paid on", "posting date")
 UTR_COLUMNS = ("utr", "utr no", "utr number", "bank reference", "bank ref", "txn id", "transaction id")
-TEXT_COLUMNS = ("reference", "narration", "description", "remarks", "particulars")
 DEBIT_COLUMNS = ("debit", "debit amount", "withdrawal", "withdrawal amt")
 CREDIT_COLUMNS = ("credit", "credit amount", "deposit", "deposit amount")
 AMOUNT_COLUMNS = ("amount",)
@@ -66,21 +66,19 @@ class Outcome:
     task_id: int | None = None
 
 
-def _column(header: list[str], names: tuple[str, ...]) -> int | None:
-    for name in names:
-        if name in header:
-            return header.index(name)
-    return None
-
-
 def _cell(row: list[str], i: int | None) -> str:
     return row[i].strip() if i is not None and i < len(row) else ""
 
 
 def read_date(value: str) -> date | None:
-    """A date as banks and suppliers write it (2026-11-05, 05-11-2026, 05/11/2026, 05-Nov-2026, 05 Nov 2026)."""
+    """A date as banks and suppliers write it (2026-11-05, 05-11-2026, 05/11/2026, 05/11/26, 05-Nov-2026, 05-Nov-26,
+    05 Nov 2026, 05.11.2026, with or without a time). The day comes before the month."""
     value = value.strip()
-    for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%d-%b-%Y", "%d %b %Y", "%Y-%m-%d %H:%M:%S"):
+    for fmt in (
+        "%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%d-%b-%Y", "%d %b %Y", "%Y-%m-%d %H:%M:%S", "%d.%m.%Y",
+        "%d/%m/%y", "%d-%m-%y", "%d-%b-%y", "%d %b %y", "%d.%m.%y",
+        "%d/%m/%Y %H:%M:%S", "%d-%m-%Y %H:%M:%S", "%d-%b-%Y %H:%M:%S", "%d/%m/%Y %H:%M", "%d-%m-%Y %H:%M",
+    ):  # fmt: skip
         try:
             return datetime.strptime(value, fmt).date()  # noqa: DTZ007 - a calendar date, no time
         except ValueError:
@@ -100,51 +98,128 @@ def read_amount(value: str) -> D | None:
     return out if out.is_finite() else None
 
 
-def parse(csv_text: str) -> tuple[list[Line], list[dict[str, Any]], int]:
-    """The statement's lines (debits and credits), the lines that could not be read, and how many were skipped."""
-    reader = csv.reader(io.StringIO(csv_text.lstrip("\ufeff")))
-    rows = [r for r in reader if any(c.strip() for c in r)]
-    if not rows:
-        raise InvoiceError("the statement is empty")
-    header = [c.strip().lower().replace("_", " ") for c in rows[0]]
-    c_date, c_utr = _column(header, DATE_COLUMNS), _column(header, UTR_COLUMNS)
-    c_text = [header.index(name) for name in TEXT_COLUMNS if name in header]
-    c_debit, c_credit = _column(header, DEBIT_COLUMNS), _column(header, CREDIT_COLUMNS)
-    c_amount = _column(header, AMOUNT_COLUMNS)
-    if c_date is None or (not c_text and c_utr is None):
-        raise InvoiceError("the statement needs a date column and a reference (or narration) column")
-    if c_debit is None and c_credit is None and c_amount is None:
-        raise InvoiceError("the statement needs an amount (or debit and credit) column")
-    if len(rows) - 1 > MAX_LINES:
+_DRCR_SUFFIX = re.compile(r"^(.*?)\s*\b(DR|CR|DEBIT|CREDIT)\b\.?$", re.I)
+_TRAILER = re.compile(r"statement summary|end of statement|grand total|generated on|computer generated|\*{3,}", re.I)
+_SUMMARY_WORDS = re.compile(
+    r"\b(?:opening balance|closing balance|total|statement summary|summary|brought forward|carried forward|"
+    r"dr count|cr count|debit count|credit count|end of statement|computer generated|registered office|page \d+)\b",
+    re.I,
+)
+
+
+def signed_amount(value: str, marker: str = "") -> tuple[D | None, str | None]:
+    """An amount cell with its direction when it says one: '99,800.00 Dr', '(1,180.00)', or a Dr/Cr marker column.
+    Returns (the amount, 'debit' or 'credit' or None when the cell does not say)."""
+    text_ = value.strip()
+    direction: str | None = None
+    found = _DRCR_SUFFIX.match(text_)
+    if found:
+        text_, direction = found.group(1), "debit" if found.group(2).upper() in ("DR", "DEBIT") else "credit"
+    if text_.startswith("(") and text_.endswith(")"):
+        text_, direction = text_[1:-1], "debit"
+    if direction is None and marker.strip():
+        word = marker.strip().upper().rstrip(".")
+        direction = "debit" if word in ("DR", "D", "DEBIT") else "credit" if word in ("CR", "C", "CREDIT") else None
+    return read_amount(text_), direction
+
+
+def _line_amounts(cell: Any, cols: dict[str, int], reference: str, narration: str) -> tuple[D | None, D | None]:
+    """(debit, credit) of one row: two columns, or one amount with a Dr/Cr word, a minus sign or the narration."""
+    if "debit" in cols or "credit" in cols:
+        return (
+            read_amount(cell("debit")) if "debit" in cols else None,
+            read_amount(cell("credit")) if "credit" in cols else None,
+        )
+    amount, said = signed_amount(cell("amount"), cell("drcr"))
+    if amount is None:
+        return None, None
+    if said == "debit" or amount < 0:
+        return abs(amount), None
+    if said == "credit" or (amount > 0 and _CREDIT_WORDS.search(f"{reference} {narration}")):
+        return None, amount
+    return amount, None
+
+
+def parse_rows(
+    rows: list[list[str]], header_row: int, cols: dict[str, int]
+) -> tuple[list[Line], list[dict[str, Any]], list[dict[str, Any]]]:
+    """The statement's lines (debits and credits), the lines that could not be read (for a person), and the lines left
+    out with the reason: the account information above the headings, totals and summaries, rows with no amount."""
+    if len(rows) - header_row - 1 > MAX_LINES:
         raise InvoiceError(f"a statement can have at most {MAX_LINES} lines")
     lines: list[Line] = []
     bad: list[dict[str, Any]] = []
-    skipped = 0
-    for n, r in enumerate(rows[1:], start=2):
-        reference = _cell(r, c_text[0]) if c_text else ""
-        narration = " ".join(_cell(r, i) for i in c_text[1:] if _cell(r, i))
-        debit = read_amount(_cell(r, c_debit)) if c_debit is not None else None
-        credit = read_amount(_cell(r, c_credit)) if c_credit is not None else None
-        if c_debit is None and c_credit is None:
-            amount = read_amount(_cell(r, c_amount))
-            if amount is not None and amount < 0:
-                debit, credit = -amount, None
-            elif amount is not None and amount > 0 and _CREDIT_WORDS.search(f"{reference} {narration}"):
-                debit, credit = None, amount
-            else:
-                debit, credit = amount, None
+    skipped = [{"row": n, "why": "account information above the column headings"} for n in range(1, header_row + 1)]
+    ended = False
+    for i in range(header_row + 1, len(rows)):
+        r, n = rows[i], i + 1
+        ended = ended or bool(_TRAILER.search(" ".join(r)))
+        if ended:  # a summary block after the lines: its numbers are not payments
+            skipped.append({"row": n, "why": "after the end of the statement"})
+            continue
+
+        def cell(name: str, r: list[str] = r) -> str:
+            return _cell(r, cols.get(name))
+
+        reference, narration = cell("reference"), cell("narration")
+        if not reference:  # the first text column is the reference, the next ones the narration
+            reference, narration = narration, ""
+        debit, credit = _line_amounts(cell, cols, reference, narration)
+        on_text = cell("date") or cell("value_date")
+        summary = _SUMMARY_WORDS.search(" ".join(c for c in r if c.strip()))
+        no_date = read_date(on_text) is None and read_date(cell("value_date")) is None
+        if summary and no_date:
+            skipped.append({"row": n, "why": "a total or summary line"})
+            continue
+        if not on_text and not (debit or credit):
+            skipped.append({"row": n, "why": "no date and no amount"})
+            continue
         if debit and debit > 0 and (credit is None or credit <= 0):
             amount, direction = debit, "debit"
         elif credit and credit > 0 and (debit is None or debit <= 0):
             amount, direction = credit, "credit"
         else:
-            skipped += 1
+            skipped.append({"row": n, "why": "no amount"})
             continue
-        paid_on = read_date(_cell(r, c_date))
-        lines.append(Line(n, paid_on, _cell(r, c_utr), reference, narration, amount, direction))
+        paid_on = read_date(on_text) or read_date(cell("value_date"))
+        lines.append(Line(n, paid_on, cell("utr"), reference, narration, amount, direction))
         if paid_on is None:
-            bad.append({"row": n, "amount": str(amount), "why": f"the date '{_cell(r, c_date)}' cannot be read"})
+            bad.append({"row": n, "amount": str(amount), "why": f"the date '{on_text}' cannot be read"})
     return lines, bad, skipped
+
+
+def source_rows(source: str | bytes, filename: str | None = None) -> list[list[str]]:
+    """The rows of a statement given as CSV text, or as the bytes of a CSV or Excel file."""
+    if isinstance(source, str):
+        rows = [r for r in csv.reader(io.StringIO(source.lstrip("\ufeff"))) if any(c.strip() for c in r)]
+    else:
+        rows = statement_columns.read_rows(source, filename or "statement.csv")
+    if not rows:
+        raise InvoiceError("the statement is empty")
+    return rows
+
+
+def parse(csv_text: str) -> tuple[list[Line], list[dict[str, Any]], int]:
+    """A statement in our own template's headings: its lines, the lines to read by a person, and how many were left out."""
+    rows = source_rows(csv_text)
+    proposal = BankLayout.propose(rows)
+    if proposal.header_row is None or proposal.problems:
+        raise InvoiceError("the statement cannot be read: " + "; ".join(proposal.problems or ["no headings found"]))
+    cols = BankLayout.columns_of(rows, proposal.header_row, proposal.mapping)
+    lines, bad, skipped = parse_rows(rows, proposal.header_row, cols)
+    return lines, bad, len(skipped)
+
+
+def default_account(db: Session) -> str:
+    """The company bank account a statement belongs to when none is named: the one runs pay from."""
+    return str(
+        db.execute(
+            text(
+                "select code from company_bank_account where purpose is null or purpose = 'payments' order by code limit 1"
+            )
+        ).scalar()
+        or ""
+    )
 
 
 def _payments(db: Session) -> list[dict[str, Any]]:
@@ -207,11 +282,24 @@ def _linked(db: Session) -> dict[str, str]:
 
 
 def import_statement(
-    db: Session, csv_text: str, user_id: int, *, today: date, tenant: str | None = None
+    db: Session,
+    source: str | bytes,
+    user_id: int,
+    *,
+    today: date,
+    tenant: str | None = None,
+    filename: str | None = None,
+    account: str | None = None,
 ) -> dict[str, Any]:
-    """Match the statement's lines to payments, settle each payment on its own line, and keep every line."""
-    lines, unreadable, skipped = parse(csv_text)
-    out = Outcome(skipped=skipped, for_a_person=list(unreadable))
+    """Match the statement's lines to payments, settle each payment on its own line, and keep every line.
+
+    `source` is CSV text or the bytes of a CSV or Excel file. A file in our template's headings is read as it is; any
+    other layout needs the columns confirmed once for the company bank account (`NeedsMapping` carries the proposal)."""
+    rows = source_rows(source, filename)
+    account = account or default_account(db)
+    header_row, cols, _ = BankLayout.resolve(db, rows, account)
+    lines, unreadable, skipped_rows = parse_rows(rows, header_row, cols)
+    out = Outcome(skipped=len(skipped_rows), for_a_person=list(unreadable))
     why_unreadable = {b["row"]: b["why"] for b in unreadable}
     pool = _payments(db)
     linked = _linked(db)
@@ -280,6 +368,7 @@ def import_statement(
             out.for_a_person.append({**shown, "why": why})
             _keep(db, key, line, "open", user_id, why=why)
     out.runs_paid = sorted(set(out.runs_paid))
+    raw = source if isinstance(source, bytes) else source.encode()
     open_items = len(out.for_a_person)
     if open_items and tenant:
         out.task_id = tasks.create_task(
@@ -293,8 +382,8 @@ def import_statement(
             actor=user(user_id),
         )
     audit.record(
-        db, user(user_id), "payment_run.statement", "payment_run", hashlib.sha256(csv_text.encode()).hexdigest()[:12],
-        after={"lines": len(lines), "settled": len(out.settled), "runs_paid": out.runs_paid,
+        db, user(user_id), "payment_run.statement", "payment_run", hashlib.sha256(raw).hexdigest()[:12],
+        after={"lines": len(lines), "account": account, "skipped": len(skipped_rows), "settled": len(out.settled), "runs_paid": out.runs_paid,
                "already_paid": len(out.already_paid), "for_a_person": len(out.for_a_person),
                "returns": len(out.returns)},
     )  # fmt: skip
@@ -302,6 +391,8 @@ def import_statement(
     return {
         "lines": len(lines),
         "skipped": out.skipped,
+        "skipped_rows": skipped_rows[:50],
+        "account": account,
         "settled": out.settled,
         "matched": out.settled,  # kept for callers written before block 12
         "runs_paid": out.runs_paid,
