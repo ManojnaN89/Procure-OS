@@ -704,7 +704,7 @@ def test_a_blocked_invoice_can_be_cancelled_for_a_reason_and_an_approved_one_can
 
 
 def test_an_approved_invoice_not_yet_in_a_run_is_withdrawn_back_to_review_and_can_then_be_cancelled(
-    ledger: Session, outbox: Outbox  # noqa: F811
+    ledger: Session, outbox: Outbox, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:  # fmt: skip
     # given an approved invoice that is wrong, and a second one that already sits in a payment run
     po_no, logins = _goods(ledger, qty="20", price="100")
@@ -724,8 +724,13 @@ def test_an_approved_invoice_not_yet_in_a_run_is_withdrawn_back_to_review_and_ca
     # when a person withdraws the approval, a reason is needed
     with pytest.raises(invoices.InvoiceError, match="reason is needed"):
         invoices.withdraw_approval(ledger, wrong.no, " ", approver)
-    with pytest.raises(invoices.InvoiceError, match="segregation of duties.*received"):
-        invoices.withdraw_approval(ledger, wrong.no, "keyed with the wrong quantity", 1)  # user 1 received the goods
+    from p2p.invoices import release  # noqa: PLC0415
+
+    receiver = logins["store"]  # the person who received the goods, whatever ran before
+    with monkeypatch.context() as m:
+        m.setattr(release, "_receipt_person", lambda _db, _no, uid: uid == receiver)
+        with pytest.raises(invoices.InvoiceError, match="segregation of duties.*received"):
+            invoices.withdraw_approval(ledger, wrong.no, "keyed with the wrong quantity", receiver)
     invoices.withdraw_approval(ledger, wrong.no, "keyed with the wrong quantity", approver)
 
     # then it is blocked by hand, leaves what was invoiced, and the audit row says who and why
