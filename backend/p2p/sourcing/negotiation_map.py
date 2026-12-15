@@ -450,7 +450,7 @@ def _round_rows(db: Session, no: str, qty: dict[int, Decimal], history: list[dic
             "moved_value": _s(total) if moved else None, "id": row["id"], "reply_by": row["reply_by"].isoformat(),
             "lines": [int(k) for k in row["targets"]],
             "terms": _held_terms(row), "can_decide": can_record and row["status"] == "review",
-            "can_record_late": can_record and row["status"] == "expired",
+            "can_record_late": can_record and row["status"] in ("expired", "pending"),  # the buyer may key it in
         })  # fmt: skip
     return rows
 

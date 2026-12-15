@@ -56,7 +56,7 @@ class Answer(BaseModel):
 
 
 class LateReply(Answer):
-    """What the buyer types in for a reply that came after the deadline."""
+    """What the buyer types in for a supplier's answer by phone or email, at any time before the RFQ is awarded."""
 
     how: Literal["email", "phone", "other"] = "email"
     note: str = Field(default="", max_length=500)
@@ -64,7 +64,7 @@ class LateReply(Answer):
 
 @dataclass(frozen=True)
 class BuyerEntry:
-    """A reply the buyer records for the supplier because it came after the deadline (by email or phone)."""
+    """An answer the buyer records for the supplier (by email or phone), whether or not the deadline has passed."""
 
     how: str
     note: str
@@ -429,8 +429,6 @@ def respond(
     late = today > offer["reply_by"]
     if late and entry is None:
         raise NegotiationError("This counter-offer has expired. Ask the buyer to open another round.")
-    if entry is not None and not late:
-        raise NegotiationError(f"The supplier can still answer until {offer['reply_by']:%d %b %Y}.")
     if not quotes.quoted_on_time(db, no, supplier, rfq["due_date"]):
         raise NegotiationError("This counter-offer has expired. Ask the buyer to open another round.")
     if (
@@ -482,9 +480,10 @@ def respond(
         f"rfq.counter_offer.{answer.action}",
         "rfq",
         no,
-        reason=f"Entered by the buyer after the deadline ({entry.how}): {entry.note}".strip() if entry else None,
+        reason=f"Entered by the buyer{' after the deadline' if late else ''} ({entry.how}): {entry.note}".strip()
+        if entry else None,
         after={"id": offer_id, "round": offer["round"], "supplier": supplier, "quote": quote_no, "email": email_id}
-        | ({"entered_by_buyer": True, "after_deadline": True, "how": entry.how, "note": entry.note} if entry else {}),
+        | ({"entered_by_buyer": True, "after_deadline": late, "how": entry.how, "note": entry.note} if entry else {}),
     )
     return quote_no
 
@@ -553,8 +552,9 @@ def not_awarded(db: Session, no: str, targets: dict[str, Any]) -> None:
 def record_late(
     db: Session, no: str, offer_id: int, answer: Answer, entry: BuyerEntry, actor: Actor, now: datetime
 ) -> str | None:
-    """The buyer records a reply that came after the deadline, until the RFQ is awarded (the RFQ stops being `sent`).
-    The reply is entered under the buyer's login, so the buyer's entry is also the acceptance of what it holds."""
+    """The buyer records a supplier's answer by hand, before or after the deadline, until the RFQ is awarded (the RFQ
+    stops being `sent`). The answer is entered under the buyer's login, so the buyer's entry is also the acceptance of
+    what it holds; the supplier cannot then answer the same offer itself."""
     if actor.kind != "user":
         raise NegotiationError("A buyer must record a late reply.", 403)
     row = db.execute(

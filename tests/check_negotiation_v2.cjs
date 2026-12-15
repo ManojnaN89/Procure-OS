@@ -553,3 +553,12 @@ test("a higher price offers Accept price, which asks for the buyer's reason, and
   assert.match(done.message, /Higher price accepted/);
   same(calls[0][1], { decision: "accept", note: "Copper moved this week" });
 });
+
+test("the buyer can key in an answer while the supplier may still answer, and the panel does not call it late", () => {
+  const data = roundsData();
+  data.rounds[1].status = "pending";
+  const markup = v2.html(data).split("data-neg2-rounds")[1];
+  assert.match(markup, /data-neg2-late="12"[^>]*title="Key in what the supplier told you by phone or email"[^>]*>Record reply</);
+  const panel = v2.lateReplyPanelHtml(data, data.rounds[1]);
+  assert.ok(panel.includes("Entered by you for the supplier; the audit trail says so.") && !panel.includes("after the deadline"));
+});

@@ -652,7 +652,7 @@ function roundsCard(vm) {
       ? `<div class="nb-note" data-neg2-terms-note="${esc(row.id)}">Asks for ${esc(row.terms.words)}${row.terms.decision ? ` · ${esc(row.terms.decision)}` : ""}${row.canDecide
         ? ` <button type="button" class="btn btn-sm" data-neg2-terms="accept" data-offer="${esc(row.id)}">${row.terms.needsReason ? "Accept price" : "Accept terms"}</button>
           <button type="button" class="btn btn-sm" data-neg2-terms="reject" data-offer="${esc(row.id)}">Reject</button>` : ""}</div>` : "";
-    const late = row.canRecordLate ? ` <button type="button" class="btn btn-sm" data-neg2-late="${esc(row.id)}" title="The supplier answered after ${esc(row.replyBy)}">Record reply</button>` : "";
+    const late = row.canRecordLate ? ` <button type="button" class="btn btn-sm" data-neg2-late="${esc(row.id)}" title="${row.status === "pending" ? "Key in what the supplier told you by phone or email" : `The supplier answered after ${esc(row.replyBy)}`}">Record reply</button>` : "";
     return `<tr><td>Round ${esc(row.round)}</td><td>${esc(row.name)}</td><td>${esc(row.sent)}</td><td>${esc(row.answered || "—")}</td><td class="wrap">${esc(row.answer)}${terms}${late}</td></tr>`;
   }).join("");
   return `<section class="nb-rounds" data-neg2-rounds><div class="nb-award-head"><div class="nb-award-title"><b>Rounds</b></div></div>
@@ -732,7 +732,7 @@ export function lateReplyPanelHtml(vm, row) {
     <label class="field">Note<input type="text" name="note" maxlength="500"></label>`;
   return UI.sidePanel({
     id: "negotiationV2Panel", title: `Record the reply of ${row.name}`, modal: true, subtitle: esc(`${vm.rfqNo} · Round ${row.round}`), form: "negotiationV2Form", novalidate: true,
-    groups: [{ label: "The reply", html: form }, { label: "Audit", html: `<p class="sp-muted">Entered by you after the deadline of ${esc(row.replyBy)}; the audit trail says so.</p>` }],
+    groups: [{ label: "The reply", html: form }, { label: "Audit", html: `<p class="sp-muted">Entered by you for the supplier${row.status === "pending" ? "" : ` after the deadline of ${esc(row.replyBy)}`}; the audit trail says so.</p>` }],
     footer: UI.panelButtons({ form: "negotiationV2Form", primary: "Record reply" }),
   });
 }

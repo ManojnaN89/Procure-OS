@@ -145,14 +145,27 @@ def test_the_buyer_records_a_reply_that_came_after_the_deadline_with_an_audit_ro
     assert (history["status"], history["response_quote_no"]) == ("revise", quote_no)
 
 
-def test_the_buyer_cannot_record_a_reply_while_the_supplier_can_still_answer(
+def test_the_buyer_can_key_in_the_answer_before_the_deadline_and_the_supplier_cannot_then_answer_the_same_offer(
     shop: Session,
     outbox: Outbox,  # noqa: F811
 ) -> None:
+    # Given an offer still open to the supplier on its reply-by day
     rfq = _opening_quote(shop, outbox)
     offer = _send(shop, rfq)
-    with pytest.raises(negotiations.NegotiationError, match="can still answer until"):
-        _record(shop, rfq, offer["id"], now=NOW)  # the reply-by day itself
+    (row,) = negotiation_map.build(shop, rfq, TODAY, can_send=True)["rounds"]["rows"]
+    assert row["can_record_late"] is True
+
+    # When the buyer enters what the supplier said by phone
+    assert _record(shop, rfq, offer["id"], now=NOW, how="phone", note="Rang at 11, agreed 170") == f"{rfq}-S1-R2"
+
+    # Then the audit row says the buyer entered it, not that it was late, and the supplier's own answer is refused
+    after = shop.execute(
+        text("select reason, after from audit_event where entity_id = :n and action = 'rfq.counter_offer.revise'"),
+        {"n": rfq},
+    ).one()
+    assert after[0].startswith("Entered by the buyer (phone)") and after[1]["after_deadline"] is False
+    with pytest.raises(negotiations.NegotiationError, match="already has a response"):
+        _respond(shop, rfq, offer["id"], "revise", price="160")
     shop.rollback()
 
 
@@ -246,7 +259,7 @@ def test_a_late_reply_of_an_earlier_round_can_still_be_recorded_after_a_newer_ro
     negotiations.send(shop, shop.info["slug"], rfq, draft, sod.user(_sender(shop)), NEXT_DAY)
     shop.commit()
     data = negotiation_map.build(shop, rfq, NEXT_DAY.date(), can_send=True)
-    assert {(r["round"], r["can_record_late"]) for r in data["rounds"]["rows"]} == {(1, True), (2, False)}
+    assert {(r["round"], r["can_record_late"]) for r in data["rounds"]["rows"]} == {(1, True), (2, True)}
 
     # When the buyer records the round 1 reply
     assert _record(shop, rfq, first["id"]) == f"{rfq}-S1-R2"
@@ -1042,7 +1055,7 @@ def test_the_api_lets_the_buyer_decide_on_held_terms_and_record_a_late_reply_and
     assert row["can_decide"] is False and row["can_record_late"] is False
 
 
-def test_the_api_records_a_late_reply_and_the_tab_offers_it_only_after_the_deadline(
+def test_the_api_records_a_reply_and_the_tab_offers_it_before_and_after_the_deadline(
     shop: Session,
     outbox: Outbox,  # noqa: F811
 ) -> None:
@@ -1051,7 +1064,7 @@ def test_the_api_records_a_late_reply_and_the_tab_offers_it_only_after_the_deadl
     rfq = _opening_quote(shop, outbox)
     offer = _send(shop, rfq, final_round=True)
     rows = client.get(f"/api/rfqs/{rfq}/negotiation", headers=buyer).json()["rounds"]["rows"]
-    assert [r["can_record_late"] for r in rows] == [False]  # the reply-by day itself: the supplier may still answer
+    assert [r["can_record_late"] for r in rows] == [True]  # the buyer may key it in before the deadline too
     shop.execute(
         text("update rfq_counter_offer set reply_by = :d where id = :i"),
         {"d": TODAY - timedelta(days=1), "i": offer["id"]},

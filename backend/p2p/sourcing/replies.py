@@ -748,16 +748,14 @@ def _counter_offer_reply(
     number: int,
 ) -> int | None:
     email_id = int(mail["id"])
-    if auth.get("verdict") != sender_auth.PASS or sender.contact_id is None or sender.supplier is None:
+    if sender.contact_id is None or sender.supplier is None:
         return _not_read(
-            db,
-            tenant,
-            no,
-            email_id,
-            sender.supplier,
-            "The counter-offer reply needs an authenticated, registered sender",
+            db, tenant, no, email_id, sender.supplier, "The counter-offer reply needs a registered sender",
             sender_task=True,
-        )
+        )  # fmt: skip
+    # As with a quote mail, only a failed check (refused in `read_reply`) stops the reading; a sender the server could
+    # not confirm is read, and the buyer decides on the answer before anything enters the comparison.
+    unverified = auth.get("verdict") != sender_auth.PASS
     offer_id = db.execute(
         text("select id from rfq_counter_offer where rfq_no = :n and supplier_code = :s and round = :r"),
         {"n": no, "s": sender.supplier, "r": number},
@@ -778,14 +776,31 @@ def _counter_offer_reply(
             email_id=email_id,
             auth=auth,
             received_on=mail["received_on"],
+            unverified=unverified,
         )
     except (negotiations.NegotiationError, quotes.QuoteError) as exc:
         db.rollback()
         return _not_read(db, tenant, no, email_id, sender.supplier, str(exc))
+    if unverified:
+        _ask_buyer_to_confirm(db, tenant, no, sender.supplier, email_id)
     db.commit()
     if quote_no:
         quotes.after_portal_quote(db, no)
     return None
+
+
+def _ask_buyer_to_confirm(db: Session, tenant: str, no: str, supplier: str, email_id: int) -> None:
+    """A counter-offer answer from a sender the mail server could not confirm is held on the Negotiation tab: the buyer
+    is told, and nothing reaches the comparison until the buyer accepts it."""
+    tasks.create_task(
+        db, tenant, kind=SENDER_TASK, title=f"{no}: {supplier}'s emailed answer waits for you (sender not confirmed)"[:200],
+        assignee=closing.buyer_of(db, tenant, no), sla_hours=SENDER_SLA_HOURS,
+        payload={
+            "rfq_no": no, "email_id": email_id, "link": f"#/rfqs/{no}",
+            "next": "Check the answer with the supplier if in doubt, then accept or reject it on the Negotiation tab",
+        },
+        email=False,
+    )  # fmt: skip
 
 
 def _not_read(

@@ -23,7 +23,7 @@ from test_supplier_portal import (
 from p2p.formulas.calendar import IST
 from p2p.orders import quotes
 from p2p.platform import emails, reports, sod
-from p2p.sourcing import negotiations, notes, replies
+from p2p.sourcing import negotiation_review, negotiations, notes, replies
 
 D = Decimal
 NOW = datetime.combine(TODAY, time(10), IST)
@@ -235,6 +235,59 @@ def test_a_counter_offer_can_be_answered_by_authenticated_email_without_a_model(
     accepted = negotiations.history(shop, rfq, TODAY)[0]
     assert accepted["id"] == offer["id"]
     assert accepted["status"] == "revise" and accepted["response_prices"] == {"1": "179.99"}
+
+
+def _emailed_answer(shop: Session, rfq: str, auth: str, body: str = "Revise 1=179.99") -> int:
+    shop.execute(
+        text(
+            "insert into email_message (direction, message_id, from_addr, subject, body_text, linked_type, "
+            "linked_id, auth, received_on) values ('in', :m, 's1@supplier.example', "
+            "'Re: [Counter-offer round 1]', :b, 'rfq', :n, cast(:a as jsonb), :d)"
+        ),
+        {"m": f"reply-{auth}@fixture.example", "b": body, "n": rfq, "a": auth, "d": TODAY},
+    )
+    shop.commit()
+    return int(
+        shop.execute(
+            text("select id from email_message where message_id = :m"), {"m": f"reply-{auth}@fixture.example"}
+        ).scalar_one()
+    )
+
+
+def test_an_emailed_answer_from_a_sender_the_server_could_not_confirm_is_read_and_held_for_the_buyer(
+    shop: Session,
+    outbox: Outbox,
+) -> None:
+    # Given the mail server's setting is empty, so no mail is confirmed (as in the demo), and a registered supplier writes
+    rfq = _opening_quote(shop, outbox)
+    offer = _send(shop, rfq)
+    mail = _emailed_answer(shop, rfq, "{}")
+
+    # When the reply is read
+    assert replies.read_reply(shop, shop.info["slug"], mail, None, as_of=TODAY) is None
+
+    # Then the answer is read, but no quote revision exists until the buyer accepts it, and the buyer has a task
+    (held,) = negotiations.history(shop, rfq, TODAY)
+    assert held["id"] == offer["id"] and held["status"] == "review" and held["response_quote_no"] is None
+    assert held["proposed_terms"]["unverified"] is True and held["proposed_terms"]["prices"] == {"1": "179.99"}
+    assert shop.execute(text("select count(*) from quote where rfq_no = :n"), {"n": rfq}).scalar_one() == 1
+    assert shop.execute(text("select count(*) from task where kind = 'quote_sender_check'")).scalar_one() == 1
+    assert negotiation_review.terms_words(held["proposed_terms"]) == "prices item 1 179.99 (email, sender not confirmed)"
+    quote_no = negotiation_review.decide(shop, rfq, offer["id"], "accept", "", sod.user(_sender(shop)), NOW)
+    assert quote_no == f"{rfq}-S1-R2"
+
+
+def test_an_emailed_answer_whose_sender_check_failed_is_still_refused(shop: Session, outbox: Outbox) -> None:
+    rfq = _opening_quote(shop, outbox)
+    _send(shop, rfq)
+    mail = _emailed_answer(shop, rfq, '{"verdict": "fail", "failed": "dmarc"}')
+
+    draft = replies.read_reply(shop, shop.info["slug"], mail, None, as_of=TODAY)
+
+    assert draft is not None
+    assert shop.execute(text("select status from quote_draft where id = :i"), {"i": draft}).scalar_one() == "needs_person"
+    (offer,) = negotiations.history(shop, rfq, TODAY)
+    assert offer["status"] == "pending"
 
 
 def test_portal_counter_offers_are_isolated_by_supplier_and_tenant(portal_world: Any) -> None:  # noqa: F811
