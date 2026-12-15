@@ -96,7 +96,7 @@ EVIDENCE_FIELDS = {
     "stock": ("item", "location", "need", "free", "quality_hold", "reserved", "safety", "short"),
     "contract": ("ref", "remaining_qty", "remaining_value", "draw_qty", "draw_value", "rule_version"),
     "price": ("line_no", "baseline_unit_price", "proposed_unit_price", "baseline_source", "rule_version"),
-    "quotes": ("line_no", "qualifying_count", "required_count", "rule_version"),
+    "quotes": ("line_no", "qualifying_count", "required_count", "rule_version", "agreed_by"),
     "rules": ("resolved", "version", "ref"),
 }
 
@@ -288,10 +288,11 @@ def _supplier_reason(value: Any) -> str:
 
 
 def _quote_fits(row: Any) -> bool:
+    """Enough qualifying quotes, or an approver agreed the award with fewer (`agreed_by` is the proposal that did)."""
     return (
         row["line_no"] is not None
         and row["rule_version"] is not None
-        and _count(row["qualifying_count"]) >= _count(row["required_count"])
+        and (_count(row["qualifying_count"]) >= _count(row["required_count"]) or row.get("agreed_by") is not None)
     )
 
 
