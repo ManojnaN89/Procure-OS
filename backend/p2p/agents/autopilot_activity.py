@@ -584,6 +584,36 @@ def _sent_orders(db: Session, since: datetime, until: datetime, plant: str | Non
     )
 
 
+def _undone_orders(
+    db: Session, since: datetime, until: datetime, plant: str | None, may_read: Callable[[timeline.Record], bool]
+) -> list[dict[str, Any]]:
+    """The orders a person undid in the window: they stay on the page, with who undid them and why."""
+    return [
+        {
+            "record": {"kind": "po", "ref": row["po_no"], "version": row["version"]},
+            "value": str(round_money(row["taxable"])),
+            "at": row["undo_at"],
+            "by": row["who"],
+            "reason": row["undo_reason"],
+        }
+        for row in rows(
+            db,
+            """
+            select r.po_no, r.version, r.undo_at, r.undo_reason, p.taxable, u.display_name as who
+            from autopilot_po_release r join po p on p.no = r.po_no
+            left join user_profile u on r.undo_actor = 'user:' || u.user_id::text
+            where r.state = 'undone' and r.undo_at >= :since and r.undo_at < :until
+              and (cast(:plant as text) is null or p.ship_to_location = :plant)
+            order by r.undo_at desc, r.po_no
+            """,
+            since=since,
+            until=until,
+            plant=plant,
+        )
+        if may_read(("po", row["po_no"]))
+    ]
+
+
 def _strip(db: Session, start: date, end: date, plant: str | None, autopilot_orders: int) -> dict[str, Any]:
     """Time and value for the period: orders placed, their value, how many Autopilot sent, request to order time."""
     orders = rows(
@@ -836,7 +866,8 @@ def activity(db: Session, uid: int, now: datetime, period: Period, plant: str | 
         }
         for item in autopilot_visibility._outgoing(db, uid, now, admin, plant)  # noqa: SLF001 - the dashboard's own list
     ]
-    money = _hide_order_prices(db, uid, [*done, *handed, *outgoing], records)
+    undone = _undone_orders(db, since, until, plant, may_read)
+    money = _hide_order_prices(db, uid, [*done, *handed, *outgoing, *undone], records)
     return {
         "period": period,
         "from": start,
@@ -860,6 +891,7 @@ def activity(db: Session, uid: int, now: datetime, period: Period, plant: str | 
         "chains": chains,
         "records": records,
         "outgoing": outgoing,
+        "undone": undone,
         "invoice_actions": len(invoice_actions),
         "invoice_stops": sum(entry["stopped"] for entry in invoice_actions),
         "done": done,

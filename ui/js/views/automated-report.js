@@ -147,11 +147,16 @@ const AutomatedReportView = (() => {
       kind: "going", record: item.record, at: item.expires_at, what: "Issued PO", reason: "Goes out to the supplier when the undo window closes",
       passed: [], value: item.value, undo: item.can_undo ? item : null, expires: item.expires_at,
     }));
+    // an order a person undid stays listed, with who undid it and why
+    const undone = (data.undone || []).map((item) => ({
+      kind: "undone", record: item.record, at: item.at, what: "Issued PO", passed: [], value: item.value,
+      reason: `Undone by ${item.by || "a buyer"}: ${item.reason || ""}`,
+    }));
     const done = data.done.map((item) => ({ kind: "done", ...item, passed: item.passed || [] }));
     const handed = data.handed.map((item) => ({
       kind: item.state === "closed" ? "taken" : "stopped", ...item, reason: item.why, passed: item.passed || [],
     }));
-    return [...going, ...done, ...handed].sort((a, b) => String(b.at).localeCompare(String(a.at)));
+    return [...going, ...undone, ...done, ...handed].sort((a, b) => String(b.at).localeCompare(String(a.at)));
   }
 
   /** Why Autopilot stopped, grouped: "Over ₹50,000 · 2" in the order of how often. */
@@ -183,7 +188,7 @@ const AutomatedReportView = (() => {
 
   const RESULT = {
     done: ["Completed", "approved"], going: ["Going out", "sent"], stopped: ["Stopped for a person", "waiting"],
-    taken: ["A person took over", "draft"],
+    taken: ["A person took over", "draft"], undone: ["Undone", "draft"],
   };
 
   function remaining(expires) {

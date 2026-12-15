@@ -11,10 +11,12 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 from supplier_answer_support import answer
+from test_autopilot_po_release import _draft
+from test_autopilot_policy import NOW
 from test_orders import TODAY, _headers, _logins, _quote, _sent_rfq, shop  # noqa: F401 - fixtures
 from test_sourcing import Outbox, db, outbox  # noqa: F401 - fixtures
 
-from p2p.agents import autopilot
+from p2p.agents import autopilot, autopilot_activity
 from p2p.formulas.calendar import IST, BusinessCalendar
 from p2p.main import app
 from p2p.orders import autopilot_release, confirmation, dispatch, quotes, workflow
@@ -268,3 +270,24 @@ def test_create_rfq_on_a_request_whose_supplier_declined_its_contract_order_asks
     assert shop.execute(text("select count(*) from rfq")).scalar_one() == len(made.json()["rfqs"])
     again = client.get("/api/requisitions/R-P", headers=headers).json()
     assert again["approval"]["can_source"] is False
+
+
+def test_an_order_a_person_undid_stays_on_the_autopilot_activity_page_with_who_and_why(
+    shop: Session,
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    # given an order Autopilot issued and a buyer who undid it inside the undo window
+    buyer = _logins(shop)["buyer"]
+    no = _draft(shop)
+    autopilot_release.undo_release(
+        shop, shop.info["slug"], no, 1, sod.user(buyer), "Wrong supplier for this part", now=NOW + timedelta(minutes=5)
+    )
+
+    # when the page is read
+    page = autopilot_activity.activity(shop, buyer, NOW + timedelta(minutes=10), "week", None)
+
+    # then the order is no longer going out, but it is listed as undone, by whom and why
+    assert page["outgoing"] == []
+    (row,) = page["undone"]
+    assert row["record"]["ref"] == no and row["reason"] == "Wrong supplier for this part"
+    assert row["by"] == "A Buyer" and row["at"] is not None
