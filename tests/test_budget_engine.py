@@ -76,7 +76,8 @@ def _same_as_truth(r: Run, request_no: str, scenario: str, step: str) -> None:
         cut = plan.get(key[0], D(0))
         expected["held_by_requests"] -= cut
         expected["committed"] -= cut
-        if key[0] == CARTONS_GL:  # the truth leaves the cartons with the buyer; a replenishment order is now made at once
+        # the truth leaves the cartons with the buyer; a replenishment order is now made at once
+        if key[0] == CARTONS_GL:
             expected["held_by_requests"] -= CARTONS
             expected["held_by_orders"] += CARTONS
         expected["used_pct"] = ((expected["committed"] + expected["requested"]) * 100 / expected["budget"]).quantize(
