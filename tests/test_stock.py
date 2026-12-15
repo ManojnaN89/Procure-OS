@@ -211,6 +211,29 @@ def test_every_movement_in_the_file_is_loaded_and_the_balances_match_an_independ
     assert actual == expected
 
 
+def test_new_receipt_numbers_start_after_the_receipts_of_the_imported_history(loaded: Session, dataset: Path) -> None:
+    from datetime import date
+
+    from p2p.platform import numbering
+
+    used = [
+        int(m["ref_doc"].rsplit("-", 1)[1])
+        for m in _csv(dataset, "history", "stock_movement")
+        if m["ref_doc"].startswith("GRN-CKN-2627-")
+    ]
+    assert used  # the dataset carries receipts of the year the platform now issues in
+    import_movements(loaded, dataset)
+
+    first = numbering.next_number(loaded, "goods_receipt", date(2026, 12, 15), location_code="PLT-CKN")
+    second = numbering.next_number(loaded, "goods_receipt", date(2026, 12, 15), location_code="PLT-CKN")
+    last_year = numbering.next_number(loaded, "goods_receipt", date(2026, 3, 1), location_code="PLT-CKN")
+
+    assert first == f"GRN-CKN-2627-{max(used) + 1:05d}"
+    assert second == f"GRN-CKN-2627-{max(used) + 2:05d}"
+    assert last_year.startswith("GRN-CKN-2526-") and int(last_year[-5:]) > 1  # its own year, after its own history
+    loaded.rollback()
+
+
 def test_loading_the_history_twice_does_not_double_it_and_keeps_what_the_platform_recorded(
     loaded: Session, dataset: Path
 ) -> None:
