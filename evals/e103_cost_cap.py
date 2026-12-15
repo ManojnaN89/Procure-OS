@@ -57,12 +57,14 @@ EACH = Decimal("0.002000")
 
 def run(ctx: Any) -> Outcome:
     env.forget_tenants(PREFIX)
+    b.DEMO_AUTOPILOT = False  # written for the person-confirmed flow: the Autopilot of the demo company is off
     try:
         with _price_row() as how:
             out = _run(ctx)
             out.notes.append(f"The eval's price row was given through {how}.")
             return out
     finally:
+        b.DEMO_AUTOPILOT = True
         env.forget_tenants(PREFIX)
 
 
@@ -208,8 +210,8 @@ def _cap(check: b.Checker, co: s2.Co, model: aif.Model) -> None:
     from p2p.ai_steps import adapters, costs
 
     asked, approved = co.policy("ai_monthly_cost_cap_usd", str(CAP))
-    check(asked.status_code == 202 and approved is not None and approved.status_code == 200, "setting the cap by two "
-          f"administrators answered {asked.status_code} / {getattr(approved, 'status_code', None)}")  # fmt: skip
+    check(co.took_effect(asked, approved), "setting the cap by an administrator "
+          f"answered {asked.status_code} / {getattr(approved, 'status_code', None)}")  # fmt: skip
     db = aif.new_session(co)
     results: list[tuple[str, Decimal, int, Any]] = []
     try:

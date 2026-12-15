@@ -8,8 +8,7 @@ line's open request by as much. Replenishment's figure (min-max: order up to the
 worked out from `item_location.csv` and the item price.
 
 Scenarios, on one Apex reset:
-- Setting safety stock (OP-9): an administrator asks for RM-03 safety 20; nothing changes until the second administrator
-  approves; the maker and a director are refused; a negative value, a maximum below the reorder point and an unknown item
+- Setting safety stock (OP-9): an administrator sets RM-03 safety 20 and it applies at once (D60); a director is refused; a negative value, a maximum below the reorder point and an unknown item
   are refused.
 - S2: the store check leaves 20 impellers: PRO-CKN-2627-00001 40 / 10, the MRP plan 0 / 120, Rs 75,130 and Rs 3,71,690; then the store
   asks to use 10 of safety stock for PRO-CKN-2627-00001's line; the plant head approves: PRO-CKN-2627-00001 50 / 0, its request line cut to 0 and
@@ -37,7 +36,7 @@ REQUIREMENT = (
     "Task 6.2, C4 (block 2 spec 5, 9.3 S1-S2): free = usable - set aside - safety stock; a manual issue above that is "
     "409 with needs_override, available and safety_stock; an override is a proposal approved only by the asker's "
     "manager chain holding request.approve (never the asker); approved, it issues or sets aside and cuts the open "
-    "request; safety stock changes wait for a second administrator; replenishment after the issue; audit; tenant "
+    "request; safety stock changes apply at once for an administrator; replenishment after the issue; audit; tenant "
     "isolation"
 )
 PREFIX = "e70"
@@ -46,9 +45,11 @@ CKN = "PLT-CKN"
 
 def run(ctx: Any) -> Outcome:
     env.forget_tenants(PREFIX)
+    b.DEMO_AUTOPILOT = False  # written for the person-confirmed flow: the Autopilot of the demo company is off
     try:
         return _run(ctx)
     finally:
+        b.DEMO_AUTOPILOT = True
         env.forget_tenants(PREFIX)
 
 
@@ -88,8 +89,8 @@ def _run(ctx: Any) -> Outcome:
 
 
 def _setting(check: b.Checker, co: s2.Co) -> None:
-    """RM-03 safety 20 through the planning change (D-22); refused values first."""
-    maker, checker = co.holders("admin")[0], co.holders("admin")[1]
+    """RM-03 safety 20 through the planning change (applies at once, D60); refused values first."""
+    maker = co.holders("admin")[0]
     director = co.designation("Director")
     snap = co.snapshot2()
     for body, want, what in (
@@ -100,23 +101,17 @@ def _setting(check: b.Checker, co: s2.Co) -> None:
     ):  # fmt: skip
         r = co.call(maker, "POST", "/api/setup/item-planning", body)
         check(r.status_code == want, f"S2 setting: {what} answered {r.status_code}, expected {want}")
-    asked = co.call(maker, "POST", "/api/setup/item-planning",
-                    {"item_code": "RM-03", "location": CKN, "safety_stock": "20", "reason": "Keep 20 impellers"})  # fmt: skip
-    pid = b.js(asked).get("proposal_id")
-    check(asked.status_code == 202 and pid is not None, f"S2 setting: the ask answered {asked.status_code} "
-          f"{asked.text[:200]}")  # fmt: skip
-    if pid is None:
-        return
     safety = lambda: b.D(co.one("select safety_stock from item_location where item_code = 'RM-03' and "  # noqa: E731
                                 "location_code = :l", l=CKN))  # fmt: skip
-    check(safety() == 0, f"S2 setting: RM-03 safety stock is {safety()} before the second administrator approved")
-    for who, what in ((maker, "the maker"), (director, "a director (not an administrator)")):
-        r = co.call(who, "POST", f"/api/admin/proposals/{pid}/approve", {})
-        check(r.status_code in (403, 409), f"S2 setting: {what} approving answered {r.status_code}")
-    check(co.snapshot2() == snap, "S2 setting: refused or waiting changes moved something")
-    r = co.call(checker, "POST", f"/api/admin/proposals/{pid}/approve", {})
-    check(r.status_code == 200 and safety() == 20, f"S2 setting: the second administrator approving answered "
-          f"{r.status_code}; RM-03 safety stock now {safety()}")  # fmt: skip
+    r = co.call(director, "POST", "/api/setup/item-planning",
+                {"item_code": "RM-03", "location": CKN, "safety_stock": "20", "reason": "Keep 20 impellers"})  # fmt: skip
+    check(r.status_code == 403 and safety() == 0, f"S2 setting: a director (not an administrator) answered "
+          f"{r.status_code}; RM-03 safety stock {safety()}")  # fmt: skip
+    check(co.snapshot2() == snap, "S2 setting: a refused change moved something")
+    asked = co.call(maker, "POST", "/api/setup/item-planning",
+                    {"item_code": "RM-03", "location": CKN, "safety_stock": "20", "reason": "Keep 20 impellers"})  # fmt: skip
+    check(asked.status_code == 200 and safety() == 20, f"S2 setting: the administrator's change answered "
+          f"{asked.status_code} (D60: it applies at once); RM-03 safety stock now {safety()}")  # fmt: skip
     rows = co.q("select area, key from setup_change order by id desc limit 1")
     check(bool(rows) and rows[0][0] == "item_planning", f"S2 setting: setup_change has {rows}, expected item_planning",
           "medium")  # fmt: skip
