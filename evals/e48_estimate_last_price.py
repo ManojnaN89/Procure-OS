@@ -9,6 +9,7 @@ price records, the last price paid straight from the order rows (not draft, not 
 item's standard price, and works out quantities from the stock history and `bom.csv` as E37 does.
 """
 
+import dataclasses
 import tempfile
 from datetime import date, timedelta
 from decimal import Decimal
@@ -65,13 +66,17 @@ def _run(ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
     lib.capture_mail()
     slug = env.slug("e48")
     folder = Path(tempfile.mkdtemp(prefix="e48_"))
-    demo.reset_company(demo.company("apex"), folder / "dataset", credentials=None, slug=slug)
+    apex = demo.company("apex")  # written for the person-confirmed flow: the Autopilot policy is published off
+    apex = dataclasses.replace(
+        apex, data={**apex.data, "autopilot_policy": {**apex.data["autopilot_policy"], "enabled": False}}
+    )
+    demo.reset_company(apex, folder / "dataset", credentials=None, slug=slug)
     db = Session(routing.engine_for(slug))
     domain = "apexpumps.example"
-    uid = {
-        k: int(users.user_id_by_email(slug, f"{k}@{domain}") or 0)
-        for k in ("production", "buyer", "store", "purchasemanager")
-    }
+    # the four-role Apex: Operations asks and keeps the store (a second storekeeper confirms its own check), the Manager
+    # is who a price above the estimate waits for
+    login = {"production": "operations", "buyer": "buyer", "store": "operations", "purchasemanager": "manager"}
+    uid = {k: int(users.user_id_by_email(slug, f"{v}@{domain}") or 0) for k, v in login.items()}
     buyer = sod.user(uid["buyer"])
     items = {r["code"]: r for r in lib.rows("master", "item")}
     problems: list[str] = []
@@ -142,6 +147,12 @@ def _run(ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
             problems.append(f"{no} ({item}) made orders {result.pos} ({result.skipped})")
             return None
         settle_holds(result.pos[0])
+        # the order is made on the pinned business day (6 Nov), not the machine's: the last price paid looks at the day
+        db.execute(
+            text("update po set created_at = created_at - make_interval(days => (current_date - :d)) where no = :n"),
+            {"d": lib.TODAY, "n": result.pos[0]},
+        )
+        db.commit()
         # The order now buys the shortfall; release the eval's temporary stock reservation so the later
         # production-order oracle still starts from the dataset's own shelf.
         try:
@@ -200,13 +211,13 @@ def _run(ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
 
     # ---- the store check ----
     client = TestClient(app)
-    store = {"Authorization": f"Bearer {create_access_token(uid['store'], slug, 'Store')}"}
+    store = {"Authorization": f"Bearer {create_access_token(uid['store'], slug, 'Operations')}"}
     resp = client.post("/api/material-requests/check", json={}, headers=store)
     if resp.status_code != 200:
         out.find("high", f"the store check answered {resp.status_code}: {resp.text[:200]}")
         return out
-    checked = {c["order_no"]: c for c in resp.json()["checked"]}
-    mr_nos = [c["no"] for c in checked.values()]
+    # every production order's request has its check proposed (some were proposed before this call)
+    mr_nos = sorted(material_intake.pending(db)[0])
     _, proposed_problems = material_intake.proposed(db, mr_nos)
     for problem in proposed_problems:
         out.find("high", f"the production store check was not a proposal: {problem}")
@@ -233,7 +244,15 @@ def _run(ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
                 wrong.append(f"{order}: nothing is short but it bought {request_nos}")
             continue
         if len(request_nos) != 1:
-            wrong.append(f"{order}: expected one shortfall request, got {request_nos}")
+            seen = db.execute(
+                text("select no, status, source_kind from material_request where order_no = :o"), {"o": order}
+            ).all()
+            checks_ = db.execute(text("select id, mr_no, status from stock_check where mr_no = any(:m)"),
+                                 {"m": [r[0] for r in seen]}).all()
+            lines_ = db.execute(text("select * from material_request_line where mr_no = any(:m)"),
+                                {"m": [r[0] for r in seen]}).mappings().all()
+            wrong.append(f"{order}: expected one shortfall request, got {request_nos} (its material requests: {seen}; "
+                         f"checks {checks_}; lines {[dict(x) for x in lines_][:4]})")
             continue
         no = request_nos[0]
         pr = {
@@ -267,8 +286,11 @@ def _run(ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
         role = db.execute(
             text("select role from approval_step where request_no = :n order by step limit 1"), {"n": pr["no"]}
         ).scalar()
-        if (role or "auto") != first_approver(value, lib.TODAY):
-            wrong.append(f"{order}: first approver {role}, the rule table says {first_approver(value, lib.TODAY)}")
+        # a request the system makes (a stock check's shortfall) needs no approval unless the company says so (9 Dec)
+        needs = db.execute(text("select value from org_setting where key = 'system_requests_need_approval'")).scalar()
+        want_role = first_approver(value, lib.TODAY) if needs == "true" else "auto"
+        if (role or "auto") != want_role:
+            wrong.append(f"{order}: first approver {role}, the rule table says {want_role}")
     if wrong:
         out.find("high", f"{len(wrong)} disagreement(s) with the oracle; first: {wrong[0]}")
     for item, basis in (("RM-06", "last price paid"), ("PK-01", "standard price"), ("RM-01", "contract")):
