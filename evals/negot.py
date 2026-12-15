@@ -508,6 +508,11 @@ def make_rfq(
         raise Setup(
             f"inviting {invited} to {rfq} answered {r.status_code} {r.text[:200]}"
         )
+    # The platform asks a supplier only for the items it has a price or an order for. The spec's suppliers all quote every
+    # item they like, so the buyer here asks every invited supplier for every line (planted as the owner: empty = every line).
+    with lib.owner_session(co.slug) as s:
+        s.execute(text("update rfq_supplier set line_nos = null where rfq_no = :r"), {"r": rfq})
+        s.commit()
     for pid, payload in co.q(
         "select id, payload::text from proposal where action = 'rfq.send' and status = 'pending'"
     ):
