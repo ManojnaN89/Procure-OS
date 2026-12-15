@@ -47,9 +47,11 @@ PREFIX = "e120"
 
 def run(ctx: Any) -> Outcome:
     env.forget_tenants(PREFIX)
+    b.DEMO_AUTOPILOT = False  # written for the person-confirmed flow: the Autopilot of the demo company is off
     try:
         return _run(ctx)
     finally:
+        b.DEMO_AUTOPILOT = True
         s.pin(lib.TODAY)
         env.forget_tenants(PREFIX)
 
@@ -198,8 +200,8 @@ def _l3(out: Outcome, check: b.Checker, co: s.Co6, oracle: s.Oracle6, rfq: str, 
         for what, r in refused.items():
             check(r.status_code == 422, f"L3: extending {rfq} with {what} answered {r.status_code} {r.text[:150]}; the "
                   "spec says 422", "medium")  # fmt: skip
-        r = co.extend(rfq, new, "eval: no reason to refuse", by=co.login("production"))
-        check(r.status_code == 403, f"L3: production (no rfq.send) extending {rfq} answered {r.status_code}", "medium")
+        r = co.extend(rfq, new, "eval: no reason to refuse", by=co.login("operations"))
+        check(r.status_code == 403, f"L3: operations (no rfq.send) extending {rfq} answered {r.status_code}", "medium")
         r = bw.call(bw.login("buyer"), "POST", f"/api/rfqs/{rfq}/extend", {"due_date": new.isoformat(), "reason": "x"})
         check(r.status_code in (403, 404) or bw.one("select count(*) from rfq where no = :n", n=rfq),
               f"tenant check: Brightwave's buyer extending Apex's {rfq} answered {r.status_code}")  # fmt: skip
@@ -223,6 +225,8 @@ def _l3(out: Outcome, check: b.Checker, co: s.Co6, oracle: s.Oracle6, rfq: str, 
             body_n = s.norm(x.get("body"))
             check(s.norm(subject) == s.norm(x.get("subject")), f"L3: the subject {x.get('subject')!r}; expected "
                   f"{subject!r}", "medium")  # fmt: skip
+            check(s.long_date(new).lower() in str(x.get("body")).lower(), f"L3: the mail to {x['to']} does not give "
+                  f"the revised closing date {s.long_date(new)}")  # fmt: skip
             check(s.norm(words) in body_n and any(s.norm(n) in body_n for n in oracle.company_names()),
                   f"L3: the mail to {x['to']} is not the spec's words:\n  got:  {str(x.get('body'))[:400]}\n  want: "
                   f"{words} <company>")  # fmt: skip
