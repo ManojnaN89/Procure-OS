@@ -43,7 +43,7 @@ from p2p.formulas.money import format_inr, format_qty, round_money
 from p2p.formulas.words import count
 from p2p.platform import audit, input_policy, numbering, permissions, routing, sod, tenants, worker
 from p2p.platform.sod import Actor
-from p2p.requests import demand_sources, drafts, estimates
+from p2p.requests import demand_sources, drafts, estimates, shortage_cases
 from p2p.requests import structure as request_structure
 
 AGENT = Actor("agent", "intake")
@@ -131,7 +131,14 @@ STEP = AiStep(
     evidence_check=reading_evidence,
 )
 
-_URGENT = re.compile(r"\b(urgent|urgently|asap|immediately|emergency|on priority|at the earliest)\b", re.I)
+_URGENT = re.compile(r"\b(urgent|urgently|asap|immediately|on priority|at the earliest)\b", re.I)
+# a stopped line is an emergency: the buying route takes the emergency route (D37) and the buyer is told at once
+_EMERGENCY = re.compile(
+    r"\b(emergency|(line|production|plant)( is| has)?( been)? (stopped|down|halted)|"
+    r"(machine|pump|equipment)( is| has)?( gone)? (down|stopped|broken down)|breakdown|broke down)\b",
+    re.I,
+)
+PRIORITIES = ("normal", "urgent", "emergency")
 _RELATIVE = re.compile(
     r"\b(today|tomorrow|tonight|next (week|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|"
     r"this (week|month)|in (a|one|two|three|four|five|six|seven|\d+) (day|days|week|weeks|month|months)|"
@@ -153,6 +160,14 @@ _CAPEX = re.compile(r"\b(capex|capital (plan|budget|expenditure|item|purchase|as
 _QUESTION_START = re.compile(
     r"^\s*(what|which|how|show|list|who|when|where|why|is|are|can|could|do|does|status|tell)\b", re.I
 )
+
+
+def priority_of(source: str) -> str:
+    """normal, urgent or emergency, from the words the requester wrote. The date and the buying route are never read from
+    the words: the date is checked against the text (`date_traceable`) and the route comes from `sourcing/route.py`."""
+    if _EMERGENCY.search(source):
+        return "emergency"
+    return "urgent" if _URGENT.search(source) else "normal"
 
 
 def looks_like_request(message: str) -> bool:
@@ -607,6 +622,7 @@ def create_from_form(
     allocations_by_item: dict[str, list[request_structure.Split]] | None = None,
     project_codes: list[str | None] | None = None,
     allocations_by_line: dict[int, list[request_structure.Split]] | None = None,
+    priority: str | None = None,
 ) -> IntakeResult:
     """A request filled in on the Requests screen: catalogue items and quantities, with no model involved. It is a draft
     exactly like one the assistant makes, so the same checks (open requests, split orders) and the same audit row apply:
@@ -702,6 +718,10 @@ def create_from_form(
         confidence=1,
     )
     message = (reason or "").strip() or "Raised on the Requests screen"
+    if priority is not None and priority not in PRIORITIES:
+        raise FormError(f"Priority must be one of {', '.join(PRIORITIES)}.")
+    if priority == "emergency" and not (reason or "").strip():
+        raise FormError("An emergency request needs a reason: say what has stopped.")
     return _create(
         db,
         tenant or tenants.slug_of(str(db.get_bind().engine.url.database or "")) or "",
@@ -720,6 +740,7 @@ def create_from_form(
         attachment_ids=attachment_ids or [],
         input_allocations=indexed_allocations,
         input_projects={id(line): code for (line, _, _), code in zip(resolved, normal_projects, strict=True)},
+        priority=priority,
     )
 
 
@@ -840,6 +861,7 @@ def _create(
     intake_ref: str | None = None,
     input_allocations: dict[int, list[request_structure.Split]] | None = None,
     input_projects: dict[int, str | None] | None = None,
+    priority: str | None = None,
 ) -> IntakeResult:
     """The demand entry a reading makes: what the store can supply becomes one material request (so the store checks it),
     what it cannot (a service, a capital item, a thing the company does not stock) becomes one draft purchase request.
@@ -863,7 +885,7 @@ def _create(
         ).mappings()
     }
     kinds = demand_sources.item_kinds(db, [str(c.code) for _, c, _ in resolved if c])
-    urgent = bool(_URGENT.search(source))
+    priority = priority or priority_of(source)  # a person's own choice on the form wins over the words
     split_notes: list[str] = []
     warnings: list[str] = []
     infos: list[LineInfo] = []
@@ -991,7 +1013,7 @@ def _create(
             ),
             {
                 "no": no, "req": person["code"], "dep": person["department_code"], "loc": location, "type": rtype,
-                "prio": "urgent" if urgent else "normal", "need": min(r["need"] for r in rows), "ch": channel,
+                "prio": priority, "need": min(r["need"] for r in rows), "ch": channel,
                 "src": f"intake:{channel}:{hashlib.sha1(message.encode(), usedforsecurity=False).hexdigest()[:10]}",  # noqa: S324
                 "why": ((reading.reason or f"Requested by {channel}: {message}") + "".join(f" [{n}]" for n in split_notes))[:500],
                 "tot": value,
@@ -1096,7 +1118,7 @@ def _create(
             today=today,
             cost_centre_code=cost_centre,
             gl_code=gl_code,
-            priority="urgent" if urgent else "normal",
+            priority=priority,
             reason=((reading.reason or message) + "".join(f" [{n}]" for n in split_notes))[:300],
         )
         material_request = made.no
@@ -1145,6 +1167,11 @@ def _create(
             linked, refused = _attach(db, target, kind, attachment_ids)
             warnings += refused
     db.commit()
+    if (
+        priority == "emergency" and tenant
+    ):  # the buyer is told of a purchase request at once (a stocked need, when the store check raises it)
+        for no in nos:
+            shortage_cases.emergency_request(db, tenant, no, reason=reading.reason)
 
     if material_request is not None and not demand_list.is_enabled(db, today):
         from p2p.requests import material  # noqa: PLC0415 - record the normal store check for the draft

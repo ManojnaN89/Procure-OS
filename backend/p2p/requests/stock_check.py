@@ -40,7 +40,7 @@ from p2p.invoices.track import Reader
 from p2p.platform import audit, input_policy, notifications, permissions, settings, task_lifecycle, tasks, tenants
 from p2p.platform.sod import Actor
 from p2p.receiving import batches
-from p2p.requests import demand_changes, demand_sources, drafts, material, reservation, supply_dates
+from p2p.requests import demand_changes, demand_sources, drafts, material, reservation, shortage_cases, supply_dates
 
 ZERO = Decimal(0)
 RULE_VERSION = "stock check v2 (D-5)"
@@ -238,6 +238,29 @@ def _unanswered_lines(
     ]
 
 
+def _unchanged(db: Session, mr_no: str, lines: list[Planned], submit: bool | None) -> str | None:
+    """The proposal waiting for this request already says what a fresh one would: the same lines, needs, stock taken,
+    incoming counted, shortage and the age of the stock. Confirming checks exactly these figures again, so replacing it would only make the
+    storekeeper review a check with nothing new in it. Returns its number."""
+    waiting = db.execute(
+        text(
+            "select l.mr_line_id, l.need_qty, l.need_by, l.from_stock, l.uncovered, l.from_incoming, l.stock_as_of, "
+            "c.submit_after, c.no "
+            "from stock_check c join stock_check_line l on l.check_id = c.id "
+            "where c.mr_no = :m and c.status = 'proposed'"
+        ),
+        {"m": mr_no},
+    ).all()
+    if not waiting or (submit is not None and any(w.submit_after != submit for w in waiting)):
+        return None
+    old = {(w[0], w[1], w[2], w[3], w[4], w[5], w[6]) for w in waiting}
+    fresh = {
+        (p.row["id"], p.row["need_qty"], p.row["need_by"], p.from_stock, p.uncovered, p.from_incoming, p.stock_as_of)
+        for p in lines
+    }
+    return str(waiting[0].no) if old == fresh and len(waiting) == len(lines) else None
+
+
 def _store(
     db: Session, actor: Actor, mr_no: str, planned: list[Planned], *, as_of: date, trigger: str, submit: bool | None
 ) -> str:
@@ -262,6 +285,7 @@ def _store(
     no = str(db.execute(text("select no from stock_check where id = :i"), {"i": check_id}).scalar_one())
     for old_no in replaced:
         audit.record(db, actor, "stock_check.supersede", "stock_check", old_no, after={"replacement": no})
+    shortage_cases.close(db, shortage_cases.DROPPED, {"mr_no": mr_no}, f"{no} is proposed")
     for p in planned:
         db.execute(
             text(
@@ -384,7 +408,9 @@ def propose(
     for mr_no, lines in by_mr.items():
         if mr_no in checked_before and not any(p.from_stock or p.from_incoming or p.uncovered for p in lines):
             continue
-        no = _store(db, actor, mr_no, lines, as_of=as_of, trigger=trigger, submit=submit)
+        kept = None if skip_pending else _unchanged(db, mr_no, lines, submit)
+        # nothing moved for this request: its waiting check stays, as the storekeeper last saw it
+        no = kept or _store(db, actor, mr_no, lines, as_of=as_of, trigger=trigger, submit=submit)
         checked = material.Checked(mr_no, lines[0].row["order_no"], department=lines[0].row.get("department_code"))
         for p in lines:
             checked.lines.append(
@@ -402,6 +428,8 @@ def propose(
                 "short": sum(1 for p in lines if p.uncovered > 0),
             }
         )
+        if kept:
+            continue
         audit.record(
             db,
             actor,
@@ -473,6 +501,26 @@ def _store_may_answer(db: Session, actor: Actor, head: dict[str, Any], tenant: s
         location=str(location) if location else None,
         on=on,
     )
+
+
+def _still_open(db: Session, line_ids: list[int]) -> set[int]:
+    """Of these material request lines, the ones still open on an open request (a cancelled demand is not a shortage)."""
+    return {
+        int(i)
+        for i in db.execute(
+            text(
+                "select l.id from material_request_line l join material_request m on m.no = l.mr_no "
+                "where l.id = any(:ids) and l.status = 'open' and m.status = 'open'"
+            ),
+            {"ids": line_ids},
+        ).scalars()
+    }
+
+
+def _first_need(lines: list[dict[str, Any]]) -> str | None:
+    """The earliest need-by date of a check's short lines, in words."""
+    days = [x["need_by"] for x in lines if Decimal(x["uncovered"]) > 0 and x.get("need_by")]
+    return f"{min(days):%d %b %Y}" if days else None
 
 
 def _head_of_department(db: Session, department: str | None) -> str | None:
@@ -907,6 +955,13 @@ def _confirmed(
         replacement = str(fresh.checks[0]["no"]) if fresh.checks else None
         audit.record(db, actor, "stock_check.supersede", "stock_check", head["no"], after={"replacement": replacement})
         db.commit()
+        if replacement is None:  # nothing took over: whoever is still short must not be forgotten
+            still_open = _still_open(db, [int(x["mr_line_id"]) for x in lines])
+            short = [
+                str(x["item_code"]) for x in lines if Decimal(x["uncovered"]) > 0 and x["mr_line_id"] in still_open
+            ]
+            if short and (slug := _tenant_of(db, tenant)):
+                shortage_cases.dropped(db, slug, mr_no, short, need_by=_first_need(lines))
         changed = ", ".join(sorted(set(moved)))
         raise Stale(
             f"Stock changed for {head['no']} ({changed}). "

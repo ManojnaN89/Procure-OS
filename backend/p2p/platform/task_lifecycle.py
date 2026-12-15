@@ -29,6 +29,11 @@ _FINISHED = """
         when t.kind = 'invoice_authorise' and
           (i.status <> 'awaiting_authorisation' or i.authorised_at is not null) then
             'The bill has moved past authorisation.'
+        when t.kind = 'emergency_request' and (er.status in ('cancelled', 'rejected', 'closed')
+          or not exists (select 1 from request_line el where el.request_no = er.no and el.status in ('open', 'sourcing'))) then
+            'The emergency request was bought, cancelled or turned down.'
+        when t.kind in ('unpriced_shortage', 'shortage_dropped') and sm.status <> 'open' then
+            'The material request is no longer open.'
         when t.kind = 'planning_signal' and mr.status = 'superseded' then
             'A newer planning run superseded this run.'
         when t.kind = 'autopilot_stop' and (
@@ -71,11 +76,14 @@ _FINISHED = """
         (mr.id::text = t.payload->>'mrp_run_id' or mr.no = coalesce(t.payload->>'run_no', t.payload->>'ref')
             or mr.id = signal.run_id))
         or (t.payload#>>'{subject,type}' = 'mrp_run' and mr.no = t.payload#>>'{subject,ref}')
+    left join request er on t.kind = 'emergency_request' and er.no = t.payload->>'request_no'
+    left join material_request sm on t.kind in ('unpriced_shortage', 'shortage_dropped') and sm.no = t.payload->>'mr_no'
     left join stock_check stock on t.payload#>>'{subject,type}' = 'stock_check' and stock.no = t.payload#>>'{subject,ref}'
     left join autopilot_demand_line dl on t.payload#>>'{subject,type}' = 'autopilot_demand_line'
         and dl.id::text = t.payload#>>'{subject,ref}'
     where t.status in ('open', 'overdue') and t.kind in
-        ('award_approval', 'rfq_award', 'po_short_close', 'invoice_authorise', 'planning_signal', 'autopilot_stop')
+        ('award_approval', 'rfq_award', 'po_short_close', 'invoice_authorise', 'planning_signal', 'autopilot_stop',
+         'emergency_request', 'unpriced_shortage', 'shortage_dropped')
       and (cast(:subject_type as text) is null
         or (t.payload#>>'{subject,type}' = :subject_type and t.payload#>>'{subject,ref}' = :ref)
         or (:subject_type = 'mrp_run' and t.kind = 'planning_signal' and mr.no = :ref))

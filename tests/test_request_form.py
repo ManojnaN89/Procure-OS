@@ -456,3 +456,32 @@ def test_input_limits_warn_in_the_estimate_and_refuse_the_save(world: Session) -
         )
         assert refused.status_code == 422 and words in refused.json()["detail"]
     assert world.execute(text("select count(*) from request")).scalar_one() == 0
+
+
+def test_a_priority_chosen_on_the_form_is_kept_on_both_requests_and_an_emergency_needs_a_reason(world: Session) -> None:  # noqa: F811
+    world.execute(text("update item set stocked = false where code = 'B1'"))
+    world.commit()
+    headers = _headers(world.info["slug"], _asker(world), "Requester")
+    payload = {
+        "need_by": (business_today() + timedelta(days=7)).isoformat(),
+        "lines": [{"item_code": "B1", "qty": "2"}, {"item_code": "B2", "qty": "4"}],
+    }
+
+    no_reason = client.post("/api/requisitions", headers=headers, json=payload | {"priority": "emergency"})
+    assert no_reason.status_code == 422 and "needs a reason" in no_reason.json()["detail"]
+    unknown = client.post("/api/requisitions", headers=headers, json=payload | {"priority": "whenever"})
+    assert unknown.status_code == 422 and "Priority must be" in unknown.json()["detail"]
+
+    made = client.post(
+        "/api/requisitions", headers=headers, json=payload | {"priority": "emergency", "reason": "Press down"}
+    )
+    assert made.status_code == 200, made.text
+    (mr,) = made.json()["material_request_nos"]
+    request_priority = world.execute(
+        text("select priority from request where no = :n"), {"n": made.json()["id"]}
+    ).scalar_one()
+    assert request_priority == "emergency"
+    assert (
+        world.execute(text("select priority from material_request where no = :n"), {"n": mr}).scalar_one()
+        == "emergency"
+    )

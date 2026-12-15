@@ -226,8 +226,10 @@ def add_price(
             "a price version of this contract is waiting to be activated; it takes no prices until decided"
         )
     item = str(data["item_code"])
-    if db.execute(text("select 1 from item where code = :i"), {"i": item}).first() is None:
+    found = db.execute(text("select purchase_uom, base_uom from item where code = :i"), {"i": item}).first()
+    if found is None:
         raise MasterError(f"item {item} does not exist")
+    unit = data.get("uom") or found[0] or found[1]  # no unit given: the unit the item is bought in
     price = Decimal(data["price"])
     if price <= 0:
         raise MasterError("the price must be more than zero")
@@ -239,7 +241,7 @@ def add_price(
         raise MasterError("a price must fall within the contract's dates")
     key = {
         "item": item,
-        "uom": data.get("uom"),
+        "uom": unit,
         "min_qty": int(data.get("min_qty") or 1),
         "location": data.get("location_code") or None,
         "region": data.get("region_code") or None,

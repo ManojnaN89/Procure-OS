@@ -326,7 +326,7 @@ const RequisitionsView = {
   requesterState(r) {
     const own = r.purchase_status || r.status;
     const word = r.status_word || UI.sentenceCase(String(own || "").replace(/_/g, " "));
-    const reason = [r.priority === "urgent" ? "Urgent" : "", this.STAGES[this.stageOf(r)], this.nextStep(r)].filter(Boolean).join(". ");
+    const reason = [r.priority === "emergency" ? "Emergency" : r.priority === "urgent" ? "Urgent" : "", this.STAGES[this.stageOf(r)], this.nextStep(r)].filter(Boolean).join(". ");
     const act = ["draft", "returned"].includes(own) || Boolean(r.needs_me);
     return UI.statusChip(r.needs_me ? "Needs your decision" : word, act ? "waiting" : "draft", { act, reason });
   },
@@ -912,7 +912,8 @@ const RequisitionsView = {
             ${UI.filterDateField({ label: "Needed by", name: "need_by", value: form.need_by })}
             <label class="field">Deliver to<select id="reqLoc">${form.locations.length > 1 && !form.location ? '<option value="">Choose…</option>' : ""}${form.locations.map((l) => `<option value="${this.esc(l.code)}"${l.code === form.location ? " selected" : ""}>${this.esc(l.name)}</option>`).join("")}</select></label>
             <label class="field">Cost centre<select id="reqCostCentre">${this.costCentreOptions()}</select></label>
-          </div><label class="field u-mt-3">Purpose (optional)<textarea id="reqWhy" rows="2"></textarea></label>`)}
+            <label class="field">Priority<select id="reqPriority"><option value="">Normal</option><option value="urgent">Urgent</option><option value="emergency">Emergency (a line has stopped)</option></select></label>
+          </div><label class="field u-mt-3">Purpose<span id="reqWhyHint" class="cell-muted"> (optional)</span><textarea id="reqWhy" rows="2"></textarea></label>`)}
           ${UI.formSection("Items", `<div class="req-entry-fields req-entry-labels" style="grid-template-columns:minmax(0,3fr) minmax(0,1.2fr) minmax(0,1fr) minmax(0,1fr) 2rem" aria-hidden="true"><strong>Item</strong><strong>Quantity</strong><strong class="num">Rate</strong><strong class="num">Amount</strong></div>
             <div id="reqLines">${row()}</div><div class="req-row-controls">
               <button type="button" class="btn btn-sm" id="addLine">Add item</button>
@@ -937,6 +938,13 @@ const RequisitionsView = {
     const location = entry.querySelector("#reqLoc");
     const centre = entry.querySelector("#reqCostCentre");
     const reason = entry.querySelector("#reqWhy");
+    const priority = entry.querySelector("#reqPriority");
+    const syncPriority = () => {
+      const emergency = priority.value === "emergency";
+      reason.required = emergency;
+      entry.querySelector("#reqWhyHint").textContent = emergency ? " (say what has stopped)" : " (optional)";
+    };
+    priority.onchange = syncPriority;
     const note = entry.querySelector("#reqNote");
     const attachments = entry.querySelector("#reqAttachments");
     let attached = [];
@@ -1073,7 +1081,7 @@ const RequisitionsView = {
       scheduleEstimate();
       if (!draftKey || !entry.isConnected) return;
       try { sessionStorage.setItem(draftKey, JSON.stringify({
-        need: need.value, location: location.value, centre: centre.value, reason: reason.value, lines: readLines(), attached,
+        need: need.value, location: location.value, centre: centre.value, reason: reason.value, priority: priority.value, lines: readLines(), attached,
       }));
         entry.querySelector("[data-req-draft-state]").textContent = "Draft saved on this browser";
       } catch { /* Storage may be disabled. */ }
@@ -1113,6 +1121,8 @@ const RequisitionsView = {
       centre.value = this.formCostCentres.some((c) => c.code === draft.centre) ? draft.centre : "";
       need.value = draft.need;
       reason.value = draft.reason;
+      priority.value = draft.priority || "";
+      syncPriority();
       draft.lines.forEach(({ item, qty, mode, parts }, i) => {
         const line = i === 0 ? lines.firstElementChild : addLine();
         const picker = line.querySelector(".req-item");
@@ -1224,7 +1234,7 @@ const RequisitionsView = {
         }
         const res = await API.postJSON("/api/requisitions", {
           lines: requestLines, need_by: date, location: location.value || null,
-          reason: reason.value, cost_centre: centre.value || null, attachment_ids: attached.map((file) => file.id),
+          reason: reason.value, priority: priority.value || null, cost_centre: centre.value || null, attachment_ids: attached.map((file) => file.id),
         });
         if (res.ok) {
           // keep every number the save made: a stocked need can make a material request but no purchase request

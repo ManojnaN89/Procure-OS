@@ -662,6 +662,14 @@ def test_a_check_proposed_for_one_item_keeps_the_other_lines_of_the_check_it_rep
     assert len(items) > 1
 
     # when the stock of one item moves and the system proposes a check for that item alone
+    world.db.execute(
+        text(
+            "insert into stock_movement (id, item_code, location_code, date, type, qty, ref_doc, source) "
+            "values ('SM-GR-D5-1', 'RM-01', :loc, :d, 'receipt', 3, 'GR-D5', 'platform')"
+        ),
+        {"loc": CKN, "d": business_today()},
+    )
+    world.db.commit()
     stock_check.propose(world.db, tenant=world.slug, places=[("RM-01", CKN)], trigger="change")
 
     # then the one check now waiting still has every line, so none is left without a proposal

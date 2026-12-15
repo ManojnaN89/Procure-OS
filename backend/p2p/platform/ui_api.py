@@ -1142,6 +1142,7 @@ def create_requisition(
             attachment_ids=[int(i) for i in documents],
             project_codes=projects,
             allocations_by_line=allocations_by_line,
+            priority=payload.get("priority") or None,
         )
     except (intake.FormError, ValueError, request_structure.StructureError, demand_sources.DemandSourceError) as exc:
         db.rollback()
