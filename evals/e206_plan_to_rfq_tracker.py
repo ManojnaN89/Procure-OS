@@ -39,6 +39,15 @@ def run(ctx: Any) -> Outcome:
         return flow_mrp.skip(out, why)
     company = flow_mrp.make(PREFIX, with_mrp=True)
     try:
+        # the tracker names whoever holds the Planner and Store jobs of the organisation; Apex has neither job as a
+        # role of its own (Operations does both), so this company's copy is given them, as data
+        for job in ("planner", "store"):
+            company.db.execute(
+                text("insert into org_user_role (user_code, role, scope_location, scope_department) "
+                     "values ('U01', :r, 'ANY', 'ANY')"),
+                {"r": job},
+            )  # fmt: skip
+        company.db.commit()
         _run(out, company)
     finally:
         company.close()
@@ -47,13 +56,19 @@ def run(ctx: Any) -> Outcome:
 
 def _person(company: flow_mrp.Company, role: str) -> str:
     """The name the organisation gives the holder of a role, at the plant first (the tracker's own rule, from the data)."""
-    found = company.db.execute(
-        text(
-            "select o.name from org_user o join org_user_role r on r.user_code = o.code "
-            "where lower(r.role) = lower(:role) order by (o.location_code is not distinct from :loc) desc, o.code limit 1"
-        ),
-        {"role": role, "loc": flow_mrp.PLANT},
-    ).scalar()
+    found = None
+    # Apex has four roles: Operations holds the planner's and the storekeeper's jobs
+    for held in (role, "operations") if role in ("planner", "store") else (role,):
+        found = company.db.execute(
+            text(
+                "select o.name from org_user o join org_user_role r on r.user_code = o.code "
+                "where lower(r.role) = lower(:role) order by (o.location_code is not distinct from :loc) desc, o.code "
+                "limit 1"
+            ),
+            {"role": held, "loc": flow_mrp.PLANT},
+        ).scalar()
+        if found:
+            break
     if not found:
         raise AssertionError(f"nobody holds the {role} role")
     return str(found)
@@ -186,24 +201,29 @@ def _run(out: Outcome, company: flow_mrp.Company) -> None:
         ),
         {"n": request_no},
     ).scalar()
-    approver = str(
-        db.execute(
-            text("select name from org_user where code = :c"), {"c": str(step)}
-        ).scalar_one()
-    )
-    rows = _rows(company)
-    for row in rows:
-        approval = _stage(row, "approval")
+    approver = None
+    if step is None:
+        # a request the platform raised for the store's shortage needs no approval (owner, 9 Dec): submitting it approves it
         flow_mrp.check(
             out,
-            approval["state"] == "waiting" and approval["who"] == approver,
-            f"{row['no']}: the approval stage is {approval['state']} for {approval['who']}, not waiting for {approver}",
+            db.execute(text("select status from request where no = :n"), {"n": request_no}).scalar() == "approved",
+            f"{request_no} has no step waiting and is not approved",
         )
+    else:
+        approver = str(
+            db.execute(text("select name from org_user where code = :c"), {"c": str(step)}).scalar_one()
+        )
+        rows = _rows(company)
+        for row in rows:
+            approval = _stage(row, "approval")
+            flow_mrp.check(
+                out,
+                approval["state"] == "waiting" and approval["who"] == approver,
+                f"{row['no']}: the approval stage is {approval['state']} for {approval['who']}, not waiting for {approver}",
+            )
 
-    # ---- after the approval, before sourcing: the RFQ is the next step, not "Done" -----------------------------
-    workflow.approve(
-        db, company.slug, request_no, company.uid(company.email(str(step)))
-    )
+        # ---- after the approval, before sourcing: the RFQ is the next step, not "Done" -------------------------
+        workflow.approve(db, company.slug, request_no, company.uid(company.email(str(step))))
     rows = _rows(company)
     for row in rows:
         flow_mrp.check(
@@ -222,13 +242,16 @@ def _run(out: Outcome, company: flow_mrp.Company) -> None:
         )
 
     # ---- after sourcing: the RFQ waits for the buyer it names --------------------------------------------------
-    flow_mrp.source(company, request_no)
-    buyer_code = str(
-        db.execute(
-            text("select buyer from rfq where request_no = :n order by no limit 1"),
-            {"n": request_no},
-        ).scalar_one()
-    )
+    sourced = flow_mrp.source(company, request_no)
+    found = db.execute(
+        text("select buyer from rfq where request_no = :n order by no limit 1"),
+        {"n": request_no},
+    ).scalar()
+    if found is None:
+        status = db.execute(text("select status from request where no = :n"), {"n": request_no}).scalar()
+        out.find("high", f"sourcing {request_no} (now {status}) made no RFQ: {sourced}")
+        return
+    buyer_code = str(found)
     buyer = str(
         db.execute(
             text("select name from org_user where code = :c"), {"c": buyer_code}
@@ -259,7 +282,7 @@ def _run(out: Outcome, company: flow_mrp.Company) -> None:
         "planner": _person(company, "planner"),
         "storekeeper": _person(company, "store"),
         "request owner": owner,
-        "approver": approver,
+        "approver": approver or "none needed",
         "rfq buyer": buyer,
     }
     out.notes.append(
