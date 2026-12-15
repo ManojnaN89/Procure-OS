@@ -173,7 +173,7 @@ def _b1(out: Outcome, check: b.Checker, co: f.Co5, oracle: f.Oracle5, m: k.Mutat
         "SUP-002",
         f.BW_LOC,
     )
-    rule, approver = oracle.award_approver(want["total"], buyer)
+    rule, approver = oracle.award_approver(want["taxable"], buyer)  # the band compares the value before GST
     f.self_check(check, oracle, "B1", want, rule, approver)
     d = f.check_decision(check, co, rfq, want, rule, approver, "B1")
     split = (D(d.get("cgst")), D(d.get("igst"))) if d else None
