@@ -713,7 +713,9 @@ def test_an_approved_invoice_not_yet_in_a_run_is_withdrawn_back_to_review_and_ca
     in_run = _invoice(ledger, po_no, "10", "100", number="W-2")
     assert (wrong.status, in_run.status) == ("approved", "approved")
     ledger.execute(
-        text("insert into payment_run (no, run_date, proposed_by, status, total) values ('PYR-X', :d, 'U1', 'proposed', 0)"),
+        text(
+            "insert into payment_run (no, run_date, proposed_by, status, total) values ('PYR-X', :d, 'U1', 'proposed', 0)"
+        ),
         {"d": TODAY},
     )
     ledger.execute(text("update invoice set in_run = 'PYR-X' where no = :n"), {"n": in_run.no})
