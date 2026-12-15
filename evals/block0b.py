@@ -401,8 +401,10 @@ class Company:
             body["reason"] = reason
         return self.call(by, "POST", f"/api/rfqs/{rfq}/award", body)
 
-    def approve_po(self, po: str, reader: str = "U06") -> str:
-        """Approve an order by whoever it waits for, step by step; returns its status."""
+    def approve_po(self, po: str, reader: str | None = None) -> str:
+        """Approve an order by whoever it waits for, step by step; returns its status. The order is read by the Manager
+        in Apex (the administrator no longer reads amounts there), by the administrator in Brightwave."""
+        reader = reader or ("U07" if self.name == "apex" else "U06")
         status = ""
         for _ in range(4):
             d = js(self.call(reader, "GET", f"/api/purchase-orders/{po}"))
