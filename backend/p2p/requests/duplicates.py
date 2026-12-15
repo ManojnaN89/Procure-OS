@@ -192,11 +192,22 @@ def _material_requests(source_ref: str | None, prefix: str | None) -> set[str]:
     return refs if all(r.startswith(f"{prefix}-") for r in refs) else set()
 
 
+OPEN_ORDER = ("draft", "submitted", "approved", "sent", "acknowledged", "part_received")
+
+
 def demand_candidates(
-    db: Session, item: str, location: str, today: date, window: int, excluded: list[str]
+    db: Session,
+    item: str,
+    location: str,
+    today: date,
+    window: int,
+    excluded: list[str],
+    need_by: date | None = None,
 ) -> list[dict[str, Any]]:
-    """Open known-item matches by creation date, with both endpoints included."""
-    return [
+    """Open known-item matches by creation date, with both endpoints included, then the lines already on an open order
+    whose need date is within the window of `need_by` (a request is closed once all its lines are ordered, but a
+    repeat of what is on order is still a repeat). An order is listed under the request it was made for."""
+    found = [
         dict(row)
         for row in db.execute(
             text("""
@@ -212,6 +223,27 @@ def demand_candidates(
             {"item": item, "loc": location, "d": today, "w": window, "excluded": excluded, "live": list(LIVE_REQUEST)},
         ).mappings()
     ]
+    seen = {row["request_no"] for row in found}
+    ordered = db.execute(
+        text("""
+        select o.no as request_no, ol.line_no, o.status, ol.qty, ol.uom,
+            (o.created_at at time zone 'Asia/Kolkata')::date as created_on, o.approval_round, p.no as po_no
+        from po_line l join po p on p.no = l.po_no
+        join request o on o.no = l.request_no join request_line ol on ol.request_no = o.no and ol.line_no = l.request_line_no
+        where p.status = any(:open) and l.status in ('open', 'part_received') and ol.status = 'ordered'
+          and l.item_code = :item and coalesce(ol.delivery_location, o.ship_to_location) = :loc
+          and (o.created_at at time zone 'Asia/Kolkata')::date between :d - :w and :d
+          and (cast(:need as date) is null or coalesce(l.need_by, ol.need_by, o.need_by) is null
+               or abs(coalesce(l.need_by, ol.need_by, o.need_by) - cast(:need as date)) <= :w)
+          and not (o.no = any(:excluded))
+        order by o.no, ol.line_no
+    """),
+        {
+            "item": item, "loc": location, "d": today, "w": window, "excluded": excluded, "need": need_by,
+            "open": list(OPEN_ORDER),
+        },
+    ).mappings()  # fmt: skip
+    return found + [dict(row) for row in ordered if row["request_no"] not in seen]
 
 
 def find_duplicates(db: Session, request_no: str) -> list[Duplicate]:
