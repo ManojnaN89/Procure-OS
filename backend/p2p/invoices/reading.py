@@ -686,15 +686,24 @@ def draft_from_qr(
     return _finish(db, d, pool, qr.total)
 
 
-def _without_charge_rows(d: Draft, lines: list[ReadLine]) -> list[ReadLine]:
+def _is_order_line(ln: ReadLine, pool: list[Candidate], doc_pos: list[str]) -> bool:
+    """A row that is a line of the orders it names (a freight or insurance service ordered as such) is not a charge."""
+    hints = [ln.po_no] if ln.po_no and any(c.po_no == ln.po_no for c in pool) else doc_pos
+    scope = [c for c in pool if not hints or c.po_no in hints]
+    shown = [RfqLine(i, c.item_code, c.description, c.available) for i, c in enumerate(scope)]
+    return match_line(ln.description, shown) is not None
+
+
+def _without_charge_rows(d: Draft, lines: list[ReadLine], pool: list[Candidate], doc_pos: list[str]) -> list[ReadLine]:
     """The lines that are products. A freight, packing, insurance or loading row the model read as an item goes into the
     draft's charges instead, with its GST rate (the closed list of words in formulas/charge_rows.py decides, not the
-    model); a round off row is left out. A row whose amount is unclear stays a line for a person."""
+    model), unless the order has such a line itself; a round off row is left out. A row whose amount is unclear stays a
+    line for a person."""
     keep: list[ReadLine] = []
     for ln in lines:
         kind = charge_rows.charge_type(ln.description)
         amount = charge_rows.row_amount(ln.qty, ln.unit_price, ln.taxable) if kind else None
-        if kind is None or (amount is None and kind != charge_rows.ROUND_OFF):
+        if kind is None or (amount is None and kind != charge_rows.ROUND_OFF) or _is_order_line(ln, pool, doc_pos):
             keep.append(ln)
         elif kind == charge_rows.ROUND_OFF:
             d.assumptions.append(f"'{ln.description}' is a round off, not an item")
@@ -761,7 +770,7 @@ def draft_from_reading(
             "gst_rate": ln.gst_rate, "po_no": ln.po_no if ln.po_no and any(c.po_no == ln.po_no for c in pool) else None,
             "po_line_no": None,
         }
-        for ln in _without_charge_rows(d, reading.lines)
+        for ln in _without_charge_rows(d, reading.lines, pool, doc_pos)
     ]  # fmt: skip
     setup = (
         _bill_setup(db, supplier, reading.invoice_date, pool)

@@ -372,6 +372,46 @@ def test_a_freight_row_the_model_read_as_an_item_becomes_a_charge_with_its_rate(
     assert [(ln["description"], ln["qty"]) for ln in draft["proposal"]["lines"]] == [("Bearing", "10")]
 
 
+def _ordered_as_a_line(ledger: Session, po_no: str, description: str) -> None:
+    """The order itself has the service as its line (an order for freight, courier or insurance as such)."""
+    ledger.execute(
+        text("update po_line set description = :d, item_code = null where po_no = :p"), {"d": description, "p": po_no}
+    )
+    ledger.commit()
+
+
+@pytest.mark.parametrize("description", ["Freight charges", "Courier charges", "Insurance premium"])
+def test_a_freight_courier_or_insurance_row_that_is_a_line_of_the_order_stays_a_line(
+    ledger: Session, outbox: Outbox, description: str
+) -> None:  # noqa: F811
+    po_no, _ = _goods(ledger)
+    _ordered_as_a_line(ledger, po_no, description)
+    spec = _spec(po_no, rows=[Row(description, D(10), D(100))])
+    gw, provider = _gateway(_says(spec))
+
+    draft = _draft(ledger, _read(ledger, docs.make(spec), gw))
+
+    assert (draft["status"], draft["problems"]) == ("pending", [])
+    assert draft["proposal"]["charges"] == []
+    assert [(ln["po_no"], ln["po_line_no"], ln["description"]) for ln in draft["proposal"]["lines"]] == [
+        (po_no, 1, description)
+    ]
+
+
+def test_a_lone_adjustment_row_is_not_dropped_as_a_round_off_but_left_for_a_person() -> None:
+    assert charge_rows.charge_type("Adjustment") is None
+    assert charge_rows.charge_type("Round off adjustment") == "round_off"
+    assert charge_rows.charge_type("Rounding") == "round_off"
+    assert charge_rows.charge_type("Freight adjustment") == "freight"
+    d = reading.Draft()
+    adjustment = ReadLine(description="Adjustment", qty=D(1), unit_price=D("-3.00"), taxable=D("-3.00"))
+    round_off = ReadLine(description="Round off", qty=D(1), unit_price=D("0.40"), taxable=D("0.40"))
+
+    kept = reading._without_charge_rows(d, [adjustment, round_off], [], [])
+
+    assert kept == [adjustment]  # the round off is left out, the adjustment goes on to a person
+
+
 # ---- a document without a code: the model, checked ---------------------------------------------
 
 
