@@ -72,9 +72,13 @@ def _request_approvals(db: Session, org: str, today: date, cal: BusinessCalendar
         "(select count(*) from approval_step x where x.request_no = r.no and x.round = r.approval_round) as steps "
         "from approval_step s join request r on r.no = s.request_no left join org_user u on u.code = r.requester "
         "left join department d on d.code = r.department_code where s.status = 'pending' "
-        "and s.round = r.approval_round and r.status = 'submitted' and (s.approver = :o or s.delegate = :o) "
+        "and s.round = r.approval_round and r.status = 'submitted' and (s.approver = :o or s.delegate = :o "
+        "or (s.delegate is null and r.requester is distinct from :o and exists (select 1 from delegation g "
+        "where g.from_user = s.approver and g.to_user = :o and 'approvals' = any(g.covers) "
+        "and g.start_date <= :today and (g.end_date is null or g.end_date >= :today)))) "  # the deputy's range has started
         "order by r.submitted_at nulls last, r.no",
         o=org,
+        today=today,
     ):
         where = [f"step {r['step']} of {r['steps']}"]
         if r["department"]:

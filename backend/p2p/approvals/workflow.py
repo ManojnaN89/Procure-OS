@@ -539,6 +539,46 @@ def queue_forward_buy(db: Session, tenant: str | None, no: str) -> None:
         )
 
 
+def _deputy_of(db: Session, no: str, round_no: int, step: int, approver: str, requester: str | None) -> str | None:
+    """Who stands in for the approver of this step today (a delegation for approvals in force), never the requester nor
+    a person who holds or decided another step of the round."""
+    deputy = rules.deputy_on(db, approver, business_today(), cover="approvals")
+    others = db.execute(
+        text("select approver, acted_by from approval_step where request_no = :n and round = :r and step <> :s"),
+        {"n": no, "r": round_no, "s": step},
+    ).all()
+    taken = {p for pair in others for p in pair if p}  # one person never decides two steps of a round
+    return deputy if deputy != requester and deputy not in taken else None
+
+
+def bind_deputy(db: Session, tenant: str, approver: str) -> list[str]:
+    """A deputy named for this approver takes the steps already waiting with them (the steps that open from now on find
+    the deputy themselves). The step is opened again for the deputy: their task and email, the approver's task is
+    cancelled. Returns the requests that moved."""
+    moved: list[str] = []
+    waiting = (
+        db.execute(
+            text(
+                "select s.request_no, s.round, s.step, s.task_id, r.total_value from approval_step s "
+                "join request r on r.no = s.request_no where s.approver = :a and s.status = 'pending' "
+                "and s.delegate is null and r.status = 'submitted' and s.round = r.approval_round order by s.request_no"
+            ),
+            {"a": approver},
+        )
+        .mappings()
+        .all()
+    )
+    for row in waiting:
+        requester = db.execute(text("select requester from request where no = :n"), {"n": row["request_no"]}).scalar()
+        if _deputy_of(db, row["request_no"], int(row["round"]), int(row["step"]), approver, requester) is None:
+            continue
+        if row["task_id"]:
+            tasks.cancel_task(db, int(row["task_id"]), reason="a deputy takes the step")
+        _open_step(db, tenant, row["request_no"], row["total_value"], int(row["step"]), int(row["round"]))
+        moved.append(str(row["request_no"]))
+    return moved
+
+
 def _open_step(db: Session, tenant: str, no: str, value: Decimal, step: int, round_no: int) -> None:
     """Hand the step to the person whose turn it is: the approval email with its links, a task that escalates after
     `approval_escalation_days` working days, and one reminder after `approval_reminder_days` (approvals/chasing.py)."""
@@ -557,13 +597,7 @@ def _open_step(db: Session, tenant: str, no: str, value: Decimal, step: int, rou
     )
     delegate = row["delegate"]
     if delegate is None:  # a deputy named after the request was submitted takes the step too
-        deputy = rules.deputy_on(db, row["approver"], business_today())
-        others = db.execute(
-            text("select approver, acted_by from approval_step where request_no = :n and round = :r and step <> :s"),
-            {"n": no, "r": round_no, "s": step},
-        ).all()
-        taken = {p for pair in others for p in pair if p}  # one person never decides two steps of a round
-        delegate = deputy if deputy != row["requester"] and deputy not in taken else None
+        delegate = _deputy_of(db, no, round_no, step, row["approver"], row["requester"])
     now = datetime.now(UTC)
     db.execute(
         text(
@@ -653,9 +687,7 @@ def _acting(db: Session, no: str, user_id: int) -> tuple[dict[str, Any], dict[st
     if not users.is_active(user_id):
         raise ApprovalError("this login is deactivated, so it cannot approve")
     if me not in (step["approver"], step["delegate"]):
-        raise ApprovalError(
-            f"it is not your turn: {no} is waiting for {name_of(db, step['delegate'] or step['approver'])}"
-        )
+        step = _stand_in(db, req, dict(step), me)
     if me == req["requester"]:
         raise ApprovalError("segregation of duties: the requester cannot approve their own request")
     if _decided_in_round(db, no, int(req["approval_round"]), me):
@@ -665,6 +697,23 @@ def _acting(db: Session, no: str, user_id: int) -> tuple[dict[str, Any], dict[st
     if not permissions.can_anywhere(db, user_id, "request.approve"):
         raise permissions.PermissionDenied("this role may not approve requests")
     return req, dict(step), me
+
+
+def _stand_in(db: Session, req: dict[str, Any], step: dict[str, Any], me: str) -> dict[str, Any]:
+    """A deputy named after the step opened, or for a range that started since, may decide it: the step takes them as its
+    stand-in (the audit and the trail then say so). Anyone else is told whose turn it is."""
+    no = req["no"]
+    if (
+        step["delegate"] is None
+        and _deputy_of(db, no, int(step["round"]), int(step["step"]), step["approver"], req["requester"]) == me
+    ):
+        db.execute(text("update approval_step set delegate = :d where id = :i"), {"d": me, "i": step["id"]})
+        audit.record(
+            db, audit.SYSTEM, "request.deputy", "request", no,
+            after={"step": step["step"], "approver": step["approver"], "deputy": me}, reason="the approver named a deputy",
+        )  # fmt: skip
+        return {**step, "delegate": me}
+    raise ApprovalError(f"it is not your turn: {no} is waiting for {name_of(db, step['delegate'] or step['approver'])}")
 
 
 def _decided_in_round(db: Session, no: str, round_no: int, person: str) -> bool:
