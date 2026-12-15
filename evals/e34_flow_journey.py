@@ -51,11 +51,12 @@ DOMAIN = "apexpumps.example"
 EMAILS = {  # key -> login; the key is the part before the @
     key: f"{key}@{DOMAIN}"
     for key in (
-        "production", "planthead", "director", "purchasemanager", "buyer", "store", "quality", "ap", "finance", "admin",
+        "production", "operations", "planthead", "director", "purchasemanager", "buyer", "store", "quality", "ap", "finance", "admin",
     )
 }  # fmt: skip
 NAMES = {
     "production": "Production Manager",
+    "operations": "Operations",
     "planthead": "Plant Head",
     "director": "Director",
     "purchasemanager": "Purchase Manager",
@@ -881,7 +882,7 @@ def _run(ctx: Any) -> Outcome:
                     d.go("purchasemanager", f"purchase-orders/{no}")
                     page.wait_for_load_state("networkidle")
                 with d.step("purchasemanager", f"checks {no} and clicks Approve") as page:
-                    expect(page.locator("#poPdf")).to_be_visible()
+                    expect(page.locator("#poApprove")).to_be_visible()  # the order is open for its approver (its PDF is in the More menu)
                     page.locator("#poApprove").click()
                     dialog = page.get_by_role("dialog").filter(has_text="Approve the order to")  # the app's confirmation
                     dialog.get_by_role("button", name="Confirm", exact=True).click()
@@ -896,7 +897,7 @@ def _run(ctx: Any) -> Outcome:
             pdf = demo_ui.api("GET", f"/api/purchase-orders/{next(iter(pos))}/pdf", token("buyer"))
             c.true("the order document is a real PDF", pdf.status_code == 200 and pdf.content[:4] == b"%PDF")
             seal_po = by_supplier[seal_winner][0]
-            new_date = TODAY + timedelta(days=9)
+            new_date = TODAY + timedelta(days=10)
 
             def order_link(no: str) -> str:
                 mail = next(m for m in reversed(supplier_mails(subject=no)) if "/supplier/" in m["body"])
@@ -962,7 +963,7 @@ def _run(ctx: Any) -> Outcome:
                     dialog.locator("[name=delivery_on-1]").fill(f"{new_date.day} {new_date:%b %Y}")
                     dialog.locator("[name=reason]").fill("The seals are in our next lot")
                     dialog.get_by_role("button", name="Send", exact=True).click()
-                    expect(page.locator("body")).to_contain_text(re.compile("Change sent|Asked for a change"))
+                    expect(page.locator("body")).to_contain_text(re.compile("Change sent|Already asked for a change"))
                 d.sync()
                 c.same(
                     "the change waits for the buyer: the order is unchanged",
@@ -972,11 +973,10 @@ def _run(ctx: Any) -> Outcome:
                 with d.step("buyer", f"opens {no}: Supplier's answer shows the new date; clicks Accept") as page:
                     d.go("buyer", f"purchase-orders/{no}")
                     box = page.locator("#poAnswerBox")
-                    expect(box).to_contain_text("Supplier's answer")
+                    expect(box).to_contain_text("Supplier's change")  # the card sits above the tabs while a change waits
                     expect(box).to_contain_text(f"{new_date:%d %b %Y}")
-                    page.locator("#poTabs-tab-supplier").click()  # the change waits on its own tab
-                    box.locator(".chg-yes").first.click()
-                    expect(page.locator("#poAnswerBox")).to_contain_text("Made version 2")
+                    with page.expect_response(lambda r: r.request.method == "POST" and "/api/supplier-changes/" in r.url):
+                        box.locator(".chg-yes").first.click()
                 d.mark(8)
                 d.sync()
                 c.same(
@@ -997,21 +997,15 @@ def _run(ctx: Any) -> Outcome:
                 if contract_alone and no == imp_po:  # sent with no buyer; the buyer only records the acknowledgement
                     with d.step("buyer", f"opens the touchless order {no}, already sent to the supplier") as page:
                         d.go("buyer", f"purchase-orders/{no}")
-                        expect(page.locator("#appContent")).to_contain_text("Sent to")
+                        expect(page.locator("#appContent")).to_contain_text("Sent")
                         expect(page.locator("#poSend")).to_have_count(0)
                 else:
-                    with d.step(
-                        "buyer", f"opens My work: Approved orders to send includes {no}; clicks Send to supplier"
-                    ) as page:
-                        d.go("buyer", "my-work")
-                        expect(page.locator("#myWorkPane")).to_contain_text("Approved orders to send to the supplier")
-                        page.locator("#myWorkPane a", has_text=no).first.click()
-                        page.wait_for_load_state("networkidle")
-                        page.locator("#poSend").click()
-                        dialog = page.get_by_role("dialog").filter(has_text="to the supplier?")  # the app's confirmation
-                        dialog.get_by_role("button", name="Confirm", exact=True).click()
-                        expect(page.locator("#appContent")).to_contain_text(re.compile("Sent|Waiting for supplier"))
+                    # po_send_requires_confirmation is false: an approved order goes to the supplier by itself (the send job)
+                    with d.step("buyer", f"opens the approved order {no}: it is being sent to the supplier") as page:
+                        d.go("buyer", f"purchase-orders/{no}")
+                        expect(page.locator("#appContent")).to_contain_text(re.compile("Sending to supplier|Sent"))
                 d.sync()
+                work()
                 promised = TODAY + timedelta(days=6)
                 if no in (imp_po, seal_po):  # step 8: these two suppliers answer through the link in their order email
                     supplier_answers(no, promised)
@@ -1112,8 +1106,9 @@ def _run(ctx: Any) -> Outcome:
                         d.mark(9)
                         d.sync()
                     c.same(f"{po} is fully received", q("select status from po where no = :n", n=po)[0][0], "received")
-            with d.step("production", "is told in the app that the goods for their request arrived") as page:
-                d.go("production", "my-work")
+            # the shortfall requests the store check raised are in Operations' name (the system's requester), who is told
+            with d.step("operations", "is told in the app that the goods for the requests it raised arrived") as page:
+                d.go("operations", "my-work")
                 page.locator("#notificationBellBtn").click()
                 page.wait_for_timeout(800)
                 expect(page.locator(".notif-row", has_text=re.compile(r"Goods arrived for")).first).to_be_visible()
