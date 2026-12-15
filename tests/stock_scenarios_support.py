@@ -122,6 +122,11 @@ class Run:
             demo.company(self.name), self.dataset or DATASETS[self.name], credentials=None, slug=self.slug
         )
         self.db = Session(routing.engine_for(self.slug))
+        # The truth buys by contract or quotation only. With the old system's orders loaded, the buying route also
+        # makes safe reorders (direct orders, no quotation), which is the route's own behaviour and not what these
+        # scenarios check: they start with no history, as the route read the demo before it counted history.
+        self.db.execute(text("delete from order_history"))
+        self.db.commit()
 
     def _confirm(self, who: str) -> None:
         """The storekeeper answers the proposals an event made: the stock is set aside and the draft requests are
