@@ -18,6 +18,7 @@ from p2p.formulas import quantities as input_rules
 from p2p.formulas.calendar import business_today
 from p2p.invoices import (
     advances,
+    bank_cooling,
     bank_details_links,
     bank_statement,
     notes,
@@ -319,6 +320,7 @@ def get_run(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     )
     selection = (evidence[0]["after"] or {}) if evidence else {}
     priority = {item["invoice"]: n for n, item in enumerate(selection.get("selection", []))}
+    cooling = {f["payment"]: f for f in bank_cooling.flags(db, no)}
     payments = []
     for p in _rows(
         db,
@@ -379,6 +381,7 @@ def get_run(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
                 "fail_reason": payment_rules.bank_return_reason(p["fail_reason"]) if p["fail_reason"] else None,
                 "owner_name": p["owner"],
                 "settled_at": p["settled_at"].isoformat() if p["settled_at"] else None,
+                "bank_changed": _bank_changed(cooling.get(p["no"])),
                 "invoices": [
                     {
                         "id": a["invoice_no"],
@@ -447,8 +450,19 @@ def get_run(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         "can_file": r["status"] == "approved",
         "can_record": permissions.can_anywhere(db, ctx.user_id, "payment.record"),
         "can_import_statement": permissions.can_anywhere(db, ctx.user_id, "payment.propose"),
+        "can_verify_bank": permissions.can_anywhere(db, ctx.user_id, "payment.propose"),
         "can_cancel": r["status"] in ("proposed", "approved"),
     }
+
+
+def _bank_changed(flag: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The warning on a payment whose bank account changed too recently (see invoices/bank_cooling.py)."""
+    if flag is None:
+        return None
+    return {
+        **{k: flag[k] for k in ("account", "checked", "checked_by", "reason", "wait_days")},
+        "changed_on": flag["changed_on"].isoformat(), "paid_from": flag["paid_from"].isoformat(),
+    }  # fmt: skip
 
 
 def _bank_preview(file_text: str | None) -> str | None:
@@ -530,6 +544,18 @@ def reject(no: str, payload: dict[str, Any], db: Db, ctx: Ctx) -> dict[str, Any]
         raise HTTPException(422, "a reason is required to reject a run")
     _call(lambda: runs.reject(db, no, ctx.user_id, reason))
     return {"status": "cancelled"}
+
+
+@router.post("/payment-runs/{no}/payments/{pay_no}/bank-verified")
+def bank_verified(
+    no: str,
+    pay_no: str,
+    payload: dict[str, Any],
+    db: Db,
+    ctx: Annotated[routing.TenantContext, Depends(require("payment.propose"))],
+) -> dict[str, Any]:
+    """Finance ticks 'verified with supplier' for a payment to a bank account changed a few days ago, with a reason."""
+    return _call(lambda: bank_cooling.mark_verified(db, no, pay_no, ctx.user_id, str(payload.get("reason") or "")))
 
 
 @router.post("/payment-runs/{no}/cancel")

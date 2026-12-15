@@ -295,7 +295,7 @@ def _install(
             text(
                 "update supplier_bank_account set bank_code = :b, account_no = :a, ifsc = :i, verified = false, "
                 "submitted_by = :u, verified_on = null, verification_method = null, evidence_document_id = null, "
-                "verified_by = null, verified_at = null where supplier_code = :c"  # a paid payment keeps pointing at its row
+                "verified_by = null, verified_at = null, changed_on = null where supplier_code = :c"  # a paid payment keeps pointing at its row
             ),
             values,
         ).rowcount  # type: ignore[attr-defined]
@@ -707,10 +707,13 @@ def verify_candidate(
         db.execute(
             text(
                 "update supplier_bank_account set verified = true, verified_on = :d, verified_at = now(), "
-                "verified_by = :u, verification_method = :m, evidence_document_id = :f where supplier_code = :c "
-                "and account_no = :a returning id"
+                "verified_by = :u, verification_method = :m, evidence_document_id = :f, changed_on = :ch "
+                "where supplier_code = :c and account_no = :a returning id"
             ),
-            {"d": business_today(), "u": str(user_id), "m": method, "f": evidence_id, "c": code, "a": row[0]},
+            {
+                "d": business_today(), "u": str(user_id), "m": method, "f": evidence_id, "c": code, "a": row[0],
+                "ch": business_today() if old else None,  # a supplier's first account is no change (L3-67)
+            },
         ).scalars().first()
         or 0
     )  # fmt: skip

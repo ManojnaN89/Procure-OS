@@ -793,6 +793,16 @@ POLICIES: dict[str, tuple[str, str, str, str, str, int | Decimal | None, int | D
         input_policy.PAYMENT_WINDOW_MAX,
         (),
     ),
+    "bank_cooling_off_days": (
+        "org",
+        "int",
+        "Changed bank account: working days before it is paid unchecked",
+        "A payment to an account changed in the last days waits for Finance to check it with the supplier; 0 turns it off",
+        "3",
+        0,
+        30,
+        (),
+    ),
     "msme_max_days": (
         "org",
         "int",

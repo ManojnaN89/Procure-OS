@@ -871,9 +871,16 @@ def propose_run(
             _notify_finance(db, tenant, run_no, evidence["decisions"][0])
     else:
         _send_for_approval(db, run_no, run_date, total, actor, rule, steps, left_out)
+    from p2p.invoices import bank_cooling  # noqa: PLC0415 - it reads the supplier records, which import this module
+
+    cooling = [
+        {k: str(v) for k, v in f.items() if k in ("payment", "supplier", "changed_on", "paid_from")}
+        for f in bank_cooling.flags(db, run_no)
+    ]
     audit.record(
         db, actor, "payment_run.propose", "payment_run", run_no,
         after={
+            "bank_changed_recently": cooling,
             "total": total, "rule": f"{rule.code} v{rule.version}", "cosign": _cosign_label(rule, steps),
             "sod_rules": _rule_labels(db, run_date), "approvers": [s.approver for s in steps], "left_out": left_out,
             "invoices": len(run_invoices(db, run_no)), "advances": len(request_ids), **evidence,
@@ -882,7 +889,14 @@ def propose_run(
     if left_out and user_id is not None:
         _left_out_task(db, tenant, run_no, user_id, left_out)
     db.commit()
-    return {"run": run_no, "status": "proposed", "total": total, "left_out": left_out, **evidence}
+    return {
+        "run": run_no,
+        "status": "proposed",
+        "total": total,
+        "left_out": left_out,
+        "bank_changed_recently": cooling,
+        **evidence,
+    }
 
 
 def _resolve_run_chain(
@@ -1588,6 +1602,9 @@ def approve_step(db: Session, run_no: str, user_id: int, code: str | None, note:
     if run["status"] == "cancelled":
         raise InvoiceError(f"{run_no} is cancelled: nothing was left to pay")
     _sod_at_approval(db, run_no)
+    from p2p.invoices import bank_cooling  # noqa: PLC0415 - it reads the supplier records, which import this module
+
+    bank_cooling.require_checked(db, run_no)
     code_id = None
     if needs_signoff_code(db, dict(run)):
         ref = _code_ref(run_no, int(step["step"]), D(run["total"]))
@@ -1698,10 +1715,12 @@ def generate_file(db: Session, run_no: str, user_id: int) -> str:
     run = db.execute(text("select * from payment_run where no = :n"), {"n": run_no}).mappings().one()
     if run["status"] == "cancelled":
         raise InvoiceError(f"{run_no} is cancelled: nothing was left to pay")
+    from p2p.invoices import bank_cooling, settlement  # noqa: PLC0415 - these build on this module
+
+    bank_cooling.require_checked(db, run_no)
     out = io.StringIO()
     writer = csv.writer(out, lineterminator="\n")
     writer.writerow(FILE_HEADER)
-    from p2p.invoices import settlement  # noqa: PLC0415 - settlement builds on this module
 
     filer = org_code_of(db, user_id)
     zero: list[str] = []
