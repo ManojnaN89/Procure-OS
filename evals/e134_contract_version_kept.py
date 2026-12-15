@@ -47,9 +47,13 @@ NEW_NEED = date(2027, 1, 29)
 
 def run(ctx: Any) -> Outcome:
     env.forget_tenants(PREFIX)
+    b.DEMO_AUTOPILOT = False  # written for the person-confirmed flow: the Autopilot of the demo company is off
+    b.DEMO_TIERS = True  # it needs a Purchase Manager and a Director above the buyer (tiers.py): Apex has one Manager
     try:
         return _run(ctx)
     finally:
+        b.DEMO_AUTOPILOT = True
+        b.DEMO_TIERS = False
         t.pin(t.TODAY)
         env.forget_tenants(PREFIX)
 

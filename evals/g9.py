@@ -79,6 +79,7 @@ class Apex:
         self.folder = Path(tempfile.mkdtemp(prefix=f"{prefix}_apex_"))
         self.dataset = self.folder / "dataset"
         self.slug = env.slug(prefix)
+        pin(TODAY)  # the reset publishes the company's Autopilot policy from the business day: an earlier eval's pin must not date it
         demo.reset_company(
             demo.company("apex"),
             self.dataset,

@@ -290,6 +290,8 @@ def self_check(check: b.Checker, key: str, mine: dict[str, Any]) -> None:
     for name, want in SPEC[key].items():
         if name not in mine or mine[name] is None:
             continue
+        if name == "approver" and b.DEMO_TIERS:  # the spec names the shipped company's approver; a company made with tiers has others
+            continue
         got = mine[name]
         same = D(got) == D(want) if b.dec(want) is not None and b.dec(got) is not None else str(got) == want
         if not same:
@@ -331,7 +333,7 @@ def compare_truth(check: b.Checker, co: "Co7", mine: dict[tuple[str, int], dict[
         for col in ("rule", "location"):
             if r.get(col) and m.get(col) and str(r[col]).strip() != str(m[col]):
                 wrong.append(f"{col} {r[col]} (oracle {m[col]})")
-        if r.get("approver") and m.get("approver") and co.code_of(r["approver"].strip()) not in (m["approver"],) \
+        if not b.DEMO_TIERS and r.get("approver") and m.get("approver") and co.code_of(r["approver"].strip()) not in (m["approver"],) \
                 and r["approver"].strip() != m["approver"]:
             wrong.append(f"approver {r['approver']} (oracle {m['approver']})")
         if k.truthy(r.get("material")) is not None and m.get("material") is not None and k.truthy(r["material"]) != m["material"]:
@@ -475,9 +477,10 @@ class Co7(s.Co6):
         return check(role in roles, f"{label}: {code}'s roles after the grant {roles}; expected {role}", "medium")
 
     def activate_v2(self, check: b.Checker, label: str) -> bool:
-        """CNT-0001's dataset draft version 2 sent by the plant head and activated by the director (D48, as E50)."""
+        """CNT-0001's dataset draft version 2 sent by the buyer (who holds contract.manage; the Manager only activates) and
+        activated by the director (D48, as E50)."""
         base = f"/api/contracts/{CONTRACT}"
-        sent = self.call(self.login("planthead"), "POST", f"{base}/versions/submit")
+        sent = self.call(self.login("buyer"), "POST", f"{base}/versions/submit")
         done = self.call(self.login("director"), "POST", f"{base}/versions/activate", {"note": label})
         self.work()
         return check(done.status_code == 200, f"{label}: activating {CONTRACT} version 2 answered {done.status_code} "

@@ -4,9 +4,8 @@ Orders the pipeline made are sent with their signed link. The plan's worked exam
 and the bearing supplier (here: the supplier of the first order) asks to move a line to 6 Dec, the buyer accepts, and
 the order is version 2 with the new date and the requester is told. Price changes at the tolerance edge (the largest
 two-decimal price within `supplier_price_pct` of the dataset, worked out with exact fractions, and one paisa above): the
-first is the buyer's with Autopilot off. Under the 1 Dec 2026 decision for step 8, the second goes directly to the
-price approver found from the raw rule
-and approver role, and only that person can accept it. A decline cancels the order and the line goes back to the buyer;
+both are the buyer's to decide (owner decision, 9 Dec 2026: every supplier price change is, whatever its size) and the order goes
+back for approval. A decline cancels the order and the line goes back to the buyer;
 nothing orders it again by itself. A part dispatch leaves exactly the rest to ship. Links reused, expired, altered, for
 another supplier's order or signed for another purpose are refused. Delivery reminders are walked day by day over a
 holiday Monday and checked against an independent working-day count from the dataset's settings and the delivery
@@ -20,6 +19,7 @@ from decimal import ROUND_FLOOR, Decimal
 from fractions import Fraction
 from typing import Any
 
+import html
 import re
 
 import lib
@@ -33,7 +33,7 @@ TITLE = "Supplier confirmation: the link works once, changes go to the right app
 REQUIREMENT = (
     "Plan step 8, P1-36: accept, decline or ask for a change from a signed link that works once (or by email); each change "
     "that needs approval records the old and new values; an accepted date, quantity or price makes a new version and tells the requester; "
-    "a price above tolerance goes directly to the purchase manager (owner decision, 1 Dec 2026); a decline goes back to the buyer to source again; dispatch notes "
+    "every supplier price change is the buyer's to decide and the new version is approved again (owner decision, 9 Dec 2026); a decline goes back to the buyer to source again; dispatch notes "
     "for the store; reminders before the promised date and after it while nothing has arrived, on the business calendar, "
     "each once. Done when a date change makes PO version 2 and tells the requester"
 )
@@ -189,13 +189,27 @@ def run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
         and read from the mail it went to (D53)."""
         if data.get("action") == "dispatch":
             return client.post(f"/supplier/{token}", data=data)
+        shown = None
         if token not in codes:
+            # one supplier answers all these orders in minutes: the portal's hourly limits on its code requests (data of
+            # `supplier_portal_auth`) are not what this eval is about
+            db.rollback()
+            with lib.owner_session(slug) as owner:  # the app's own role may only add to it
+                owner.execute(text("delete from supplier_portal_rate_hit"))
+                owner.commit()
             before = len(box.sent)
-            client.post(f"/supplier/{token}/code")
+            shown = client.post(f"/supplier/{token}/code")
             mailed = [m for m in box.sent[before:] if re.search(r"one-time code is (\d{6})", str(m["body"]))]
             if not mailed:  # no code for a link that cannot be used: the answer is refused without one
                 return client.post(f"/supplier/{token}", data=data)
             codes[token] = re.search(r"one-time code is (\d{6})", str(mailed[-1]["body"])).group(1)  # type: ignore[union-attr]
+        if data.get("action") == "accept" and "acceptor_name" not in data:
+            # an acceptance names who accepts and ticks the payment terms (and the MSME agreement) as the code page shows them
+            shown = shown or client.get(f"/supplier/{token}")
+            data = {**data, "acceptor_name": "Sales Desk", "acceptor_designation": "Sales"}
+            for name in ("payment_terms", "msme_agreement"):
+                if hit := re.search(rf"name={name}_text value='([^']*)'", shown.text):
+                    data |= {name: "on", f"{name}_text": html.unescape(hit[1])}
         got = client.post(f"/supplier/{token}", data={**data, "code": codes[token]})
         if got.status_code == 200:
             codes.pop(token)
@@ -215,13 +229,15 @@ def run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
         {"c": code, "p": example},
     )
     db.commit()
-    confirmed = [no for no in confirming[:2] if post(tokens[no], action="accept").status_code == 200]
+    answers = {no: post(tokens[no], action="accept") for no in confirming[:2]}
+    confirmed = [no for no, a in answers.items() if a.status_code == 200]
     db.rollback()
     acks = db.execute(
         text("select count(*) from po where no = any(:n) and status = 'acknowledged'"), {"n": confirmed}
     ).scalar_one()
     if len(confirmed) != len(confirming[:2]) or acks != len(confirmed):
-        out.find("high", f"accepting from the link: {len(confirmed)} answered, {acks} acknowledged")
+        out.find("high", f"accepting from the link: {len(confirmed)} answered, {acks} acknowledged; "
+                         f"{[(a.status_code, re.findall(r'<p[^>]*>(.*?)</p>', a.text)[:1]) for a in answers.values()]}")
     asked = post(tokens[example], action="change", date_1=NEW_DATE.isoformat(), reason="casting delay")
     before = db.execute(text("select version from po where no = :n"), {"n": example}).scalar_one()
     change = one_change(example)
@@ -243,9 +259,8 @@ def run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
             "high", f"accepting the date change: {decided.status_code}, version {version}, {tuple(line)}, told {told}"
         )
 
-    # 2. the price edge: within is the buyer's, a paisa above waits for the person the rule names
+    # 2. the price edge: within and a paisa above are both the buyer's (9 Dec), and the order goes back for approval
     pct = tolerance("supplier_price_pct", "2")
-    approver = price_approver()
     for po_no, above in ((within_po, False), (above_po, True)):
         old, qty = db.execute(
             text("select unit_price, qty from po_line where po_no = :n and line_no = 1"), {"n": po_no}
@@ -255,24 +270,9 @@ def run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
         post(tokens[po_no], action="change", price_1=str(new))
         ch = one_change(po_no)
         first = client.post(f"/api/supplier-changes/{ch['id']}/decide", json={"accept": True}, headers=buyer)
-        if above:
-            others = [c for c in world.org_logins if c != approver]
-            wrong = client.post(
-                f"/api/supplier-changes/{ch['id']}/decide", json={"accept": True}, headers=world.org_headers(others[0])
-            )
-            right = client.post(
-                f"/api/supplier-changes/{ch['id']}/decide", json={"accept": True}, headers=world.org_headers(approver)
-            )
-            if (
-                ch.get("status") != "waiting_approval" or first.status_code != 403
-                or wrong.status_code != 403 or right.status_code != 200
-            ):
-                out.find(
-                    "high",
-                    f"{new} on {old} (above {pct}%): {first}, another approver {wrong.status_code}, {approver} {right.status_code}",
-                )
-        elif first.status_code != 200 or first.json().get("status") != "accepted":
-            out.find("high", f"{new} on {old} (within {pct}%): buyer got {first.status_code} {first.text[:160]}")
+        # owner, 9 Dec: the buyer decides every supplier price change, whatever its size (the tolerance is zero)
+        if first.status_code != 200 or first.json().get("status") != "accepted":
+            out.find("high", f"{new} on {old} ({'above' if above else 'within'} {pct}%): buyer got {first.status_code} {first.text[:160]}")
         db.rollback()
         got = db.execute(
             text("select unit_price, taxable from po_line where po_no = :n and line_no = 1"), {"n": po_no}
@@ -281,7 +281,7 @@ def run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
         if Decimal(got[0]) != new or Decimal(got[1]) != want_taxable:
             out.find("high", f"{po_no}: price {got[0]} taxable {got[1]}, oracle {new} and {want_taxable}")
         out.metrics[f"price {'one paisa above' if above else 'at'} the {pct}% edge"] = (
-            f"{old} -> {new}: {'purchase manager' if above else 'buyer'}"
+            f"{old} -> {new}: buyer"
         )
         # Q19: a price up is material, so the order goes for approval again before the supplier gets it back
         status = db.execute(text("select status from po where no = :n"), {"n": po_no}).scalar_one()
@@ -429,7 +429,6 @@ def run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
             "po.change_proposed",
             "po.change_accepted",
             "po.revise",
-            "po.change_referred",
             "po.dispatch_note",
             "po.delivery_reminder",
             "po.acknowledge",

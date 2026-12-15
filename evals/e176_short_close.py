@@ -21,6 +21,17 @@ REQUIREMENT = (
 )
 
 
+def approver_of(value):  # type: ignore[no-untyped-def]
+    """Who decides a short-close of this value: the person of the role the `short_close` band names (raw rule table)."""
+    rule = next(
+        r for r in lib.rows("master", "approval_rule")
+        if r["document"] == "short_close" and D(r["min_value"]) <= value <= D(r["max_value"])
+    )  # fmt: skip
+    role = rule["approver_chain"].split(">")[0].lstrip("+")
+    source, held = next((s, v) for r, s, v in lib.demo_company().approver_roles if r == role)
+    return next(u["code"] for u in lib.rows("master", "user") if u[source] == held)
+
+
 def run(ctx) -> Outcome:
     out = Outcome(True)
     sc1 = b.line_amounts(80, "220.00", 5, True)
@@ -105,7 +116,7 @@ def run(ctx) -> Outcome:
     # goods arriving now make the decision stale
     b.receive(client, world, po, [{"line": 1, "qty": 10}])
     if proposal:
-        stale = client.post(f"/api/admin/proposals/{proposal}/approve", json={}, headers=b.org_login(world, "U08"))
+        stale = client.post(f"/api/admin/proposals/{proposal}/approve", json={}, headers=b.org_login(world, approver_of(v2)))
         if stale.status_code not in (409, 200):
             out.find("high", f"the stale decision answered {stale.status_code}")
         db.expire_all()
