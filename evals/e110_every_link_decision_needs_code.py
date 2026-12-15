@@ -6,8 +6,9 @@ is worked out here from `approval_rule.csv`, `item.csv` (category and standard p
 approver roles; the code limit from `setting.csv` (it no longer governs links). Codes are read from the mail caught in
 this process, the way E41 reads them.
 
-O1 on fresh Apex and Brightwave resets. Apex: production asks for 120 mechanical seals (RM-07, Rs 11,400, the plant
-head) and 120 kg copper wire (RM-08, Rs 1,10,400, the director). Each approval email has the code note and the app link
+O1 on fresh Apex and Brightwave resets (the four-role Apex: Operations asks, the Manager decides every request above
+Rs 50,000). Apex: operations asks for 100 and for 120 kg copper wire (RM-08, Rs 92,000 and Rs 1,10,400), each for the Manager.
+The earlier text's plant head and director are the first and the second request's link. Each approval email has the code note and the app link
 (`#/requisitions/<no>`); the link page has the code input, "Email me a code" and the app link. On the plant head's link,
 approve, reject and return without a code are each refused 409 and change nothing (the old rule let all three through
 below Rs 5,00,000). Asking for a code mails one message, to planthead@ only; neither the page nor any other mail holds
@@ -48,9 +49,11 @@ CODE_NOTE = "Deciding from this email needs a one-time code"
 
 def run(ctx: Any) -> Outcome:
     env.forget_tenants(PREFIX)
+    b.DEMO_AUTOPILOT = False  # written for the person-confirmed flow: the Autopilot of the demo company is off
     try:
         return _run(ctx)
     finally:
+        b.DEMO_AUTOPILOT = True
         env.forget_tenants(PREFIX)
 
 
@@ -142,7 +145,7 @@ def link_of(co: k.Co, no: str, to: str, since: int = 0) -> tuple[str | None, dic
     """The newest approval email for this request to this address, and the token of its links."""
     for mm in reversed(co.mails(since)):
         body = str(mm.get("body") or "")
-        if str(mm.get("to", "")).lower() == to.lower() and no in str(mm.get("subject", "")) + body and "/approve/" in body:
+        if str(mm.get("to", "")).lower() == to.lower() and no in str(mm.get("subject", "")) and "/approve/" in body:  # the subject: another request's mail may name this one
             found = re.search(r"/approve/([^\s?\"'<>]+)", body)
             if found:
                 return found.group(1), mm
@@ -188,7 +191,7 @@ def state(co: k.Co, no: str) -> tuple[Any, ...]:
 def check_mail(check: b.Checker, co: k.Co, no: str, mm: dict[str, Any], label: str) -> None:
     body = str(mm.get("body") or "")
     check("one-time code" in body.lower(), f"{label}: the approval email has no code note: {body[:300]}")
-    check(f"#/requisitions/{no}" in body, f"{label}: the approval email has no app link #/requisitions/{no}")
+    check(f"#/requisitions/{no}" in body, f"{label}: the approval email has no app link #/requisitions/{no}: {body[:600]!r}")
     check(k.norm(CODE_NOTE) in k.norm(body), f"{label}: the email's code note is not the spec's '{CODE_NOTE}...'", "medium")
 
 
@@ -235,18 +238,20 @@ def _no_code_refused(check: b.Checker, co: k.Co, m: k.Mutations, token: str, no:
 def _apex(out: Outcome, check: b.Checker, co: k.Co, m: k.Mutations, codes: list[str], pages: list[str]) -> list[str]:
     oracle = k.Oracle(co)
     limit = oracle.code_limit()
-    prod = co.designation("Production Manager")
-    r1 = make_request(check, co, prod, "RM-07", 120, k.LOC, "O1 seals")
-    r2 = make_request(check, co, prod, "RM-08", 120, k.LOC, "O1 wire")
+    # the four-role Apex: Operations asks, and the one Manager decides every request above Rs 50,000 (9 Dec): two wire
+    # requests above it, so each waits for the Manager and each has an approval link of its own
+    prod = co.holders("requester")[0]
+    r1 = make_request(check, co, prod, "RM-08", 100, k.LOC, "O1 wire A")
+    r2 = make_request(check, co, prod, "RM-08", 120, k.LOC, "O1 wire B")
     if not (r1 and r2):
         return [r1, r2]
-    v1, v2 = request_value(co, "RM-07", 120), request_value(co, "RM-08", 120)
-    check((v1, v2) == (Decimal("11400.00"), Decimal("110400.00")), f"oracle self-check: request values {v1}, {v2}; the "
-          "spec says 11,400 and 1,10,400", "medium")  # fmt: skip
+    v1, v2 = request_value(co, "RM-08", 100), request_value(co, "RM-08", 120)
+    check(v1 > Decimal(50000) and v2 == Decimal("110400.00"), f"oracle self-check: request values {v1}, {v2}; expected "
+          "both above Rs 50,000 and the second Rs 1,10,400", "medium")  # fmt: skip
     for no, value in ((r1, v1), (r2, v2)):
         got = D(co.one("select total_value from request where no = :n", n=no))
         check(got == value, f"O1: {no} estimated at {got}, oracle {value}", "medium")
-    head = request_chain(co, oracle, "RM-07", v1, prod)
+    head = request_chain(co, oracle, "RM-08", v1, prod)
     director = request_chain(co, oracle, "RM-08", v2, prod)
     s1, s2 = pending_step(co, r1), pending_step(co, r2)
     check(co.code_of(s1.get("approver")) == head[0] and co.code_of(s2.get("approver")) == director[0],
@@ -263,8 +268,8 @@ def _apex(out: Outcome, check: b.Checker, co: k.Co, m: k.Mutations, codes: list[
     check_page(check, co, t1, r1, "O1 plant head's page", pages)
 
     # below the old limit: approve, reject and return without a code are all refused
-    _no_code_refused(check, co, m, t1, r1, v1, limit, "O1 Rs 11,400")
-    _no_code_refused(check, co, m, t2, r2, v2, limit, "O1 Rs 1,10,400")
+    _no_code_refused(check, co, m, t1, r1, v1, limit, "O1 wire A")
+    _no_code_refused(check, co, m, t2, r2, v2, limit, "O1 wire B")
 
     # a code for the plant head; wrong, right, again; on the director's link
     mark = int(co.one("select coalesce(max(id), 0) from audit_event") or 0)
