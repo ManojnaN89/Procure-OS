@@ -1,10 +1,11 @@
 """E52: a supplier's new bank account is a pending candidate; the verified account in force is paid until a second
 person verifies the candidate (D61, DF-03 / F1), on the main demo company, against an oracle from planted data.
 
-The dataset's suppliers each get one approved invoice due in the run window. Three suppliers in use have a new account
-entered (two by a buyer, one by a finance person): the oracle says each is a pending candidate, the account in force
-stays the dataset's verified one, so the first payment run pays every supplier into the account the dataset gives it
-and no run and no bank file ever carries a candidate's number. Verifying a candidate: the person who entered it is
+The dataset's suppliers each get one approved invoice due in the run window. Run 1 pays every supplier into the
+account the dataset gives it. Three suppliers in use then have a new account entered (two by a buyer, one by a finance
+person): each is a pending candidate, the account in force stays the dataset's verified one, and while the candidate
+waits the supplier is held (11 Dec: "Bank account change waiting for its check"): left out of new runs and out of a
+regenerated file. No run and no bank file ever carries a candidate's number. Verifying a candidate: the person who entered it is
 refused, so are a buyer, an approver and another company's finance person; a method outside
 `bank_verification_methods` (the plan's default list when the dataset has no row), no proof and a wrong file type are
 refused; Finance verifies with an allowed method and a proof, and the candidate becomes the live, verified account.
@@ -32,9 +33,9 @@ from sqlalchemy import text
 ID = "E52"
 TITLE = "Bank accounts: a candidate is paid into only after a second person verified it against a proof"
 REQUIREMENT = (
-    "D61 / DF-03 / F1: a new account for a supplier in use is a pending candidate; the verified account in force is the "
-    "one every run and bank file pays until a person other than the one who entered it verifies the candidate (Finance, "
-    "an allowed method from `bank_verification_methods`, a proof file); making it live takes the supplier's payment out "
+    "D61 / DF-03 / F1: a new account for a supplier in use is a pending candidate; the supplier is held (left out of new "
+    "runs and of a regenerated file, with its reason) until a person other than the one who entered it verifies the "
+    "candidate (Finance, an allowed method from `bank_verification_methods`, a proof file); making it live takes the supplier's payment out "
     "of a run still waiting, recomputes the total and voids a file already made; the next run pays the new account once "
     "Finance has checked it with the supplier (bank cooling-off); lists show the last four digits; the audit never holds "
     "the whole number; another company sees nothing"
@@ -208,7 +209,7 @@ def _run(ctx: lib.Ctx, cleanup: ExitStack) -> Outcome:  # noqa: C901 - one scena
     file_kept = db.execute(text("select file_text is not null from payment_run where no = :r"), {"r": run1}).scalar_one()
     if kept != want_paid or not file_kept:
         out.find("high", f"entering candidates changed run {run1}: {kept}, file kept {file_kept}; the oracle {want_paid}")
-    # a second invoice of the supplier whose candidate stays pending, due for the next run
+    # a second invoice of the supplier whose candidate stays pending: due for the next run, and held
     first = first_invoice[still_pending]
     insert(db, "invoice", first, {
         "no": "E52-2-SUP-001", "status": "approved", "payment_block": "none", "due_date": lib.TODAY + timedelta(days=2),
@@ -217,7 +218,6 @@ def _run(ctx: lib.Ctx, cleanup: ExitStack) -> Outcome:  # noqa: C901 - one scena
         "supplier_invoice_no": "E52/SUP-001/2", "irn": None, "ack_no": None, "fy": "2026-27", "dedupe_key": "E52SUP0012",
     })  # fmt: skip
     db.commit()
-    second_total = planted[still_pending][1]  # the copy has the first invoice's total
 
     # 4. verifying a candidate: who may, how, against what
     def url(code: str) -> str:
@@ -329,26 +329,27 @@ def _run(ctx: lib.Ctx, cleanup: ExitStack) -> Outcome:  # noqa: C901 - one scena
                          f"{'kept' if file_text else 'void'}, audit {voided}; the oracle {want_left}")  # fmt: skip
     file1b = runs.generate_file(db, run1, finance)
     accounts_b = {ln["account_no"] for ln in csv.DictReader(io.StringIO(file1b))}
-    if accounts_b != {dataset_bank[c]["account_no"] for c in want_left}:
+    want_b = {dataset_bank[c]["account_no"] for c in want_left if c != still_pending}  # its candidate still waits: held
+    if accounts_b != want_b:
         out.find("high", f"the new file of {run1} pays {sorted(accounts_b)}; the oracle the dataset's accounts of "
-                         f"{sorted(want_left)}, {still_pending}'s too (its candidate is still pending)")  # fmt: skip
+                         f"{sorted(c for c in want_left if c != still_pending)}, not {still_pending}'s (held while its "
+                         "candidate is pending)")  # fmt: skip
 
     # 5. run 2 pays the new accounts, once Finance has checked each with the supplier (the cooling-off); a supplier
     # whose candidate is still pending is paid into the account in force, never the candidate
-    run2 = str(runs.propose_run(db, lib.TODAY, finance, include_advances=False)["run"])
+    proposed2 = runs.propose_run(db, lib.TODAY, finance, include_advances=False)
+    run2 = str(proposed2["run"])
     paid2 = dict(db.execute(text("select supplier_code, amount from payment where run_no = :r"), {"r": run2}).all())
-    want2 = {c: planted[c][1] for c in (by_buyer, by_finance2)}
-    out.metrics["run 2: suppliers paid / oracle"] = f"{sorted(paid2)} / {sorted([*want2, still_pending])}"
-    if {c: paid2.get(c) for c in want2} != want2:
-        out.find("high", f"after verification, run {run2} pays {paid2}; the oracle pays {want2} into the new accounts")
-    if paid2.get(still_pending) != second_total:
-        out.find(
-            "high",
-            f"{still_pending} has a pending candidate and a verified account in force, so run {run2} should pay it "
-            f"{second_total} into that account (D61: the verified account stays the one paid until Finance verifies the "
-            f"candidate); the run pays {paid2.get(still_pending)}. The product holds a supplier's payments while a bank "
-            "change waits (runs._bank_ok, BANK_CHANGE_HELD, 11 Dec; tests/test_r2_payments.py asserts the hold)",
-        )
+    want2 = {c: planted[c][1] for c in (by_buyer, by_finance2)}  # not still_pending: its candidate waits
+    out.metrics["run 2: suppliers paid / oracle"] = f"{sorted(paid2)} / {sorted(want2)}"
+    if paid2 != want2:
+        out.find("high", f"after verification, run {run2} pays {paid2}; the oracle pays {want2} into the new accounts and "
+                         f"holds {still_pending} while its candidate waits")  # fmt: skip
+    held = {x["item"]: x["reason"] for x in proposed2.get("left_out", [])}
+    out.metrics["run 2: held with reason"] = held
+    if held.get("E52-2-SUP-001") != "Bank account change waiting for its check":
+        out.find("high", f"run {run2} left out {held}; the oracle: {still_pending}'s second invoice, held for 'Bank "
+                         "account change waiting for its check'")  # fmt: skip
     pay_of = {s: p for p, s in db.execute(text("select no, supplier_code from payment where run_no = :r"), {"r": run2})}
     wait_days = int(next(iter(db.execute(text(
         "select value from org_setting where key = 'bank_cooling_off_days'")).scalars()), 3))  # the module's default
@@ -384,8 +385,8 @@ def _run(ctx: lib.Ctx, cleanup: ExitStack) -> Outcome:  # noqa: C901 - one scena
     if not new_accounts <= accounts2 or accounts2 & old_accounts:
         out.find("high", f"the bank file of {run2} pays {sorted(accounts2)}; the oracle: the new accounts "
                          f"{sorted(new_accounts)}, not the old {sorted(old_accounts)}")  # fmt: skip
-    if cand[still_pending][1] in accounts2:
-        out.find("high", f"the bank file of {run2} pays {still_pending}'s candidate account, never verified")
+    if cand[still_pending][1] in accounts2 or dataset_bank[still_pending]["account_no"] in accounts2:
+        out.find("high", f"the bank file of {run2} pays {still_pending}, whose candidate is still pending")
 
     # 6. lists and profiles show four digits; the audit never holds a whole number
     shown = _shown(client, hdr, by_buyer, account_of(by_buyer)["account_no"])
