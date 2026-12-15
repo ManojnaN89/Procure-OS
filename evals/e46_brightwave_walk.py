@@ -683,7 +683,9 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                     dialog.get_by_role("button", name="Propose run", exact=True).click()
             d.sync()
             run_no = one("select no from payment_run")
-            # the company's payment approval rule has one signer, Finance (the CFO no longer signs); it signs with the emailed code
+            # Brightwave's data has setting payment_run_single_signer=true and approval rule PAY-01 v2 (from 1 Nov 2026): runs up to
+            # Rs 5,00,000 are signed by the Finance Manager alone (the CFO signs above it, PAY-02); this run is Rs 1,85,625, and Finance
+            # signs with the code emailed to it
             c.same(
                 "the run is not signed without the emailed code (refused)",
                 demo_ui.api("POST", f"/api/payment-runs/{run_no}/approve", token("finance"), json={}).status_code,
@@ -806,8 +808,9 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                 "approved the run": actors("payment_run.approve"),
             }
             c.true("the audit log names who did each step", all(parts.values()), str(parts))
-            # the company's payment approval rule has one signer: Finance plans the run and signs it, so the run's planner and
-            # approver are one person; the receiver, the AP clerk and the payer are three different people
+            # setting payment_run_single_signer=true and rule PAY-01 v2: a run up to Rs 5,00,000 is planned and signed by the
+            # Finance Manager alone, so the run's planner and approver are one person; the receiver, the AP clerk and the payer
+            # are three different people
             c.true(
                 "receiver, AP clerk and payer are three different people (Finance plans and signs the run)",
                 len({*parts["received the goods"], *parts["entered the invoices"], *parts["planned the run"]}) == 3
