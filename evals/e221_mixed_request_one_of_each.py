@@ -36,7 +36,7 @@ def run(ctx: Any) -> Outcome:
         return out
     service, good = services[0], goods[0]
     people = {r["code"]: r for r in lib.rows("master", "user")}
-    asker = sorted({r["user_code"] for r in lib.rows("master", "user_role") if r["role"] == "requester"})
+    asker = sorted({r["user_code"] for r in lib.rows("master", "user_role") if r["role"] in ("requester", "operations")})
     person = people[asker[0]]
 
     company = flow_mrp.make(PREFIX, with_mrp=False)
