@@ -1,9 +1,9 @@
 """E164: accepting a price variance is a proposal for the person the rule names, and for nobody else (block 11 11.5).
 
 Ten units of RM-02 at 530.00 against an order at 480.00: 50.00 over per unit, 500.00 on the line - exactly the rupee limit
-but 10.42% over, so the line blocks and the variance is 500.00. The proposal must name the purchase manager (the
-`price_variance` row, VAR-01) and it must be refused to finance, to the person who entered it and to the person who asked
-for the release, and to the receiver of the goods (rule 7).
+but 10.42% over, so the line blocks and the variance is 500.00. The proposal must name the person the `price_variance` row names (VAR-01 version 1, the Manager on the pinned day) and
+it must be refused to finance, to the person who entered it and to the person who asked for the release, and to the
+receiver of the goods (rule 7).
 
 Mutations this eval must catch: any `invoice.approve` holder accepting a price variance; the receiver of the goods
 approving the release.
@@ -91,18 +91,18 @@ def run(ctx) -> Outcome:
         out.find("high", f"the proposal carries a variance of {body.get('variance')}; {variance} is due")
     if body.get("kind") not in (None, "price"):
         out.find("high", f"a price block asked for `{body.get('kind')}` release")
-    if str(body.get("approver") or "") not in (approver, "U08"):
-        out.find("high", f"the proposal names {body.get('approver')}; the rule names {approver} (U08)")
+    if str(body.get("approver") or "") != approver:
+        out.find("high", f"the proposal names {body.get('approver')}; the rule names {approver}")
 
     for label, headers in (
         ("finance", b.org_login(world, "U05")),
         ("the enterer", b.person(world, "AP")),
-        ("the receiver", b.org_login(world, "U02", "Store")),
+        ("the receiver", b.org_login(world, "U01", "Store")),
     ):
         refused = client.post(f"/api/admin/proposals/{pid}/approve", json={}, headers=headers)
         if refused.status_code != 403:
             out.find("high", f"{label} accepted a price variance: {refused.status_code}")
-    ok = client.post(f"/api/admin/proposals/{pid}/approve", json={}, headers=b.org_login(world, "U08"))
+    ok = client.post(f"/api/admin/proposals/{pid}/approve", json={}, headers=b.org_login(world, approver))
     if ok.status_code != 200:
         out.find("high", f"the rule's person could not accept the price: {ok.status_code} {ok.text[:200]}")
         return out
