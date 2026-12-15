@@ -74,7 +74,8 @@ def test_pure_undo_expires_at_the_exact_boundary(monkeypatch, elapsed, can_undo)
     assert autopilot_release.present(None, row, NOW + timedelta(seconds=elapsed)).can_undo is can_undo
 
 
-def _draft(shop, price="1000.0000", *, number="PR-AP-7"):
+def _approved(shop, price="1000.0000", *, number="PR-AP-7"):
+    """An approved request for a contract item, Autopilot on; nothing sourced yet."""
     shop.execute(text("update autopilot_policy_version set enabled = true where revision = 1"))
     shop.execute(text("update supplier set state_code = '29', gstin = '29AAAAA0000A1Z2' where code = 'S1'"))
     _price(shop, "S1", "A", price)
@@ -99,6 +100,11 @@ def _draft(shop, price="1000.0000", *, number="PR-AP-7"):
         {"n": request},
     )
     approval.submit(shop, shop.info["slug"], request, autopilot.ACTOR, today=TODAY)
+    return request
+
+
+def _draft(shop, price="1000.0000", *, number="PR-AP-7"):
+    request = _approved(shop, price, number=number)
     progress = advance_buying(shop, shop.info["slug"], request, now=NOW, attempt_key=request)
     assert len(progress.po_nos) == 1, progress
     return progress.po_nos[0]

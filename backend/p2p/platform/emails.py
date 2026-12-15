@@ -8,7 +8,7 @@ sent. A linked message that matches a case adds a case event.
 import email
 import json
 import re
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from email.utils import getaddresses, parseaddr
 from hashlib import sha256
 from typing import Any
@@ -445,7 +445,17 @@ def configured_mailbox() -> Mailbox:
     return MailpitMailbox(s.mailpit_url)
 
 
-@worker.register("mailbox_poll")
+POLL_JOB = "mailbox_poll"
+POLL_EVERY = 60  # seconds between two reads of the mailbox
+
+
+def schedule_poll(tenant: str) -> int | None:
+    """Start the mailbox reading of a company: the job renews itself, so one waiting job is all it ever needs (None
+    when one is already waiting or running)."""
+    return worker.enqueue_unique(tenant, POLL_JOB, {"every": POLL_EVERY}, datetime.now(UTC))
+
+
+@worker.register(POLL_JOB)
 def _poll_job(ctx: worker.JobContext) -> None:
     """Poll once, then schedule the next poll. A failure is retried by the worker without losing the schedule."""
     from p2p.platform import routing  # noqa: PLC0415
@@ -454,7 +464,5 @@ def _poll_job(ctx: worker.JobContext) -> None:
         with Session(routing.engine_for(ctx.tenant)) as db:
             poll(db, ctx.tenant, configured_mailbox())
     finally:
-        every = int(ctx.payload.get("every", 60))
-        worker.enqueue_unique(
-            ctx.tenant, "mailbox_poll", ctx.payload, ctx.now + timedelta(seconds=every), exclude_id=ctx.id
-        )
+        every = int(ctx.payload.get("every", POLL_EVERY))
+        worker.enqueue_unique(ctx.tenant, POLL_JOB, ctx.payload, ctx.now + timedelta(seconds=every), exclude_id=ctx.id)
