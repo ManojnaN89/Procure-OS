@@ -48,9 +48,11 @@ CKN, BLR = "PLT-CKN", "OFF-BLR"
 
 def run(ctx: Any) -> Outcome:
     env.forget_tenants(PREFIX)
+    b.DEMO_AUTOPILOT = False  # written for the person-confirmed flow: the Autopilot of the demo company is off
     try:
         return _run(ctx)
     finally:
+        b.DEMO_AUTOPILOT = True
         env.forget_tenants(PREFIX)
 
 
@@ -272,7 +274,9 @@ def _inspection(check: b.Checker, co: s2.Co, st: s2.Stock) -> None:
     status = co.advance_po(po)
     check(status == "sent", f"inspection: the castings order {po} is {status}, expected sent (touchless)", "medium")
     received0 = b.D(co.one("select received_qty from po_line where po_no = :p and line_no = :l", p=po, l=line))
-    r = co.receive(po, line, "50", lib.TODAY)
+    # Operations asked for these goods (it raised the production order) and receives them: the company's rule for that
+    # (requester and receiver, allowed with a reason, logged) starts on 1 Dec
+    r = co.receive(po, line, "50", date(2026, 12, 1))
     body = b.js(r)
     check(r.status_code == 200 and body.get("pending_inspection"), f"inspection: the receipt answered {r.status_code} "
           f"{str(body)[:200]}, expected goods pending inspection")  # fmt: skip
@@ -289,7 +293,8 @@ def _inspection(check: b.Checker, co: s2.Co, st: s2.Stock) -> None:
           f"inspection: RM-01 holds {hold}, expected one receipt hold of 50 in quarantine for {gr}")  # fmt: skip
     s2.agree2(check, "inspection receipt", st, co, only=[("PRO-CKN-2627-00001", "RM-01")])
     s2.check_ledger(check, "inspection receipt", co)
-    r = co.call(co.role("quality"), "POST", f"/api/receipts/{gr}/inspect",
+    # Operations inspects what it received (the company's `receiver_may_inspect`, logged)
+    r = co.call(co.role("store"), "POST", f"/api/receipts/{gr}/inspect",
                 {"lines": [{"line_no": line, "qty_accepted": "44", "qty_rejected": "6", "reason": "Blow holes"}]})  # fmt: skip
     check(r.status_code == 200, f"inspection: inspect answered {r.status_code}: {r.text[:200]}")
     st.held[("RM-01", CKN, "quarantine")] -= Decimal(50)
