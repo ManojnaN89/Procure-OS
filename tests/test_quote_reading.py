@@ -127,6 +127,14 @@ def test_a_days_figure_in_another_table_column_is_not_a_delivery_time() -> None:
     ]
 
 
+def test_a_lead_time_written_in_hinglish_units_is_a_stated_delivery_time() -> None:
+    source = "sir Impeller 1 HP ka rate 4500/- per piece hai, delivery 5 din mein ho jayegi"
+    ok = QuoteReading(intent="quote", confidence=0.9, lines=[ReadLine(item="Impeller 1 HP", delivery_days=5)])
+    wrong = QuoteReading(intent="quote", confidence=0.9, lines=[ReadLine(item="Impeller 1 HP", delivery_days=6)])
+    assert evidence_problems(ok, source) == []
+    assert evidence_problems(wrong, source) == ["Impeller 1 HP: 6 delivery days were not stated"]
+
+
 def test_an_absolute_ready_stock_date_needs_no_lead_time_in_the_reply() -> None:
     reading = QuoteReading(
         intent="quote", confidence=0.9, lines=[ReadLine(item="Bearing", delivery_on=date(2026, 12, 28))]

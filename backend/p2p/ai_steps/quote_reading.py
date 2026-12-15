@@ -146,7 +146,7 @@ _TERM = re.compile(
     re.IGNORECASE,
 )
 _DURATION = re.compile(
-    r"(?<![\w.,/+-])(\d{1,4})[\s-]*(?:(calendar|working|business)\s+)?(days?|weeks?|months?)\b",
+    r"(?<![\w.,/+-])(\d{1,4})[\s-]*(?:(calendar|working|business)\s+)?(days?|weeks?|months?|din|hafte?|mahine?)\b",
     re.IGNORECASE,
 )
 _NET = re.compile(r"\bnet\s*[-:]?\s*(\d{1,4})(?![\d/%]|[.,]\d)", re.IGNORECASE)
@@ -157,6 +157,7 @@ _INCLUDED_FREIGHT = re.compile(
 _LINKED_PRICE = re.compile(
     r"\b(?:linked|link(?:ed)?\s+to|indexed|price\s+variation|fluctuat\w*|lme|mcx|base\s+rate)\b", re.I
 )
+_HINGLISH = {"din": "day", "hafte": "week", "hafta": "week", "mahine": "month", "mahina": "month"}
 _RANGE_PREFIX = re.compile(r"\d+\s*(?:[-–—]|to)\s*$", re.IGNORECASE)
 
 
@@ -197,7 +198,7 @@ def _delivery_evidence(
     for match in _DURATION.finditer(source):
         if _RANGE_PREFIX.search(source[max(0, match.start() - 16) : match.start()]):
             continue
-        unit = match[3].lower().rstrip("s")
+        unit = _HINGLISH.get(match[3].lower(), match[3].lower().rstrip("s"))
         if (match[2] or "").lower() in ("working", "business"):
             unit = "working_day" if unit == "day" else ""
         durations.append((_term_at(source, *match.span()), int(match[1]), unit, match.start()))
