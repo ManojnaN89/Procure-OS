@@ -1,9 +1,11 @@
-"""The buyer's decision on delivery or payment terms a supplier changed in a round (owner, 14 Dec).
+"""The buyer's decision on what a supplier changed in a round (owner, 14 and 15 Dec): delivery or payment terms, a higher
+price than its standing quote, or an answer by email whose sender could not be confirmed.
 
-Every supplier change to price or terms needs the buyer to accept it. A revise that changes terms is held on its
-counter-offer (sourcing/negotiations.py `_hold`: its prices and terms, no quote revision). Accepting enters the revision
-under the buyer's login with the supplier's prices and terms, as an entered quote would; rejecting leaves the supplier's
-last quote as it was. Both are audit rows and neither can be undone: the supplier would have to be asked again.
+Every supplier change to price or terms needs the buyer to accept it. Such an answer is held on its counter-offer
+(sourcing/negotiations.py `_hold`: its prices and terms, no quote revision), so the supplier's earlier quote stays the
+standing one and the target and walk-away do not move. Accepting enters the revision under the buyer's login with the
+supplier's prices and terms, as an entered quote would (a higher price needs the buyer's reason); rejecting leaves the
+supplier's last quote as it was. Both are audit rows and neither can be undone: the supplier would have to be asked again.
 """
 
 from datetime import datetime
@@ -21,8 +23,8 @@ from p2p.sourcing import negotiations
 
 
 def terms_words(held: dict[str, Any]) -> str:
-    """'delivery 21 days (was 14), payment 45 days (was 30)': what the supplier asks for, for the buyer."""
-    parts = []
+    """'price 530.00 (was 518.00) on item 1, delivery 21 days (was 14)': what the supplier asks for, for the buyer."""
+    parts = [f"price {r['now']} (was {r['was']}) on item {line}" for line, r in (held.get("rises") or {}).items()]
     if held.get("delivery_days") is not None:
         was = held.get("was_delivery_days") or []
         parts.append(
@@ -31,7 +33,14 @@ def terms_words(held: dict[str, Any]) -> str:
     if held.get("payment_days") is not None:
         was_days = held.get("was_payment_days")
         parts.append(f"payment {held['payment_days']} days" + (f" (was {was_days})" if was_days is not None else ""))
-    return ", ".join(parts)
+    if held.get("unverified"):
+        if not parts:
+            parts.append(
+                "to keep its price" if held.get("action") == "decline"
+                else "prices " + ", ".join(f"item {line} {price}" for line, price in held["prices"].items())
+            )  # fmt: skip
+        parts.append("(email, sender not confirmed)")
+    return ", ".join(parts).replace(", (email", " (email")
 
 
 def decide(
@@ -39,7 +48,7 @@ def decide(
 ) -> str | None:
     """Accept or reject a held change. Returns the quote revision made by an acceptance."""
     if actor.kind != "user":
-        raise negotiations.NegotiationError("A buyer must decide on a supplier's change of terms.", 403)
+        raise negotiations.NegotiationError("A buyer must decide on a supplier's change.", 403)
     rfq = negotiations.locked_rfq(db, no)
     permissions.need(db, int(actor.id), "rfq.send", location=rfq["delivery_location"])
     offer = db.execute(
@@ -53,7 +62,9 @@ def decide(
     if offer["terms_decision"] is not None:
         raise negotiations.NegotiationError(f"This change was already {offer['terms_decision']}.")
     quote_no = None
-    if decision == "accept":
+    if decision == "accept" and held.get("rises") and not note.strip():
+        raise negotiations.NegotiationError("Say why the higher price is accepted: it replaces the supplier's quote.", 422)
+    if decision == "accept" and held.get("action") != "decline":
         negotiations.not_awarded(db, no, offer["targets"])
         base = negotiations.base_quote(db, no, offer["supplier_code"])
         if base["no"] != offer["base_quote_no"]:

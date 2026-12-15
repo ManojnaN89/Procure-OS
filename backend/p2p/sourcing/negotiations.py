@@ -403,7 +403,11 @@ def respond(
     auth: dict[str, Any] | None = None,
     received_on: date | None = None,
     entry: BuyerEntry | None = None,
+    unverified: bool = False,
 ) -> str | None:
+    """Enter a supplier's answer. What changes the supplier's standing quote against its will to be checked (a higher
+    price, new terms, a mail whose sender could not be confirmed) is held for the buyer instead; the buyer's own entry
+    is the acceptance."""
     offer = (
         db.execute(
             text("select * from rfq_counter_offer where id = :i and rfq_no = :n and supplier_code = :s"),
@@ -452,8 +456,12 @@ def respond(
             raise NegotiationError("Enter a revised price for every counter-offer item.", 422)
         prices = {line: _price(price) for line, price in answer.prices.items()}
     asked_terms = _terms_asked(db, base, dict(offer), answer)
-    if asked_terms is not None and entry is None:  # the buyer decides on terms before anything enters the comparison
-        _hold(db, no, dict(offer), prices, asked_terms, actor, now, email_id)
+    rises = {} if answer.action == "decline" else _rises(db, base, prices)
+    if entry is not None and rises and not entry.note.strip():
+        raise NegotiationError("Say why the higher price is taken: a supplier's price rise needs the buyer's reason.", 422)
+    if entry is None and (asked_terms is not None or rises or unverified):
+        # the buyer decides before anything enters the comparison; the supplier's earlier quote stays the standing one
+        _hold(db, no, dict(offer), answer, prices, asked_terms, rises, unverified, actor, now, email_id)
         return None
     quote_no = None
     if answer.action != "decline":
@@ -497,22 +505,34 @@ def _terms_asked(
         raise NegotiationError(str(exc), 422) from None
 
 
+def _rises(db: Session, base: dict[str, Any], prices: dict[int, Decimal]) -> dict[int, tuple[Decimal, Decimal]]:
+    """The items the answer prices above the standing quote: line to (the quoted net price, the answered one)."""
+    standing = {row["rfq_line_no"]: net_unit_price(row["unit_price"], row["discount_pct"]) for row in _lines(db, base["no"])}
+    return {line: (standing[line], price) for line, price in prices.items() if line in standing and price > standing[line]}
+
+
 def _hold(
-    db: Session, no: str, offer: Mapping[str, Any], prices: dict[int, Decimal],
-    asked: tuple[terms_of.Terms, list[int], int | None], actor: Actor, now: datetime, email_id: int | None,
+    db: Session, no: str, offer: Mapping[str, Any], answer: Answer, prices: dict[int, Decimal],
+    asked: tuple[terms_of.Terms, list[int], int | None] | None, rises: dict[int, tuple[Decimal, Decimal]],
+    unverified: bool, actor: Actor, now: datetime, email_id: int | None,
 ) -> None:  # fmt: skip
-    """Keep a revise that changes terms for the buyer: no quote revision, no new round, until the buyer decides."""
-    terms, was_delivery, was_days = asked
-    held = {**terms.stored(was_delivery, was_days), "prices": {str(line): str(price) for line, price in prices.items()}}
+    """Keep an answer for the buyer: no quote revision, no new round, until the buyer decides."""
+    terms, was_delivery, was_days = asked or (terms_of.Terms(None, None, None), [], None)
+    held = {
+        **terms.stored(was_delivery, was_days), "action": answer.action,
+        "prices": {} if answer.action == "decline" else {str(line): str(price) for line, price in prices.items()},
+        "rises": {str(line): {"was": str(was), "now": str(now_price)} for line, (was, now_price) in rises.items()},
+        "unverified": unverified,
+    }  # fmt: skip
     db.execute(
         text(
-            "update rfq_counter_offer set response = 'revise', responded_at = :at, proposed_terms = cast(:t as jsonb), "
+            "update rfq_counter_offer set response = :a, responded_at = :at, proposed_terms = cast(:t as jsonb), "
             "response_email_id = :email where id = :i"
         ),
-        {"i": offer["id"], "at": now, "t": json.dumps(held), "email": email_id},
+        {"i": offer["id"], "a": answer.action, "at": now, "t": json.dumps(held), "email": email_id},
     )
     audit.record(
-        db, actor, "rfq.counter_offer.revise", "rfq", no,
+        db, actor, f"rfq.counter_offer.{answer.action}", "rfq", no,
         after={"id": offer["id"], "round": offer["round"], "supplier": offer["supplier_code"], "held_for_buyer": True,
                "terms": held, "email": email_id},
     )  # fmt: skip

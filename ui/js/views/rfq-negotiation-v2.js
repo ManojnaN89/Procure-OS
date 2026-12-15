@@ -29,7 +29,8 @@
  *               | { status: "applied", line, target, walkAway },   // the buyer took it (recorded; the tab's own target is not changed by it)
  *     savingAtTarget: "4968.00" | null,    // what the lead's price saves if it reaches the target
  *     rows: [{ supplierId, name, short, role: "lead" | "backup" | "dropped" | "no-reply", roleLabel,
- *              first, round1, round2, round2Note,      // prices (TODO(negotiation lane): round1 and round2 per supplier; today only first and now)
+ *              first, round1, round2, round2Note,      // prices: the first quote, and the supplier's price after round 1 and after round 2 (null: not answered)
+ *              held,                                   // null | { round, price }: a higher price the buyer has still to accept
  *              price,                                  // the quoted unit price before freight (comparison offer net_price); the award uses it, else `current`
  *              current, previous,                      // the price now, and the one before it (the trail on the bar)
  *              gapToTarget, gapToLead,                 // decimal strings, may be negative
@@ -295,12 +296,11 @@ function itemRows(item, final, answered) {
     else if (rank === 0) role = "lead";
     else if (!lane.eligible || outcome === "drop") role = "dropped";
     const first = lane.first || lane.now;
-    // TODO(negotiation lane): per-round prices. Today a lane has its first quote and its price now only.
-    const round1 = final ? null : answered >= 1 ? lane.now : null;
-    const round2 = final ? lane.now : null;
+    const round1 = lane.by_round?.["1"] ?? null;
+    const round2 = lane.by_round?.["2"] ?? null;
     return {
       supplierId: lane.supplier, name: lane.name, short: lane.short, role, roleLabel: ROLE_WORDS[role],
-      first, round1, round2, round2Note: final || answered ? answerNote(lane) : "",
+      first, round1, round2, held: lane.held || null, round2Note: final || answered ? answerNote(lane) : "",
       current: lane.now, previous: lane.first || null,
       gapToTarget: lane.eligible && lane.now && item.plan ? diff(lane.now, item.plan.target) : null,
       gapToLead: lane.eligible && lane.now && lead ? diff(lane.now, lead.now) : null,
@@ -449,7 +449,7 @@ export function toViewModel(raw, { sender = null, comparison = null, suggestions
     award: null, // the whole-RFQ plan (addAwardPlan); null = not known, the card is left out
     canChange: Boolean(data.can_change), // may change a walk-away
     rounds: (data.rounds?.rows || []).map((row) => ({ id: String(row.id), round: row.round, name: row.name, sent: row.sent, answered: row.answered,
-      answer: row.answer, status: row.status, replyBy: row.reply_by, lines: row.lines || [], terms: row.terms ? { words: row.terms.words, decision: row.terms.decision || "" } : null,
+      answer: row.answer, status: row.status, replyBy: row.reply_by, lines: row.lines || [], terms: row.terms ? { words: row.terms.words, decision: row.terms.decision || "", needsReason: Boolean(row.terms.needs_reason) } : null,
       canDecide: Boolean(row.can_decide), canRecordLate: Boolean(row.can_record_late) })),
   };
   const seen = new Map();
@@ -537,6 +537,13 @@ function gapCell(row, final) {
   return `<span class="${tone}">${esc(money(row.gapToTarget))}</span>`;
 }
 
+/** A supplier's price after a round; a higher price still to be accepted is shown beside it, marked for the buyer. */
+function roundCell(row, n) {
+  const price = n === 1 ? row.round1 : row.round2;
+  const held = row.held?.round === n ? `<span class="amb" data-neg2-held="${esc(n)}">${esc(plain(row.held.price))}<span class="nb-note">to decide</span></span>` : "";
+  return `${price == null && held ? "" : esc(plain(price))}${held}`;
+}
+
 function supplierRow(item, row, ctx) {
   const { final, ticks, plan } = ctx;
   const inPlan = plan?.assignments[item.id] === row.supplierId;
@@ -552,7 +559,7 @@ function supplierRow(item, row, ctx) {
   return `<tr class="${row.current == null ? "is-quiet" : ""}${inPlan ? " in-plan" : ""}">
     <td><span class="sup">${esc(row.name)}</span>${row.note ? `<span class="nb-note">${esc(row.note)}</span>` : ""}</td>
     <td><span class="pill pill-no-dot ${ROLE_PILLS[row.role]}">${esc(row.roleLabel)}</span></td>
-    <td class="r">${esc(plain(row.first))}</td><td class="r">${esc(plain(row.round1))}</td><td class="r">${next}</td>
+    <td class="r">${esc(plain(row.first))}</td><td class="r">${roundCell(row, 1)}</td><td class="r">${row.held?.round === 2 ? roundCell(row, 2) : next}</td>
     <td class="r">${gapCell(row, final)}</td>
     <td class="r">${row.gapToLead == null ? "—" : cmp(row.gapToLead, "0") === 0 ? '<span class="grn">Lead</span>' : esc(money(row.gapToLead))}</td>
     ${final ? `<td>${outcomeBadge(row.outcome)}</td>` : ""}<td class="c${final ? " plan" : ""}">${last}</td></tr>`;
@@ -643,7 +650,7 @@ function roundsCard(vm) {
   const rows = vm.rounds.map((row) => {
     const terms = row.terms
       ? `<div class="nb-note" data-neg2-terms-note="${esc(row.id)}">Asks for ${esc(row.terms.words)}${row.terms.decision ? ` · ${esc(row.terms.decision)}` : ""}${row.canDecide
-        ? ` <button type="button" class="btn btn-sm" data-neg2-terms="accept" data-offer="${esc(row.id)}">Accept terms</button>
+        ? ` <button type="button" class="btn btn-sm" data-neg2-terms="accept" data-offer="${esc(row.id)}">${row.terms.needsReason ? "Accept price" : "Accept terms"}</button>
           <button type="button" class="btn btn-sm" data-neg2-terms="reject" data-offer="${esc(row.id)}">Reject</button>` : ""}</div>` : "";
     const late = row.canRecordLate ? ` <button type="button" class="btn btn-sm" data-neg2-late="${esc(row.id)}" title="The supplier answered after ${esc(row.replyBy)}">Record reply</button>` : "";
     return `<tr><td>Round ${esc(row.round)}</td><td>${esc(row.name)}</td><td>${esc(row.sent)}</td><td>${esc(row.answered || "—")}</td><td class="wrap">${esc(row.answer)}${terms}${late}</td></tr>`;
@@ -727,6 +734,17 @@ export function lateReplyPanelHtml(vm, row) {
     id: "negotiationV2Panel", title: `Record the reply of ${row.name}`, modal: true, subtitle: esc(`${vm.rfqNo} · Round ${row.round}`), form: "negotiationV2Form", novalidate: true,
     groups: [{ label: "The reply", html: form }, { label: "Audit", html: `<p class="sp-muted">Entered by you after the deadline of ${esc(row.replyBy)}; the audit trail says so.</p>` }],
     footer: UI.panelButtons({ form: "negotiationV2Form", primary: "Record reply" }),
+  });
+}
+
+/** Accept a supplier's higher price: it replaces the quote still standing, so the buyer says why. */
+export function acceptRisePanelHtml(vm, row) {
+  const form = `<p class="sp-muted">${esc(row.name)} asks for ${esc(row.terms.words)}. Its earlier quote stays until you accept this.</p>
+    <label class="field">Reason<textarea name="note" rows="3" maxlength="500" required></textarea></label>`;
+  return UI.sidePanel({
+    id: "negotiationV2Panel", title: `Accept the higher price of ${row.name}`, modal: true, subtitle: esc(`${vm.rfqNo} · Round ${row.round}`), form: "negotiationV2Form", novalidate: true,
+    groups: [{ label: "Why accept it", html: form }],
+    footer: UI.panelButtons({ form: "negotiationV2Form", primary: "Accept the price" }),
   });
 }
 
@@ -817,7 +835,7 @@ export const stubActions = {
   savePlan: async (_picks, _reason) => ({ ok: true, stub: true }),
   /** Takes the suggested target and walk-away of an item (itemId = its line). */
   useSuggestion: async (_itemId) => ({ ok: true, stub: true }),
-  decideTerms: async (_offerId, _decision) => ({ ok: true, stub: true }),
+  decideTerms: async (_offerId, _decision, _note) => ({ ok: true, stub: true }),
   recordLate: async (_offerId, _body) => ({ ok: true, stub: true }),
   changeWalkAway: async (_itemId, _price, _reason) => ({ ok: true, stub: true }),
   approvePlan: async (_proposalId) => ({ ok: true, stub: true }),
@@ -907,9 +925,9 @@ export function liveActions(vm) {
       return got.data?.conditions?.length ? { ok: false, error: got.data.conditions.join("; ") } : { ok: true };
     },
     useSuggestion: (itemId) => post(`${base}/lines/${encodeURIComponent(itemId)}/cost-suggestion/apply`, {}),
-    decideTerms: async (offerId, decision) => {
-      const got = await post(`${neg}/offers/${encodeURIComponent(offerId)}/terms`, { decision });
-      return got.ok ? { ...got, message: `${vm.rfqNo} · Terms ${decision === "accept" ? "accepted: the revised quote is in" : "rejected: the last quote stays"}` } : got;
+    decideTerms: async (offerId, decision, note = "") => {
+      const got = await post(`${neg}/offers/${encodeURIComponent(offerId)}/terms`, { decision, ...(note ? { note } : {}) });
+      return got.ok ? { ...got, message: `${vm.rfqNo} · ${note ? "Higher price" : "Terms"} ${decision === "accept" ? "accepted: the revised quote is in" : "rejected: the last quote stays"}` } : got;
     },
     recordLate: (offerId, body) => post(`${neg}/offers/${encodeURIComponent(offerId)}/late-reply`, body),
     changeWalkAway: (itemId, price, reason) => post(`${neg}/walk-away`, { line: Number(itemId), price, reason }),
@@ -998,8 +1016,18 @@ export function mount(host, vm, actions = stubActions, reload = null) {
   };
   const terms = async (button) => {
     const decision = button.dataset.neg2Terms;
-    if (decision === "reject" && !(await UI.confirmAction({ title: "Reject the delivery and payment terms?", confirmLabel: "Reject",
-      message: "The supplier's revised prices go with them: its last quote stays as it was.", danger: true }))) return;
+    const row = vm.rounds?.find((r) => r.id === button.dataset.offer);
+    if (decision === "accept" && row?.terms?.needsReason) {
+      formPanel(acceptRisePanelHtml(vm, row), button, async (f) => {
+        const note = f.elements.note.value.trim();
+        if (!note) return { ok: false, error: "Say why the higher price is accepted." };
+        const result = await actions.decideTerms(row.id, "accept", note);
+        return result.ok ? { ...result, message: `${vm.rfqNo} · Higher price of ${row.name} accepted` } : result;
+      });
+      return;
+    }
+    if (decision === "reject" && !(await UI.confirmAction({ title: "Reject this answer?", confirmLabel: "Reject",
+      message: "The supplier's answer is not used: its last quote stays as it was.", danger: true }))) return;
     button.disabled = true;
     if (!(await done(await actions.decideTerms(button.dataset.offer, decision), `${vm.rfqNo} · Terms ${decision}ed`))) button.disabled = false;
   };
