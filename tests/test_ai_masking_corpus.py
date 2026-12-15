@@ -33,6 +33,13 @@ SENSITIVE: list[tuple[str, list[str]]] = [
     ("our registration (27ABCPE0000F1ZA) is attached", ["27ABCPE0000F1ZA"]),
     ('{"supplier_gstin": "08ABCPE0000F1Z8"}', ["08ABCPE0000F1Z8"]),
     ("GSTIN 27ABCPE0000F1Z5 and PAN ABCPE0000F both", ["27ABCPE0000F1Z5", "ABCPE0000F"]),
+    # Udyam registration number
+    ("Udyam UDYAM-MH-26-0000123", ["UDYAM-MH-26-0000123"]),
+    ("udyam reg no: udyam-ka-03-1234567.", ["udyam-ka-03-1234567"]),
+    ("UDYAM MH 26 0000123 (MSME)", ["MH 26 0000123"]),
+    ("Udyam No UDYAM/GJ/01/0000456", ["UDYAM/GJ/01/0000456"]),
+    ("UDYAMDL100000789 attached", ["UDYAMDL100000789"]),
+    ('{"udyam_no": "UDYAM-TN-02-0001234"}', ["UDYAM-TN-02-0001234"]),
     # CIN, TAN
     ("CIN U29120MH2010PTC000000", ["U29120MH2010PTC000000"]),
     ("TAN: PUNA00000A", ["PUNA00000A"]),
@@ -370,3 +377,11 @@ def test_the_check_after_masking_catches_a_phone_with_the_country_code_however_i
         "98450-00000",
     ):
         assert scan(f"Tel {number}").get("phone"), number
+
+
+def test_a_udyam_number_is_masked_never_put_back_and_caught_by_the_check_after_masking() -> None:
+    session = MaskSession()
+    masked = session.mask("Udyam UDYAM-MH-26-0000123 and UDYAM-MH-26-0000123 again")
+    assert masked == "Udyam [UDYAM-1] and [UDYAM-1] again"
+    assert session.restore(masked) == masked
+    assert scan("UDYAM-MH-26-0000123").get("udyam") == 1

@@ -44,8 +44,8 @@ hallucinating, by obeying a prompt injection in a supplier mail, or by calling a
 
 **What is masked.** Every model call passes through `ai_steps/gateway.py`, which masks every message first
 (`ai_steps/masking.py`). By shape: PAN, GSTIN, CIN, TAN, Aadhaar, IFSC, bank account numbers, phone numbers (+91, 10-digit
-mobiles, landlines with STD code), email addresses, PIN codes (with their label or after a state or city name), street
-addresses, people written with Mr or Dr or after "Regards" or "Contact person:", companies written with Pvt Ltd or M/s,
+mobiles, landlines with STD code), email addresses, Udyam numbers, PIN codes (with their label or after a state or city name), street
+addresses, people written with Mr or Dr, after "Regards" or "Contact person:", or as a first name after Dear, Call, Contact, Ask or before "on <phone>", companies written with Pvt Ltd or M/s,
 and the value of any JSON field named as sensitive (`bank_account_no`, `contact_phone`). By the company's own records
 (`ai_steps/masking_dictionary.py`, read fresh on every call): app users' names, supplier legal and trade names, contacts
 (name, email, phone), addresses, bank accounts and holders, supplier document numbers, and our own company's name, PAN, GSTIN,
@@ -75,9 +75,9 @@ task for a person, the attachment is skipped with a note. Supplier onboarding do
 `masters/suppliers.py`, `platform/files.py`) and bank statements are read by code only and call no model. Documents are
 read by the local OCR; only text goes out.
 
-**How it is proved.** `tests/test_ai_masking_corpus.py`: 109 sensitive samples (a count the test file keeps) (PAN in lower case, GSTIN inside text,
+**How it is proved.** `tests/test_ai_masking_corpus.py`: 142 sensitive samples (landline and mobile spellings, bare first names and Udyam numbers included) (PAN in lower case, GSTIN inside text,
 Aadhaar with and without spaces, IFSC, "A/c No." numbers, phones in many formats, emails, PIN codes and street lines, names,
-company names) are all masked and leave nothing for the check after masking; 35 samples of what the product reads (item
+company names, 8 with a document number straight after the name, which must survive) are all masked and leave nothing for the check after masking; 42 samples of what the product reads (item
 codes, PO numbers, quantities, prices, dates, HSN, e-way bills, IRNs, acknowledgement and vehicle numbers) stay unchanged, and
 3 ten-digit numbers that look like a mobile (SAP document numbers) are masked and put back in the answer. `tests/test_ai_canaries.py`: unique
 canaries in every sensitive field of a test company; every AiStep of the product, the assistant with its tool rounds
