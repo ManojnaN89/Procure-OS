@@ -75,6 +75,13 @@ def _run(ctx: Any) -> Outcome:
             f"`stock_check.confirm` is {level}, expected 'propose': Phase 1 never confirms by itself",
         )
 
+        # a count difference worth more than the company's automatic limit waits for a second person (a smaller one is
+        # posted at once): the limit is a policy this eval sets below the value of ten bearings
+        world.db.execute(
+            text("insert into org_setting (key, value, description) values ('count_auto_value', '1', 'eval E235') "
+                 "on conflict (key) do update set value = '1'")
+        )  # fmt: skip
+        world.db.commit()
         mo1 = _propose(client, world)
         line = next(ln for ln in mo1["lines"] if ln["item_code"] == ITEM)
         check(D(line["usable"]) == books, f"the check shows {line['usable']} usable, expected {books}")
@@ -132,7 +139,7 @@ def _run(ctx: Any) -> Outcome:
         # and the person who asked for the material cannot confirm its check
         fresh = _propose(client, world)
         world.db.execute(
-            text("update material_request set created_by = :by where no = :m"),
+            text("update material_request set created_by = :by, source_kind = 'manual' where no = :m"),  # a store person's own request, not the ERP's demand
             {"by": f"user:{world.logins['Store']}", "m": fresh["mr_no"]},
         )
         world.db.commit()
