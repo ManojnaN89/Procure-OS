@@ -60,9 +60,11 @@ CONFIRM = "Dear Sir,\n\nWe confirm the order. We will deliver as per the order.\
 
 def run(ctx: Any) -> Outcome:
     env.forget_tenants(PREFIX)
+    b.DEMO_AUTOPILOT = False  # written for the person-confirmed flow: the Autopilot of the demo company is off
     try:
         return _run(ctx)
     finally:
+        b.DEMO_AUTOPILOT = True
         e.pin(e.TODAY)
         env.forget_tenants(PREFIX)
 
