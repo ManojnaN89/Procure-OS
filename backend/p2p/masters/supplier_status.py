@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from p2p.approvals import rules as approval_rules
 from p2p.formulas.calendar import business_now
 from p2p.formulas.suppliers import LABELS
+from p2p.formulas.words import count
 from p2p.platform import audit, notifications, permissions, proposals, settings
 from p2p.platform.sod import Actor
 from p2p.sourcing import documents
@@ -440,9 +441,9 @@ def _tell_open_orders(db: Session, code: str) -> tuple[list[str], list[int]]:
     if not orders:
         return [], closed
     name = _supplier(db, code)[1]
-    shown = f"{len(orders)} open order(s) to decide ({', '.join(orders)})"
+    shown = f"{count(len(orders), 'open order')} to decide ({', '.join(orders)})"
     if closed:
-        shown += f"; {len(closed)} direct-buy proposal(s) closed ({', '.join(f'#{n}' for n in closed)})"
+        shown += f"; {count(len(closed), 'direct-buy proposal')} closed ({', '.join(f'#{n}' for n in closed)})"
     tasks.create_task(
         db, outbox.tenant_of(db), kind=BLOCKED_ORDERS_TASK, title=f"{name} is blocked: {shown}"[:200],
         assignee=users.first_with_role(db, "Buyer"), sla_hours=24,
