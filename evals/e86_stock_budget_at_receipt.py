@@ -52,6 +52,23 @@ def run(ctx: Any) -> Outcome:
         env.forget_tenants(PREFIX)
 
 
+def _order_carries_freight(co: b3.Co3, po: str) -> None:
+    """The wire order carries the freight the supplier will invoice (Rs 500 at 18%): a charge the order does not carry
+    is blocked as a price variance, so the owner puts it on the order as a quotation's freight would be (plumbing)."""
+    from sqlalchemy import text
+
+    interstate = D(co.one("select coalesce(igst, 0) from po where no = :n", n=po) or 0) > 0
+    half = (FREIGHT * Decimal("0.18") / 2).quantize(Decimal("0.01"))
+    with lib.owner_session(co.slug) as db:
+        db.execute(
+            text("insert into po_charge (po_no, type, amount, gst_rate, cgst, sgst, igst) "
+                 "values (:p, 'freight', :a, 18, :c, :s, :i)"),
+            {"p": po, "a": FREIGHT, "c": 0 if interstate else half, "s": 0 if interstate else half,
+             "i": half * 2 if interstate else 0},
+        )  # fmt: skip
+        db.commit()
+
+
 def _run(ctx: Any) -> Outcome:  # one story, told in order
     from fastapi.testclient import TestClient
     from p2p.main import app
@@ -162,13 +179,12 @@ def _run(ctx: Any) -> Outcome:  # one story, told in order
 
     # ---- the wire's invoice with freight, and a service, paid ----
     svc = apex.service_order(check, "SV-01", b3.RECEIPT_DAY)
+    _order_carries_freight(apex, str(wire["po_no"]))  # an invoice's freight the order does not carry is a price variance
     seen = len(apex.actuals())
     inv_wire, said = apex.invoice(str(wire["po_no"]), [(int(wire["line_no"]), D(wire["qty"]), D(wire["price"]))],
                                   b3.RECEIPT_DAY, "EV86-W1", [{"type": "freight", "amount": str(FREIGHT),
                                                               "gst_rate": "18"}])  # fmt: skip
-    check(inv_wire is not None and said.get("status") == "approved", f"the wire's invoice: {said}; order line "
-          f"{apex.q('select unit_price, qty from po_line where po_no = :n and line_no = :l', n=str(wire['po_no']), l=int(wire['line_no']))}, "
-          f"invoiced at {wire['price']} x {wire['qty']}", "medium")
+    check(inv_wire is not None and said.get("status") == "approved", f"the wire's invoice: {said}", "medium")
     inv_svc = None
     svc_value = D(items["SV-01"]["standard_price"])
     if svc:
@@ -179,7 +195,7 @@ def _run(ctx: Any) -> Outcome:  # one story, told in order
               "non-stock spend becomes actual when paid")  # fmt: skip
         _svc_hold(check, apex, svc_value, Z, "before payment")
     run_no = apex.pay(b3.RECEIPT_DAY)
-    check(not run_no.startswith("no run") and ":" not in run_no, f"the payment run: {run_no}", "medium")
+    check(not run_no.startswith("no run") and ":" not in run_no, f"the payment run: {run_no}; {getattr(apex, 'pay_steps', '')}", "medium")
     rows = apex.actuals()
     by_inv = [r for r in rows if r.get("invoice_no") == inv_wire]
     check(len(by_inv) == 1 and D(by_inv[0].get("amount")) == FREIGHT and by_inv[0].get("source") == "payment",
