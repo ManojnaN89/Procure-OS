@@ -39,6 +39,7 @@ from p2p.requests import (
     drafts,
     estimates,
     reservation,
+    shortage_cases,
     shortfall,
     supply_cases,
     supply_dates,
@@ -213,6 +214,7 @@ class Checked:
     lines: list[LineView] = field(default_factory=list)
     request: drafts.DraftRequest | None = None  # the purchase request made for what is short
     unpriced: list[str] = field(default_factory=list)  # items short with no price to estimate them with
+    left_out: list[str] = field(default_factory=list)  # of those, the ones no request was written for
     combined: dict[str, str] = field(default_factory=dict)  # item -> the draft request whose line it joined
     joined: dict[int, Decimal] = field(default_factory=dict)  # material request line -> quantity bought on such a line
     department: str | None = None  # the request is raised for it (a joiner's department), else the planning one
@@ -289,6 +291,9 @@ def _shortfall_request(
         if estimate is None:
             checked.unpriced.append(ln["item_code"])
             if not allow_unpriced:
+                checked.left_out.append(
+                    ln["item_code"]
+                )  # a buyer is told (`_after_check`), it is never dropped silently
                 continue
         price = estimate.price if estimate else None
         lines.append(
@@ -446,7 +451,8 @@ def _reserve_and_buy(
             else []
         )
         # A personal submission covers only this person's shortfall and keeps them out of its approval chain.
-        if not submitting_requester:
+        # an urgent or emergency need never waits to be combined into a draft that is not
+        if not submitting_requester and checked.priority == "normal":
             links = _combine(db, actor, checked, links, window, as_of)
         grown |= set(checked.combined.values()) & set(written)
         if checked.request is not None:
@@ -537,6 +543,14 @@ def _live_request(db: Session, line_ids: list[int]) -> str | None:
     return str(found) if found else None
 
 
+def _unpriced_done(db: Session, mr_no: str, item_code: str, request_no: str) -> None:
+    """A request now buys for the shortage, so the buyer's task about its missing price is done."""
+    if shortage_cases.close(
+        db, shortage_cases.UNPRICED, {"mr_no": mr_no, "item_code": item_code}, f"{request_no} raised"
+    ):
+        db.commit()
+
+
 def buy_shortfall(
     db: Session, actor: Actor, tenant: str, mr_no: str, item_code: str, *, requester: str | None
 ) -> dict[str, Any]:
@@ -557,6 +571,7 @@ def buy_shortfall(
     if not line_ids:
         raise MaterialError(f"{mr_no} has no open line for {item_code}")
     if no := _live_request(db, line_ids):
+        _unpriced_done(db, mr_no, item_code, no)
         return {"request_no": no, "created": False, "unpriced": False}
     result = _reserve_and_buy(
         db, actor, tenant=tenant, submit=True, only_mr=mr_no, line_ids=set(line_ids),
@@ -564,9 +579,12 @@ def buy_shortfall(
     )  # fmt: skip
     checked = next((c for c in result.requests if c.mr_no == mr_no), None)
     made = checked.request.no if checked and checked.request else None
+    request_no = made or _live_request(db, line_ids)
+    if request_no:
+        _unpriced_done(db, mr_no, item_code, request_no)
     # nothing made: another click got there first, or nothing is short any more (or the need is still under review)
     return {
-        "request_no": made or _live_request(db, line_ids),
+        "request_no": request_no,
         "created": made is not None,
         "unpriced": bool(checked and checked.unpriced),
     }
@@ -624,6 +642,10 @@ def _after_check(
     found = supply_cases.evaluate(db, tenant, places, today=as_of)
     result.cases = found.opened
     for checked in result.requests:
+        if checked.left_out:
+            shortage_cases.unpriced_shortage(db, tenant, checked.mr_no, checked.left_out)
+        if checked.request is not None and checked.request.priority == "emergency" and checked.request.no:
+            shortage_cases.emergency_request(db, tenant, checked.request.no, reason=checked.reason)
         for ln in checked.lines:
             c = found.covers.get(ln.id)
             ln.at_risk = c.at_risk if c else Decimal(0)

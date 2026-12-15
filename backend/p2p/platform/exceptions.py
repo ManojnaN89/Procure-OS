@@ -35,7 +35,7 @@ from p2p.orders.workflow import NO_APPROVER
 from p2p.platform import alerts, permissions
 from p2p.platform.rows import rows as _rows
 from p2p.receiving import goods, services, unordered
-from p2p.requests import demand_cases, supply_cases
+from p2p.requests import demand_cases, shortage_cases, supply_cases
 
 KINDS: dict[str, str] = {
     "invoice": "Invoices blocked",
@@ -80,6 +80,9 @@ KINDS: dict[str, str] = {
     "stock_check_unconfirmed": "Stock checks not confirmed",
     "stock_discrepancy": "Stock found less than the books",
     "draft_request": "Draft requests not submitted",
+    "emergency_request": "Emergency requests to buy",
+    "unpriced_shortage": "Shortages with no price",
+    "shortage_dropped": "Shortages with no stock check",
 }
 AREAS: dict[str, str] = {
     "planning": "Planning", "buying": "Buying", "suppliers": "Suppliers",
@@ -87,9 +90,9 @@ AREAS: dict[str, str] = {
 }  # fmt: skip
 AREA_KINDS: dict[str, tuple[str, ...]] = {
     "planning": ("approval", "demand", "plan_changed", "below_level", "need_at_risk", "stock_check_unconfirmed",
-                 "draft_request", "job_failed"),
+                 "draft_request", "job_failed", "unpriced_shortage", "shortage_dropped"),
     "buying": ("proposal", "order", "consolidated_source", "ai_handover", "autopilot_stop", "rfq_no_response",
-               "quote_sender_check", "quote_expired", "path_case", "email_failed"),
+               "quote_sender_check", "quote_expired", "path_case", "email_failed", "emergency_request"),
     "suppliers": ("supplier", "late_supply", "po_late", "po_ack_overdue", "supplier_ack_confirm", "supplier_sender_check"),
     "receiving": ("unordered", "receipt_excess", "return_outcome", "inspection", "return_draft", "held_stock",
                   "stock_discrepancy"),
@@ -116,7 +119,8 @@ CASE_ACTIONS = {
     "demand": "Review change", "plan_changed": "Review plan", "below_level": "Review stock",
     "need_at_risk": "Review shortage", "stock_check_unconfirmed": "Confirm stock check", "draft_request": "Submit request",
     "email_failed": "Review email", "job_failed": "Review job", "ai_handover": "Review handover",
-    "autopilot_stop": "Review stop",
+    "autopilot_stop": "Review stop", "emergency_request": "Buy now", "unpriced_shortage": "Raise request",
+    "shortage_dropped": "Check stock",
 }  # fmt: skip
 SOURCING_NEXT: dict[str, tuple[str, str]] = {  # task kind (block 6): the permission that acts, next step
     "rfq_no_response": (
@@ -827,7 +831,8 @@ def _sourcing_cases(
         p, code = r["payload"] or {}, org_code_of(db, int(r["assignee"]))
         act, step = nexts[str(r["kind"])]
         ref = str(
-            p.get("rfq_no")
+            p.get("ref")
+            or p.get("rfq_no")
             or p.get("po_no")
             or (f"{p.get('request_no')}/{p.get('line_no')}" if p.get("request_no") else r["id"])
         )
@@ -1084,6 +1089,7 @@ def collect(db: Session, today: date, calendar: BusinessCalendar) -> list[Stuck]
         *_sourcing_cases(db),
         *_sourcing_cases(db, ORDER_NEXT),
         *_sourcing_cases(db, RECEIPT_NEXT, owner_prefix="Buyer"),
+        *_sourcing_cases(db, shortage_cases.NEXT, owner_prefix="Buyer"),
         *_payments(db, today, calendar),
         *_monitoring(db, today, calendar),
         *_planning_signals(db),
