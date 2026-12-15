@@ -313,12 +313,13 @@ const DemandView = {
       })),
     });
     const more = this.needCursor != null ? '<button type="button" class="btn btn-sm" id="dmMoreNeed">Load more</button>' : "";
-    return '<div data-demand-needs>' + table + "</div>" + more;
+    return UI.autopilotNote(this.needMode) + '<div data-demand-needs>' + table + "</div>" + more;
   },
 
   needStatus(line) {
     // the need check's own outcome in words: Go is checked, Flag needs a person
     const outcome = line.need_why?.outcome;
+    if (!outcome && line.waiting_reason) return OpsKit.status("Waiting", { act: true, tone: "waiting" });
     if (!outcome) return OpsKit.status("Not checked");
     return outcome === "Flag" ? OpsKit.status("Flagged", { act: true, tone: "waiting" }) : OpsKit.status("Checked");
   },
@@ -332,7 +333,8 @@ const DemandView = {
       nextStep: line.need_why?.outcome === "Go" ? "Follow the demand" : "Review need check",
       facets: [["Source", this.esc(this.kindTitle(line.source_kind))], ["Need by", line.need_by ? UI.listDate(line.need_by) : "—"]],
       items: UI.facts([["Item", this.esc(name || line.item_code || "—")], ["Asked", Master.qty(line.qty, line.uom)]]),
-      insight: line.need_why ? Why.render(line.need_why) : "",
+      insight: (line.waiting_reason ? UI.callout("warning", "Waiting", this.esc(line.waiting_reason)) : "")
+        + (line.need_why ? Why.render(line.need_why) : ""),
       activity: [{ title: "Demand recorded", date: line.created_at }],
       href: "#/demand?need=" + encodeURIComponent(line.id),
     };
@@ -389,6 +391,7 @@ const DemandView = {
       for (const [code, name] of names) this.needNames.set(code, name);
       this.needRows = [...(this.needRows || []), ...page.entries];
       this.needCursor = page.next_after_id;
+      this.needMode = page.autopilot_mode;
     } catch (error) {
       if (!panel.isConnected) return;
       this.needError = error;

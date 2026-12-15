@@ -285,7 +285,7 @@ const AutomatedReportView = (() => {
       visible = logRows(data).filter((row) => ofType(row) && (!needsPerson || row.kind === "stopped")
         && (!completedOnly || row.kind === "done") && (!query.record || row.record?.ref === query.record));
       const only = query.record ? `<p class="cell-muted" data-apa-record>Showing ${esc(query.record)} only · <a href="#/automated-report">Show all</a></p>` : "";
-      output.innerHTML = only + summary(data, period, type) + (visible.length ? table(visible)
+      output.innerHTML = UI.autopilotNote(data.policy?.mode) + only + summary(data, period, type) + (visible.length ? table(visible)
         : UI.emptyState({ title: "No activity in this view", compact: true }));
     }
 

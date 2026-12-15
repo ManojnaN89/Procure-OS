@@ -9,12 +9,12 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.agents import autopilot, autopilot_feedback, autopilot_policy, recommendations
+from p2p.agents import autonomy, autopilot, autopilot_feedback, autopilot_policy, recommendations
 from p2p.ai_steps import need_check_note
 from p2p.ai_steps.gateway import Gateway
 from p2p.approvals import chasing, deputies, workflow
 from p2p.erp import freshness
-from p2p.formulas.calendar import IST
+from p2p.formulas.calendar import IST, business_today
 from p2p.formulas.money import round_money
 from p2p.formulas.words import count
 from p2p.mrp import quantities
@@ -280,6 +280,7 @@ def listing(
         {"after": after_id, "kind": source_kind, "status": status},
     ).mappings()
     entries: list[dict[str, Any]] = []
+    mode = autopilot_mode(db, business_today())
     for raw in rows:
         row = dict(raw)
         receipt_status = row.pop("receipt_status")
@@ -288,7 +289,7 @@ def listing(
         if not visible(db, row, user_id):
             continue
         if len(entries) == limit:
-            return {"entries": entries, "next_after_id": entries[-1]["id"]}
+            return {"entries": entries, "next_after_id": entries[-1]["id"], "autopilot_mode": mode}
         rec = recommendations.get(db, row["recommendation_id"]) if row["recommendation_id"] else None
         check = _current_check(row, rec)
         entries.append(
@@ -300,9 +301,10 @@ def listing(
                 "need_why": _check_why(check) if check is not None else None,
                 "links": [{**ln, "qty": str(ln["qty"])} for ln in links_of(db, [row["id"]])],
                 "assignee_id": _assignee(db, row["task_id"]),
+                "waiting_reason": WAITING_WHY.get(mode) if row["status"] in ("pending", "advancing") else None,
             }
         )
-    return {"entries": entries, "next_after_id": None}
+    return {"entries": entries, "next_after_id": None, "autopilot_mode": mode}
 
 
 def _locked_group(db: Session, demand_id: int) -> list[dict[str, Any]]:
@@ -1069,6 +1071,29 @@ def process_planning(
     autopilot_feedback.demand(db, tenant, before)
     db.commit()
     return material_nos
+
+
+def resume_waiting(db: Session, tenant: str, *, now: datetime) -> list[str]:
+    """Plan the demand that waited because Autopilot was off (or not yet set up) and propose its store checks, as an
+    import does. Called when the policy is published as enabled and when a demo company is made."""
+    from p2p.requests import material  # noqa: PLC0415 - the store check invokes this planner
+
+    resumed = process_planning(db, tenant, now=now)
+    if resumed:
+        material.store_check(db, audit.SYSTEM, tenant=tenant, mr_nos=resumed, trigger="import", skip_pending=True)
+    return resumed
+
+
+def autopilot_mode(db: Session, on: date) -> str:
+    """off, trial or on: what the demand screens say about why a line may be waiting."""
+    policy = autopilot_policy.policy_in_force(db, on)
+    return "off" if not policy.enabled or autonomy.switch_is_on(db) else "trial" if policy.trial_mode else "on"
+
+
+WAITING_WHY = {
+    "off": "Autopilot is off: this demand waits and is planned when Autopilot is switched on.",
+    "trial": "Autopilot is in trial: it decides nothing yet, so this demand waits for a person.",
+}
 
 
 def store_holds(db: Session, user_id: int, *, location: str | None = None) -> list[dict[str, Any]]:
