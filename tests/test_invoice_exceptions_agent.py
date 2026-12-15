@@ -268,6 +268,24 @@ def test_the_models_explanation_is_used_when_it_names_the_same_cause_and_every_n
     assert tuple(row) == ("agent", "rejected_qty_invoiced", "credit_note")
 
 
+def test_the_quantity_the_invoice_bills_is_given_with_its_unit_so_a_model_may_say_it_that_way(
+    books: Session,
+) -> None:  # noqa: F811
+    no = _blocked(books, "rejected")
+    billed = agent.gather(books, no)["lines"][0]  # type: ignore[index]
+    said = f"{agent.format_qty(billed['invoice_qty'])} {billed['uom']}"
+    answer = GOOD.replace("bills 10 of Bearing", f"bills {said} of Bearing")
+    gw, _ = gateway(
+        decision(tool="get_invoice", args={"no": no}),
+        decision(tool="get_receipts", args={"no": "PO-BLR-2627-00001"}),
+        decision(final=answer),
+    )
+
+    got = _ask(books, no, gw)
+
+    assert got.source == "agent" and said in got.explanation
+
+
 def test_an_explanation_that_names_a_different_cause_is_replaced_by_the_rules(books: Session) -> None:  # noqa: F811
     no = _blocked(books, "rejected")
     gw, _ = gateway(
