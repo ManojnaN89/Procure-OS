@@ -283,7 +283,7 @@ def _a2(out: Outcome, check: b.Checker, co: b.Company, plant: b.Plant, rank: dic
     line = b.SPEC_FILES["A4"]["production_order_line"][0]
     status, answer = co.upload(store, "production_order_line", b.csv_bytes(list(line), [list(line.values())]))
     reasons = [str(x.get("reason")) for x in answer.get("rejected") or []]
-    check(status == 200 and len(reasons) == 1 and "mo-1 is cancelled" in reasons[0].lower(), f"A2: a line of the "
+    check(status == 200 and len(reasons) == 1 and "pro-ckn-2627-00001 is cancelled" in reasons[0].lower(), f"A2: a line of the "
           f"cancelled PRO-CKN-2627-00001 answered {reasons}")  # fmt: skip
     check(co.snapshot() == before_refusals, "A2: refused rows changed something")
     b.check_again(check, co, "A2", raw, eff)
