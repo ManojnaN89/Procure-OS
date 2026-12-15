@@ -26,6 +26,7 @@ import block4 as k
 import block6 as s
 import env
 import lib
+import tiers
 from lib import Outcome
 
 ID = "E125"
@@ -40,9 +41,12 @@ PREFIX = "e125"
 
 def run(ctx: Any) -> Outcome:
     env.forget_tenants(PREFIX)
+    b.DEMO_AUTOPILOT = False  # written for the person-confirmed flow: the Autopilot of the demo company is off
     try:
-        return _run(ctx)
+        with tiers.apex_with_tiers():  # the director who approves a supplier's block (Apex has one Manager)
+            return _run(ctx)
     finally:
+        b.DEMO_AUTOPILOT = True
         s.pin(lib.TODAY)
         env.forget_tenants(PREFIX)
 

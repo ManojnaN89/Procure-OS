@@ -11,8 +11,11 @@ supplier's price rise is the purchase manager's.
 made from it (`lib.build_world(dataset=...)`, whose chain roles come from the Apex profile).
 """
 
+import contextlib
 import csv
+import dataclasses
 import shutil
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -89,3 +92,25 @@ def roles(db: Any) -> None:
             {"r": role, "s": source, "v": value},
         )
     db.commit()
+
+
+@contextlib.contextmanager
+def apex_with_tiers() -> Iterator[None]:
+    """For evals that make their companies through `demo.reset_company` (the block harnesses): while it is open, Apex is made
+    with the people, rows and chain roles above, and every other demo company as it is."""
+    from p2p.platform import demo
+
+    saved = demo.reset_company
+
+    def reset(company: Any, dataset: Any, **kw: Any) -> Any:
+        if company.slug == "apex":
+            demo.ensure_dataset(dataset, company)
+            patch(dataset)
+            company = dataclasses.replace(company, approver_roles=[*company.approver_roles, *CHAIN_ROLES])
+        return saved(company, dataset, **kw)
+
+    demo.reset_company = reset
+    try:
+        yield
+    finally:
+        demo.reset_company = saved
