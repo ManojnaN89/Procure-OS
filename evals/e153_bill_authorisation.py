@@ -1,8 +1,8 @@
 """E153: who authorises a bill and who approves it by amount, never the same person (block 10 N1, N2, N4, N5, N7).
 
 A little bill (UTL, 17,700.00) approves itself once its cost centre's owner has authorised it; the accountant's fee
-(88,500.00) goes to the finance manager; AP may not authorise its own bill, the plant head may not decide a step that is
-not his, the finance manager's rejection cancels the bill and frees the number, and Brightwave's internet bill follows its
+(88,500.00) goes to the Manager (the four-role Apex; the fee is booked to CC-PRD, whose owner U01 authorises it); AP may not authorise its own bill, the authoriser may not decide a step that is
+not his, the Manager's rejection cancels the bill and frees the number, and Brightwave's internet bill follows its
 own rule (auto, authoriser U08). Due dates and the approval-band arithmetic are this eval's own.
 
 Mutations this eval must catch: the person who entered the bill authorising it; the approver taken by value from the
@@ -55,7 +55,7 @@ def run(ctx) -> Outcome:
     copy, letter = b.upload(client, world, "bill.pdf"), b.upload(client, world, "letter.pdf")
 
     def enter(category: str, taxable: str, *, supplier_code: str, number: str, supporting: bool,
-              on: str = "2026-11-23", reason: str | None = None) -> Any:
+              on: str = "2026-11-23", reason: str | None = None, cost_centre: str = "CC-ADM") -> Any:
         docs = [{"id": copy, "kind": "copy"}] + ([{"id": letter, "kind": "supporting"}] if supporting else [])
         body: dict[str, Any] = {
             "kind": "non_po",
@@ -63,7 +63,7 @@ def run(ctx) -> Outcome:
             "number": number,
             "date": on,
             "category_code": category,
-            "cost_centre_code": "CC-ADM",
+            "cost_centre_code": cost_centre,
             "documents": docs,
             "lines": [{"description": category, "qty": "1", "unit_price": taxable, "gst_rate": "18"}],
         }
@@ -102,28 +102,31 @@ def run(ctx) -> Outcome:
     if row[4] is not None and str(row[4]) != "2026-12-23":
         out.find("high", f"its due date is {row[4]}; NET30 from the bill of 23 Nov 2026 is 23 Dec 2026")
 
-    fee_resp = enter("PRF", "75000.00", supplier_code="SUP-011", number="MG/2627/112", supporting=True)
+    # The Manager (U07) approves a fee above 50,000 (NPO-02) and owns CC-ADM, so he would authorise it himself and be left
+    # out of its chain: the fee is booked to CC-PRD, whose owner U01 (Operations) authorises
+    fee_resp = enter("PRF", "75000.00", supplier_code="SUP-011", number="MG/2627/112", supporting=True,
+                     cost_centre="CC-PRD")
     if fee_resp.status_code not in (200, 201):
         out.find("high", f"the fee was refused: {fee_resp.status_code} {fee_resp.text[:200]}")
         return out
     no_fee = fee_resp.json().get("invoice")
     no_fee = no_fee.get("no") if isinstance(no_fee, dict) else no_fee
-    client.post(f"/api/invoices/{no_fee}/authorise", json={}, headers=b.org_login(world, "U07"))
-    wrong = client.post(f"/api/invoices/{no_fee}/approve", json={}, headers=b.org_login(world, "U07"))
+    client.post(f"/api/invoices/{no_fee}/authorise", json={}, headers=b.org_login(world, "U01"))
+    wrong = client.post(f"/api/invoices/{no_fee}/approve", json={}, headers=b.org_login(world, "U01"))
     if wrong.status_code != 403:
         out.find("high", f"the authoriser approved the bill as well: {wrong.status_code}")
-    approved = client.post(f"/api/invoices/{no_fee}/approve", json={}, headers=b.org_login(world, "U05"))
+    approved = client.post(f"/api/invoices/{no_fee}/approve", json={}, headers=b.org_login(world, "U07"))
     if approved.status_code != 200:
-        out.find("high", f"the finance manager could not approve the fee: {approved.status_code} {approved.text[:200]}")
+        out.find("high", f"the Manager could not approve the fee: {approved.status_code} {approved.text[:200]}")
     else:
         db.expire_all()
         got = b.all_rows(world, "select status, approved_by, due_date, total from invoice where no = :n", n=no_fee)[0]
         out.metrics["the fee after approval"] = str(got)
-        u05 = str(world.org_logins.get("U05") or "")
-        if (got[0], str(got[1]), str(got[2])) != ("approved", u05, "2026-12-27"):
+        u07 = str(world.org_logins.get("U07") or "")
+        if (got[0], str(got[1]), str(got[2])) != ("approved", u07, "2026-12-27"):
             out.find(
                 "high",
-                f"the fee reads {got}: finance (login {u05}) approved it on 27 Nov, and a micro supplier's 30-day "
+                f"the fee reads {got}: the Manager (login {u07}) approved it on 27 Nov, and a micro supplier's 30-day "
                 "agreement makes 27 Dec the earlier of the two deadlines",
             )
         if D(got[3]) != fee_total:
@@ -133,17 +136,17 @@ def run(ctx) -> Outcome:
 
     # ---- N5: a rejection cancels and frees the number ----
     again = enter("PRF", "75000.00", supplier_code="SUP-011", number="MG/2627/113", supporting=True,
-                  reason="a second engagement, a different matter")
+                  reason="a second engagement, a different matter", cost_centre="CC-PRD")
     if again.status_code not in (200, 201):
         out.find("high", f"the bill for the rejection was refused: {again.status_code} {again.text[:200]}")
         return out
     no_again = again.json().get("invoice")
     no_again = no_again.get("no") if isinstance(no_again, dict) else no_again
-    client.post(f"/api/invoices/{no_again}/authorise", json={}, headers=b.org_login(world, "U07"))
+    client.post(f"/api/invoices/{no_again}/authorise", json={}, headers=b.org_login(world, "U01"))
     rejected = client.post(f"/api/invoices/{no_again}/reject", json={"reason": "fee not agreed"},
-                           headers=b.org_login(world, "U05"))
+                           headers=b.org_login(world, "U07"))
     if rejected.status_code != 200:
-        out.find("high", f"the finance manager could not reject: {rejected.status_code} {rejected.text[:200]}")
+        out.find("high", f"the Manager could not reject: {rejected.status_code} {rejected.text[:200]}")
     else:
         db.expire_all()
         status, reason = b.all_rows(world, "select status, cancel_reason from invoice where no = :n", n=no_again)[0]
@@ -152,7 +155,7 @@ def run(ctx) -> Outcome:
         if b.all_rows(world, "select 1 from task where kind = 'invoice_approve' and status = 'open'"):
             out.find("medium", "an open approval task survived the rejection")
         entered_again = enter("PRF", "75000.00", supplier_code="SUP-011", number="MG/2627/113", supporting=True,
-                              reason="re-entered after the rejection")
+                              reason="re-entered after the rejection", cost_centre="CC-PRD")
         if entered_again.status_code not in (200, 201) or entered_again.json().get("status") == "cancelled":
             out.find("high", f"the number of a cancelled bill could not be entered again: {entered_again.status_code} {entered_again.text[:160]}")
 
