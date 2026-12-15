@@ -56,15 +56,15 @@ def run(ctx) -> Outcome:
     no = inv.json().get("invoice")
     no = no.get("no") if isinstance(no, dict) else no
     box = lib.capture_mail()
-    made = client.post("/api/payment-runs", json={"run_date": str(lib.TODAY), "window_days": 365},
+    made = client.post("/api/payment-runs", json={"run_date": str(lib.TODAY), "window_days": 60},
                        headers=b.person(world, "Finance"))
     if made.status_code != 200:
         out.find("high", f"the run could not be proposed: {made.status_code} {made.text[:200]}")
         return out
     run_no = made.json().get("run")
-    client.post(f"/api/payment-runs/{run_no}/code", json={}, headers=b.org_login(world, "U09"))
+    client.post(f"/api/payment-runs/{run_no}/code", json={}, headers=b.org_login(world, "U05"))
     code = next((str(m["body"]).split("code is ")[1][:6] for m in reversed(box.sent) if "code is" in str(m.get("body"))), None)
-    client.post(f"/api/payment-runs/{run_no}/approve", json={"code": code}, headers=b.org_login(world, "U09"))
+    client.post(f"/api/payment-runs/{run_no}/approve", json={"code": code}, headers=b.org_login(world, "U05"))
     client.post(f"/api/payment-runs/{run_no}/file", json={}, headers=b.person(world, "Finance"))
     payment = b.one(world, "select no from payment where run_no = :r order by no limit 1", r=run_no)
     amount = D(b.one(world, "select amount from payment where no = :p", p=payment))
@@ -116,15 +116,15 @@ def run(ctx) -> Outcome:
         out.find("high", "nobody was asked to pay the supplier again")
 
     # a reversed settled payment undoes its posting
-    again = client.post("/api/payment-runs", json={"run_date": str(lib.TODAY), "window_days": 365},
+    again = client.post("/api/payment-runs", json={"run_date": str(lib.TODAY), "window_days": 60},
                         headers=b.person(world, "Finance"))
     if again.status_code != 200:
         out.find("high", f"the invoice was not due again after the failure: {again.status_code} {again.text[:160]}")
     else:
         run2 = again.json().get("run")
-        client.post(f"/api/payment-runs/{run2}/code", json={}, headers=b.org_login(world, "U09"))
+        client.post(f"/api/payment-runs/{run2}/code", json={}, headers=b.org_login(world, "U05"))
         code2 = next((str(m["body"]).split("code is ")[1][:6] for m in reversed(box.sent) if "code is" in str(m.get("body"))), None)
-        client.post(f"/api/payment-runs/{run2}/approve", json={"code": code2}, headers=b.org_login(world, "U09"))
+        client.post(f"/api/payment-runs/{run2}/approve", json={"code": code2}, headers=b.org_login(world, "U05"))
         client.post(f"/api/payment-runs/{run2}/file", json={}, headers=b.person(world, "Finance"))
         pay2 = b.one(world, "select no from payment where run_no = :r order by no limit 1", r=run2)
         amount2 = D(b.one(world, "select amount from payment where no = :p", p=pay2))

@@ -79,7 +79,7 @@ def run(ctx) -> Outcome:
             "high", f"an advance above the terms answered {over.status_code}, not 422"
         )
 
-    def paid_advance(po_no: str, label: str, *, window_days: int = 365) -> str | None:
+    def paid_advance(po_no: str, label: str, *, window_days: int = 60) -> str | None:
         """Ask, approve and settle an advance on an order; assert its 194Q base is the advance's taxable share."""
         request = client.post(
             f"/api/purchase-orders/{po_no}/advance",
@@ -177,7 +177,7 @@ def run(ctx) -> Outcome:
         client.post(
             f"/api/payment-runs/{run_no}/code",
             json={},
-            headers=b.org_login(world, "U09"),
+            headers=b.org_login(world, "U05"),
         )
         code = next(
             (
@@ -190,7 +190,7 @@ def run(ctx) -> Outcome:
         client.post(
             f"/api/payment-runs/{run_no}/approve",
             json={"code": code},
-            headers=b.org_login(world, "U09"),
+            headers=b.org_login(world, "U05"),
         )
         client.post(
             f"/api/payment-runs/{run_no}/file",
