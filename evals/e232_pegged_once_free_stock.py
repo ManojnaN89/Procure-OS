@@ -135,8 +135,15 @@ def _run(ctx: Any) -> Outcome:
 
 
 def _recheck(client: Any, world: lib.World, order_no: str) -> dict[str, Any]:
+    """The button leaves a check that is waiting for the storekeeper as it is; the order the eval plants is a known
+    change, which replaces it (as the event does)."""
+    from p2p.platform import audit
+    from p2p.requests import material
+
     asked = client.post("/api/material-requests/check", headers=world.headers("Store"), json={})
     assert asked.status_code == 200, asked.text
+    material.store_check(world.db, audit.SYSTEM, tenant=world.slug, trigger="event")
+    world.db.commit()
     return next(
         p
         for p in client.get("/api/store-checks", headers=world.headers("Store")).json()
