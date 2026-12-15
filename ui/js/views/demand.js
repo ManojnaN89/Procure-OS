@@ -316,21 +316,34 @@ const DemandView = {
     return UI.autopilotNote(this.needMode) + '<div data-demand-needs>' + table + "</div>" + more;
   },
 
-  needStatus(line) {
-    // the need check's own outcome in words: Go is checked, Flag needs a person
+  /** Where a need-checked demand line stands: its own status first (a person's decision ends the flag), then the check. */
+  needState(line) {
     const outcome = line.need_why?.outcome;
-    if (!outcome && line.waiting_reason) return OpsKit.status("Waiting", { act: true, tone: "waiting" });
-    if (!outcome) return OpsKit.status("Not checked");
-    return outcome === "Flag" ? OpsKit.status("Flagged", { act: true, tone: "waiting" }) : OpsKit.status("Checked");
+    if (line.status === "held") return { label: "Held", tone: "waiting", act: true, next: "Review need check" };
+    if (line.status === "declined") return { label: "Declined", tone: "rejected", act: false, next: "Closed" };
+    if (line.status === "submitted") {
+      const label = outcome === "Flag" ? "Confirmed" : "Checked"; // a flagged line only moves on when a person confirms it
+      return { label, tone: "approved", act: false, next: "Follow the demand" };
+    }
+    if (!outcome && line.waiting_reason) return { label: "Waiting", tone: "waiting", act: true, next: "Review need check" };
+    if (!outcome) return { label: "Not checked", tone: "draft", act: false, next: "Review need check" };
+    return outcome === "Flag"
+      ? { label: "Flagged", tone: "waiting", act: true, next: "Review need check" }
+      : { label: "Checked", tone: "approved", act: false, next: "Follow the demand" };
+  },
+
+  needStatus(line) {
+    const state = this.needState(line);
+    return state.act ? OpsKit.status(state.label, { act: true, tone: state.tone }) : OpsKit.status(state.label);
   },
 
   needRecord(line) {
     const name = this.needNames.get(line.item_code);
+    const state = this.needState(line);
     return {
       title: name || "Demand line", number: line.source_ref,
-      status: OpsKit.headerStatus(!line.need_why?.outcome ? "Not checked" : line.need_why.outcome === "Flag" ? "Flagged" : "Checked",
-        line.need_why?.outcome === "Flag" ? "waiting" : line.need_why?.outcome ? "approved" : "draft"),
-      nextStep: line.need_why?.outcome === "Go" ? "Follow the demand" : "Review need check",
+      status: OpsKit.headerStatus(state.label, state.tone),
+      nextStep: state.next,
       facets: [["Source", this.esc(this.kindTitle(line.source_kind))], ["Need by", line.need_by ? UI.listDate(line.need_by) : "—"]],
       items: UI.facts([["Item", this.esc(name || line.item_code || "—")], ["Asked", Master.qty(line.qty, line.uom)]]),
       insight: (line.waiting_reason ? UI.callout("warning", "Waiting", this.esc(line.waiting_reason)) : "")

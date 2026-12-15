@@ -127,3 +127,46 @@ def test_a_credit_note_a_note_without_an_invoice_and_a_cancelled_duplicate_open_
         expect(page.locator(".fin-status-line")).to_be_visible()
         expect(page.get_by_text("This page could not load")).to_have_count(0)
     assert page.problems == []  # type: ignore[attr-defined]
+
+
+def _wait_for(page: Any, ready: Any, seconds: int = 10) -> None:
+    for _ in range(seconds * 10):
+        if ready():
+            return
+        page.wait_for_timeout(100)
+    raise AssertionError("the page did not get there")
+
+
+def test_saving_an_invoice_while_the_totals_preview_is_in_flight_drops_that_preview(
+    ledger: Any,
+    outbox: Outbox,
+    server: Any,
+    browser: Any,  # noqa: F811
+) -> None:
+    slug, sfx = ledger.info["slug"], ledger.info["sfx"]
+    ap = f"ap{sfx}@x.example"
+    users.create_user(slug, ap, PASSWORD, "An AP Clerk", "AP")
+    po_no, _ = _goods(ledger, qty="5", price="100")
+
+    page = open_app(browser, LAPTOP)
+    sign_in(page, ap)
+    held: list[Any] = []  # preview requests the test keeps in flight until it lets them go
+    page.route("**/api/invoicing/preview*", lambda route: held.append(route))
+    page.goto(f"{URL}/#/invoices/new?po={po_no}")
+    page.locator(".il-qty").first.fill("5")
+    _wait_for(page, lambda: held)  # the preview is now in flight
+    page.locator("#invNo").fill("INV-1")
+    page.locator("summary", has_text="Tax and document details").click()
+    page.locator("#invSG").fill("NOT-A-GSTIN")  # the save is refused, so the form stays
+    page.get_by_role("button", name="Save and match").click()
+    expect(page.locator("#invNote")).to_contain_text("not a valid GSTIN")
+
+    held.pop(0).continue_()  # the old preview answers after the save
+    page.wait_for_timeout(600)
+    totals = page.locator("#invEntryTotals")
+    expect(totals).not_to_contain_text("Invoice total")  # its answer is dropped: it does not paint over the form
+    expect(totals).to_contain_text("Updating totals")
+    _wait_for(page, lambda: held)  # the totals are asked again for the form as it stands
+    held.pop(0).continue_()
+    expect(totals).to_contain_text("Invoice total")
+    assert [p for p in page.problems if "422" not in p] == []  # type: ignore[attr-defined]  # the refused save

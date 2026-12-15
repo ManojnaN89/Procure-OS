@@ -963,20 +963,27 @@ const InvoicesView = {
     };
     let timer;
     let previewTurn = 0;
+    let waiting = false; // a preview is scheduled or in flight
+    // Drops a pending or in-flight preview: its answer is ignored, so it can never repaint over a newer state.
+    const cancelPreview = () => { clearTimeout(timer); previewTurn += 1; waiting = false; };
     const previewTotals = () => {
       const gstin = box.querySelector("#invBG").value.trim();
       const place = /^[0-9]{2}/.test(gstin) ? gstin.slice(0, 2) : "";
       const placeName = ready.find((line) => line.place_of_supply === place)?.place_of_supply_name;
       box.querySelector("#invPlace").value = place ? placeName || place : "No data yet";
       const lines = selectedLines();
-      if (lines.length && !lines.every((row) => this.previewReady(row))) return; // still typing: keep the last totals
-      clearTimeout(timer);
-      const turn = ++previewTurn;
+      if (lines.length && !lines.every((row) => this.previewReady(row))) { // still typing: keep the last totals
+        if (waiting) { cancelPreview(); showTotals(null, "Totals update when each line has a quantity and price"); } // not for the older values
+        return;
+      }
+      cancelPreview();
+      const turn = previewTurn;
       if (!lines.length) {
         showTotals(null);
         return;
       }
       showTotals(null, "Updating totals…");
+      waiting = true;
       timer = setTimeout(async () => {
         if (!totalCard.isConnected) return;
         const query = new URLSearchParams({ supplier: box.querySelector("#invSupplier").value });
@@ -984,9 +991,9 @@ const InvoicesView = {
         lines.forEach((line) => query.append("lines", [line.po_no, line.po_line_no, line.qty, line.unit_price].join(":")));
         try {
           const preview = await API.getJSON(`/api/invoicing/preview?${query}`);
-          if (totalCard.isConnected && turn === previewTurn) showTotals(preview);
+          if (totalCard.isConnected && turn === previewTurn) { waiting = false; showTotals(preview); }
         } catch {
-          if (totalCard.isConnected && turn === previewTurn) showTotals(null, "Totals unavailable for these lines");
+          if (totalCard.isConnected && turn === previewTurn) { waiting = false; showTotals(null, "Totals unavailable for these lines"); }
         }
       }, 250);
     };
@@ -1052,6 +1059,7 @@ const InvoicesView = {
       const lines = selectedLines();
       if (!lines.length) { note.textContent = "Enter the quantity on at least one line."; return; }
       note.textContent = "";
+      cancelPreview(); // the preview must not answer over the save; the lines above are the latest form values
       save.disabled = true;
       save.textContent = "Entering…";
       try {
@@ -1073,6 +1081,7 @@ const InvoicesView = {
         if ((FinKit.errorText(res, "")).includes("may be the same bill")) document.getElementById("orderDup").hidden = false;
       } catch { note.textContent = "The invoice could not be entered. Check your connection and try again."; }
       finally { save.disabled = false; save.textContent = "Save and match"; }
+      previewTotals(); // not entered: bring the totals back for the form as it stands
     };
     document.getElementById("orderInvoiceForm").addEventListener("submit", (event) => { event.preventDefault(); send(null); });
     document.getElementById("orderDupOk").addEventListener("click", () => {

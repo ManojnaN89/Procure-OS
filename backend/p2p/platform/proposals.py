@@ -476,18 +476,43 @@ def _ended(db: Session, proposal_id: int, action: str, payload: dict[str, Any], 
         fn(db, proposal_id, payload, actor)
 
 
-def _authorize(db: Session, p: Any, user_id: int, proposer: Actor) -> None:
+def _refusal(db: Session, p: Any, user_id: int, proposer: Actor) -> str | None:
+    """Why this person may not decide the proposal (permission, limit, segregation of duties), or None."""
     if not permissions.can_anywhere(db, user_id, p.required_permission):
-        db.rollback()
-        raise permissions.PermissionDenied(f"role does not allow {p.required_permission}")
+        return f"role does not allow {p.required_permission}"
     if p.value is not None and p.document and not permissions.within_limit(db, user_id, p.document, Decimal(p.value)):
-        db.rollback()
-        raise permissions.PermissionDenied(f"value {p.value} is above the user's limit for {p.document}")
+        return f"value {p.value} is above the user's limit for {p.document}"
     try:
         sod.check_segregation({"requester": proposer}, "approver", sod.user(user_id))
     except sod.SegregationError as exc:
+        return str(exc)
+    return None
+
+
+def _authorize(db: Session, p: Any, user_id: int, proposer: Actor) -> None:
+    why = _refusal(db, p, user_id, proposer)
+    if why is not None:
         db.rollback()
-        raise permissions.PermissionDenied(str(exc)) from None
+        raise permissions.PermissionDenied(why)
+
+
+def may_decide(db: Session, p: Any, user_id: int) -> bool:
+    """Whether approving this proposal would be allowed for this person now: what `approve` checks before it claims the
+    decision (permission, limit, segregation of duties, the action's own guard), asked without changing anything."""
+    if _refusal(db, p, user_id, Actor(p.proposed_by_type, p.proposed_by_id, p.proposed_for)) is not None:
+        return False
+    check = GUARDS.get(p.action)
+    if check is None:
+        return True
+    try:
+        check(db, dict(p.payload), sod.user(user_id))
+    except StaleError:
+        return True  # its figures moved: acting on it closes it, which is for anyone who holds the permission
+    except FAULTS:
+        raise
+    except Exception:  # noqa: BLE001 - the action's own refusal: this person is not the one it waits for
+        return False
+    return True
 
 
 def _set(

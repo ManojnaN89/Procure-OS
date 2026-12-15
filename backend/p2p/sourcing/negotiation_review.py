@@ -16,7 +16,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.formulas.calendar import IST
-from p2p.platform import audit, permissions
+from p2p.platform import audit, emails, permissions
 from p2p.platform.sod import Actor
 from p2p.sourcing import negotiation_terms as terms_of
 from p2p.sourcing import negotiations
@@ -41,6 +41,36 @@ def terms_words(held: dict[str, Any]) -> str:
             )  # fmt: skip
         parts.append("(email, sender not confirmed)")
     return ", ".join(parts).replace(", (email", " (email")
+
+
+def tell_supplier(db: Session, no: str, offer: Any, decision: str, quote_no: str | None) -> None:
+    """Mail the supplier the buyer's decision on what it changed (to its registered address, as a counter-offer is sent;
+    never the buyer's private note). Queued with the decision: the caller commits, then sends."""
+    held = offer["proposed_terms"]
+    address = db.execute(
+        text("select email from rfq_supplier where rfq_no = :n and supplier_code = :s"),
+        {"n": no, "s": offer["supplier_code"]},
+    ).scalar()
+    if not address or held.get("action") == "decline":
+        return  # no address to write to, or the supplier only kept its price: nothing was changed to decide on
+    asked = terms_words({**held, "unverified": False})
+    if decision == "accept":
+        verdict, body = (
+            "accepted",
+            f"We accept the change you asked for on {no}: {asked}. It replaces your earlier quote ({quote_no}).",
+        )
+    else:
+        verdict, body = (
+            "not accepted",
+            (
+                f"We cannot accept the change you asked for on {no}: {asked}. Your earlier quote stands as it was. "
+                "If you want to change it, reply with a revised quote."
+            ),
+        )
+    emails.send_linked_email(
+        db, str(address), f"[Counter-offer round {offer['round']}] {no}: your changed terms were {verdict}", body,
+        linked_type="rfq", linked_ref=no, supplier_code=str(offer["supplier_code"]),
+    )  # fmt: skip
 
 
 def decide(
@@ -90,4 +120,5 @@ def decide(
         after={"id": offer_id, "round": offer["round"], "supplier": offer["supplier_code"], "quote": quote_no,
                "terms": terms_words(held)},
     )  # fmt: skip
+    tell_supplier(db, no, offer, decision, quote_no)
     return quote_no
