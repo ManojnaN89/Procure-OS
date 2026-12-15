@@ -142,7 +142,12 @@ def budget(ctx, world, out: Outcome) -> None:
     lines = rows("master", "budget")
     pairs = sorted({(r["cost_centre_code"], r["gl_code"]) for r in lines if not r["project_code"] and r["cost_centre_code"]})
     rng = random.Random(17)
-    first, last = "2026-04", TODAY.strftime("%Y-%m")
+    # decision 12: a budget counts from 1 April to the end of the company's budget period (the dataset's own setting)
+    basis = next((r["value"] for r in rows("master", "setting") if r["key"] == "budget_period"), "month")
+    fy_end_year = TODAY.year + (TODAY.month >= 4)  # the year ends in March
+    quarter_end = (TODAY.year, (TODAY.month - 1) // 3 * 3 + 3)  # the financial quarters end in Jun, Sep, Dec, Mar
+    end = {"month": (TODAY.year, TODAY.month), "quarter": quarter_end, "year": (fy_end_year, 3)}[basis]
+    first, last = "2026-04", f"{end[0]}-{end[1]:02d}"
     location = rows("master", "location")[0]["code"]
     n_cases = 30 if ctx.quick else 80
     bad: list[str] = []
