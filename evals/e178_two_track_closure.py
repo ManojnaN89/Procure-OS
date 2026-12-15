@@ -71,15 +71,15 @@ def run(ctx) -> Outcome:
         out.find("high", "the order closed on its invoice, before any payment settled")
 
     box = lib.capture_mail()
-    made = client.post("/api/payment-runs", json={"run_date": str(lib.TODAY), "window_days": 365},
+    made = client.post("/api/payment-runs", json={"run_date": str(lib.TODAY), "window_days": 60},
                        headers=b.person(world, "Finance"))
     run_no = made.json().get("run") if made.status_code == 200 else None
     if not run_no:
         out.find("high", f"the run could not be proposed: {made.status_code} {made.text[:200]}")
         return out
-    client.post(f"/api/payment-runs/{run_no}/code", json={}, headers=b.org_login(world, "U09"))
+    client.post(f"/api/payment-runs/{run_no}/code", json={}, headers=b.org_login(world, "U05"))
     code = next((str(m["body"]).split("code is ")[1][:6] for m in reversed(box.sent) if "code is" in str(m.get("body"))), None)
-    client.post(f"/api/payment-runs/{run_no}/approve", json={"code": code}, headers=b.org_login(world, "U09"))
+    client.post(f"/api/payment-runs/{run_no}/approve", json={"code": code}, headers=b.org_login(world, "U05"))
     client.post(f"/api/payment-runs/{run_no}/file", json={}, headers=b.person(world, "Finance"))
     payment = b.one(world, "select no from payment where run_no = :r order by no limit 1", r=run_no)
     amount = D(b.one(world, "select amount from payment where no = :p", p=payment))
