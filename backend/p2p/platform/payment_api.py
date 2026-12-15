@@ -16,10 +16,20 @@ from sqlalchemy.orm import Session
 from p2p.formulas import payment as payment_rules
 from p2p.formulas import quantities as input_rules
 from p2p.formulas.calendar import business_today
-from p2p.invoices import advances, bank_details_links, bank_statement, notes, runs, settlement, tds, to_pay
+from p2p.invoices import (
+    advances,
+    bank_details_links,
+    bank_statement,
+    notes,
+    runs,
+    settlement,
+    statement_columns,
+    tds,
+    to_pay,
+)
 from p2p.invoices.service import InvoiceError
 from p2p.masters import bank_changes, suppliers
-from p2p.platform import input_policy, permissions, routing
+from p2p.platform import input_policy, parsing, permissions, routing
 from p2p.platform.permissions import refused, require
 from p2p.platform.reconciliation_api import wire
 from p2p.platform.rows import rows as _rows
@@ -637,34 +647,39 @@ async def import_bank_statement(
     request: Request,
     db: Db,
     ctx: Annotated[routing.TenantContext, Depends(require("payment.propose"))],
+    account: str | None = None,
 ) -> dict[str, Any]:
-    """The bank's statement as CSV text or an uploaded CSV. A debit settles its payment; possible returns are listed."""
+    """The bank's statement as CSV text, or an uploaded CSV or Excel file (our template, or the bank's own layout once
+    its columns are confirmed for the account). A debit settles its payment; possible returns are listed."""
     content_type = request.headers.get("content-type", "")
+    source: str | bytes | None
+    filename: str | None = None
     if content_type.startswith("multipart/form-data"):
         form = await request.form()
         upload = form.get("file")
         if upload is None or not hasattr(upload, "read"):
             raise HTTPException(422, "upload the statement in 'file'")
-        data = await upload.read(2_000_001)
-        if len(data) > 2_000_000:
+        source = await upload.read(2_000_001)
+        filename = getattr(upload, "filename", None) or "statement.csv"
+        if len(source) > 2_000_000:
             raise HTTPException(422, "the statement is too large")
-        try:
-            csv_text = data.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            raise HTTPException(422, "the statement must be a UTF-8 CSV file") from None
     else:
         try:
             payload = await request.json()
         except ValueError:
             raise HTTPException(422, "send the statement as JSON or upload a CSV file") from None
-        csv_text = payload.get("csv") if isinstance(payload, dict) else None
-    if not isinstance(csv_text, str) or not csv_text.strip():
-        raise HTTPException(422, "send the statement as CSV text in 'csv' or upload a CSV file")
-    if len(csv_text) > 2_000_000:
-        raise HTTPException(422, "the statement is too large")
+        source = payload.get("csv") if isinstance(payload, dict) else None
+        if isinstance(source, str) and len(source) > 2_000_000:
+            raise HTTPException(422, "the statement is too large")
+    if not source or (isinstance(source, str) and not source.strip()):
+        raise HTTPException(422, "send the statement as CSV text in 'csv' or upload a CSV or Excel file")
     try:
-        return bank_statement.import_statement(db, csv_text, ctx.user_id, today=business_today(), tenant=ctx.slug)
-    except InvoiceError as exc:
+        return bank_statement.import_statement(
+            db, source, ctx.user_id, today=business_today(), tenant=ctx.slug, filename=filename, account=account
+        )
+    except statement_columns.NeedsMapping as exc:
+        raise HTTPException(409, {"needs_mapping": True, "message": str(exc), "proposal": exc.proposal}) from None
+    except (InvoiceError, parsing.UnsupportedDocument) as exc:
         raise HTTPException(422, str(exc)) from None
 
 
