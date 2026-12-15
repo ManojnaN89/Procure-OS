@@ -740,6 +740,26 @@ def undo_refusal(db: Session, po_no: str, actor: Actor, location: str | None) ->
     return None
 
 
+def _hand_back_lines(db: Session, po_no: str, reason: str) -> list[tuple[str, int]]:
+    """An order a person undid leaves its request lines with nothing in motion: they go back to the buyer, who sources
+    them again (the same button as after a supplier's decline). A line on a quotation request keeps its award."""
+    from p2p.orders.changes import hand_back
+
+    lines = [
+        (str(n), int(ln))
+        for n, ln in db.execute(
+            text(
+                "select l.request_no, l.request_line_no from po_line l join sourcing_decision d "
+                "on d.request_no = l.request_no and d.line_no = l.request_line_no "
+                "where l.po_no = :n and l.request_no is not null and d.rfq_no is null order by 1, 2"
+            ),
+            {"n": po_no},
+        )
+    ]
+    hand_back(db, lines, f"{po_no} was undone ({reason}): a buyer sources it again")
+    return lines
+
+
 def undo_release(
     db: Session, tenant: str, po_no: str, version: int, actor: Actor, reason: str, *, now: datetime
 ) -> dict[str, Any]:
@@ -778,6 +798,7 @@ def undo_release(
     if row["capacity_ref"] is not None:
         autopilot_capacity.finish_po_capacity(db, po_no, version, disposition="release", now=now)
     workflow.cancel_order(db, po_no, reason.strip())
+    handed_back = _hand_back_lines(db, po_no, reason.strip())
     with Session(db.connection(), join_transaction_mode="create_savepoint") as writer:
         _drop_open_decisions(writer, po, int(actor.id), reason.strip())
         if row["task_id"]:
@@ -799,6 +820,26 @@ def undo_release(
             case_key=f"autopilot-undo:{po_no}:{version}",
             step="buying",
         )
+    if handed_back:
+        with Session(db.connection(), join_transaction_mode="create_savepoint") as again_db:
+            tasks.create_task(
+                again_db,
+                tenant,
+                kind="source_again",
+                title=f"Source again: {po_no} was undone ({reason.strip()})"[:200],
+                assignee=assignee,
+                sla_hours=workflow._sla_hours(db),
+                actor=actor,
+                email=False,
+                payload={
+                    "po_no": po_no,
+                    "lines": [[n, ln] for n, ln in handed_back],
+                    "rfq_nos": [],
+                    "link": f"#/requisitions/{handed_back[0][0]}",
+                },
+                now=now,
+                case_key=f"source-again:{po_no}",
+            )
     db.execute(
         text("""
         update autopilot_po_release set state = 'undone', undo_actor = :by, undo_reason = :reason,
