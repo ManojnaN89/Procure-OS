@@ -637,9 +637,10 @@ const ReconciliationView = {
     const form = new FormData();
     form.append("file", file, file.name);
     const button = document.getElementById("stmtGo");
-    const { ok, data } = await API.upload(`/api/reconciliation/vendor-statements?${query}`, form, {
-      inputs: [input], buttons: [button], success: false,
+    const send = () => API.upload(`/api/reconciliation/vendor-statements?${query}`, form, {
+      inputs: [input], buttons: [button], success: false, quiet: StatementColumns.needed,
     });
+    const { ok, data } = await StatementColumns.upload(StatementColumns.VENDOR, file, `?supplier=${encodeURIComponent(supplier)}`, send);
     if (!button.isConnected) return;
     if (!ok) {
       const message = FinKit.errorText({ data }, "The statement was not imported.");
@@ -653,7 +654,7 @@ const ReconciliationView = {
     const message = data.already_imported ? "Stored comparison opened" : `${plural(data.results?.length || 0, "statement line")} compared`;
     const result = document.getElementById("stmtImportResult");
     if (result) result.innerHTML = UI.callout("success", "Statement comparison ready",
-      `<p>${this.esc(message)}</p><a href="${href}">Open comparison</a>`);
+      `<p>${this.esc(message)}</p><a href="${href}">Open comparison</a>${StatementColumns.skippedHtml(data)}`);
     UI.actionToast({ outcome: "Statement ready", next: { message }, href });
     this.showStatement(data, button);
     this.loadStatements();

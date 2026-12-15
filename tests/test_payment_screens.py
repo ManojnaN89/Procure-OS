@@ -5,6 +5,7 @@ from typing import Any
 
 from playwright.sync_api import expect
 from sqlalchemy import text
+from test_bank_cooling import MON, WED, _changed, _run_on
 from test_bank_statement import HEAD, _run
 from test_invoices import ledger  # noqa: F401 - fixture
 from test_main_ui import LAPTOP, open_app, sign_in
@@ -12,7 +13,8 @@ from test_orders import _headers, shop  # noqa: F401 - fixture
 from test_payments import _approve, _due_on, _people, _propose, _two_suppliers, client
 from test_receiving import store  # noqa: F401 - fixtures
 from test_sourcing import Outbox, db, outbox  # noqa: F401 - fixtures
-from test_web_shell import URL, browser, server  # noqa: F401 - fixtures
+from test_statement_columns import _xlsx, hdfc_like
+from test_web_shell import URL, browser, no_sideways_scroll, server, shot  # noqa: F401 - fixtures
 
 from p2p.formulas.calendar import pin_today
 from p2p.invoices import runs
@@ -140,3 +142,70 @@ def test_the_import_panel_is_not_offered_to_someone_who_cannot_record_payments(
 
     expect(page.locator(".rec-std-head").get_by_text(run, exact=True)).to_be_visible()
     expect(page.get_by_role("button", name="Import statement", exact=True, include_hidden=True)).to_have_count(0)
+
+
+def test_a_payment_to_an_account_changed_this_week_shows_the_flag_and_finance_ticks_it_with_a_reason(
+    ledger: Any,
+    outbox: Outbox,
+    server: Any,
+    browser: Any,  # noqa: F811
+) -> None:
+    # given a run dated before a changed bank account may be paid, the account entered by someone else
+    _changed(ledger, MON, by="999")
+    run, finance, _ = _run_on(ledger, WED)
+    company_state.move(ledger.info["slug"], "live", actor=audit.SYSTEM, reason="browser test company", path="demo")
+    page = open_app(browser, LAPTOP)
+    sign_in(page, f"fin{ledger.info['sfx']}@x.example")
+    page.goto(f"{URL}/#/payments/{run}")
+
+    # then the payment carries the chip, the date it may be paid from is on hover, and the run page does not scroll sideways
+    chip = page.locator("[title*='Paid from 12 Nov 2026']").filter(has_text="Bank changed 9 Nov").first
+    expect(chip).to_be_visible()
+    expect(page.locator(".callout-warning")).to_contain_text("Not checked yet")
+    assert no_sideways_scroll(page)
+    shot(page, "run-page-bank-changed")
+
+    # when Finance says how the account was checked, then the page shows who checked it and why
+    page.get_by_role("button", name="Verified with supplier", exact=True).click()
+    dialog = page.get_by_role("dialog")
+    dialog.get_by_label("Reason").fill("called the number on file, Ms Rao confirmed")
+    dialog.get_by_role("button", name="Confirm", exact=True).click()
+    expect(page.locator(".callout-info")).to_contain_text(
+        "Checked by A Finance: called the number on file, Ms Rao confirmed"
+    )
+    expect(page.get_by_role("button", name="Verified with supplier", exact=True)).to_have_count(0)
+    assert ledger.execute(text("select bank_check_reason from payment where run_no = :r"), {"r": run}).scalar_one()
+    assert page.problems == []  # type: ignore[attr-defined]
+
+
+def test_a_banks_own_excel_asks_for_its_columns_once_and_then_loads(
+    ledger: Any,
+    outbox: Outbox,
+    server: Any,
+    browser: Any,  # noqa: F811
+) -> None:
+    run, _, pay_no, _, _ = _run(ledger, outbox)
+    company_state.move(ledger.info["slug"], "live", actor=audit.SYSTEM, reason="browser test company", path="demo")
+    page = open_app(browser, LAPTOP)
+    sign_in(page, f"fin{ledger.info['sfx']}@x.example")
+    page.goto(f"{URL}/#/payments/{run}")
+
+    # when the bank's own export is imported, then a table of its columns opens, filled from the proposal
+    page.get_by_label("Bank statement CSV", exact=True).set_input_files(
+        {"name": "statement.xlsx", "mimeType": "application/octet-stream", "buffer": _xlsx(hdfc_like(pay_no))}
+    )
+    page.get_by_role("button", name="Import statement", exact=True).click()
+    dialog = page.get_by_role("dialog")
+    expect(dialog.get_by_role("heading")).to_contain_text("Confirm the columns of this bank account")
+    expect(dialog.get_by_role("cell", name="Withdrawal Amt.", exact=True)).to_be_visible()
+    expect(dialog.get_by_label("Field for Withdrawal Amt.")).to_have_value("debit")
+    shot(page, "statement-columns-dialog")
+
+    # then confirming saves them, the same file is read, the payment is settled and the left out rows are counted
+    dialog.get_by_role("button", name="Confirm columns", exact=True).click()
+    expect(page.locator("#stmtResult")).to_contain_text("1 payment settled")
+    expect(page.locator("[data-skipped-rows] summary")).to_contain_text("rows left out")
+    ledger.rollback()
+    assert ledger.execute(text("select status from payment_run")).scalar_one() == "paid"
+    # the one refusal is the expected 409 that asked for the columns
+    assert [p for p in page.problems if "409" not in p] == []  # type: ignore[attr-defined]

@@ -513,7 +513,7 @@ const FinancePayments = {
         return {
           key: payment.id, values: { supplier: payment.supplier, amount: payment.amount, tax: payment.tds, interest: payment.interest, payby: payment.due_date },
           cells: {
-            supplier: UI.tableText(payment.supplier, "", [payment.supplier, payment.msme ? "Small supplier (MSMED Act)" : ""].filter(Boolean).join(" · ")),
+            supplier: UI.tableText(payment.supplier, "", [payment.supplier, payment.msme ? "Small supplier (MSMED Act)" : ""].filter(Boolean).join(" · ")) + PaymentsView.bankChip(payment),
             invoice: first ? `<span title="Supplier's invoice ${this.esc(first.number || "")}${this.esc(more)}">${PaymentsView.invoiceLink(first.id)}</span>`
               : payment.po_no ? `<span title="Advance on ${this.esc(payment.po_no)}">${PaymentsView.docNo(payment.po_no)}</span>` : PaymentsView.docNo(payment.id),
             payby: payment.due_date ? `<span${late ? ' class="is-late"' : ""}>${this.esc(UI.listDate(payment.due_date))}</span>` : "—",
@@ -653,6 +653,7 @@ const FinancePayments = {
       })}
       ${UI.trailCard({ label: "Payment run progress", steps: this.runSteps(run, returned), status: this.runSentence(run, returned), action })}
       ${P.runTaxHold(run)}
+      ${P.bankChecks(run)}
       ${Object.entries(head.confirm).map(([key, button]) => `<div data-reason-box="${key}" hidden>${UI.decisionBar({ label: "Reason",
         fields: controls.reasons.split("</label>").filter((html) => html.includes(`data-reason-field="${key}"`)).map((html) => html + "</label>").join(""),
         actions: `<button type="button" class="btn btn-sm" data-reason-close>Keep run</button>${button}` })}</div>`).join("")}

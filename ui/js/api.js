@@ -90,17 +90,24 @@ const API = {
     try { data = await res.json(); } catch {}
     return { ok: res.ok, data };
   },
+  async putForm(path, formData) {
+    const res = await Auth.fetch(`${this.base}${path}`, { method: "PUT", body: formData });
+    let data = {};
+    try { data = await res.json(); } catch {}
+    return { ok: res.ok, data };
+  },
   async upload(path, formData, options = {}) {
     const files = [...formData.values()].filter((value) => value instanceof File && value.name);
     return this.uploadFiles(files, () => this.postForm(path, formData), options);
   },
-  async uploadFiles(files, send, { inputs, buttons, success, problem, href } = {}) {
+  async uploadFiles(files, send, { inputs, buttons, success, problem, href, quiet } = {}) {
     const done = UI.uploadProgress(files, { inputs, buttons });
     let result;
     try { result = await send(); }
     catch { result = { ok: false, data: { detail: "Could not reach the server. Try again." } }; }
     finally { done(); }
     if (!files.length) return result;
+    if (quiet?.(result)) return result; // an answer the screen handles itself (like "confirm the columns")
     const names = files.map((file) => file.name).join(", ");
     const detail = result.data?.detail;
     const error = result.ok ? problem?.(result.data) :

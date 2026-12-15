@@ -19,7 +19,7 @@ const SETUP_ACTIONS = [
   '#newRequestBtn', 'a[href="#/requisitions/new"], a[href^="#/requisitions/new?"]',
   '#reqSave', '#reqSubmit', '#submitBtn', '#copyBtn', '#createDraftsBtn', '[data-create-restock]', '[data-reorder-bulk]',
   '#mrpRunBtn', '#mrpReleaseBtn', '#mrpReleaseGo',
-  '#planRun', '#approveRun', '#rejectRun', '#cancelRun', '#makeFile', '[data-file-run]', '#importStmt',
+  '#planRun', '#approveRun', '#rejectRun', '#cancelRun', '#cancelFile', '[data-bank-verify]', '#makeFile', '[data-file-run]', '#importStmt',
   '#openRunAdvance', '[data-run-advance] button[type="submit"]', '[data-payment-form] button[type="submit"]',
   '[data-approve-advance]', '[data-adv-confirm]',
 ].join(", ");

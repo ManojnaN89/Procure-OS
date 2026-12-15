@@ -205,6 +205,23 @@ def test_the_proposal_list_leaves_out_what_the_caller_could_not_decide(env: Env)
     assert client.post(f"/api/admin/proposals/{waiting}/approve", json={}, headers=as_capped).status_code == 403
 
 
+def test_the_decisions_inbox_leaves_out_a_proposal_above_the_callers_limit(env: Env) -> None:
+    # given a proposal of 50,000 and two finance users, one with a limit below it and one above
+    waiting = _propose(env)
+    capped, peer = env.user("Finance"), env.user("Finance")
+    users.set_limit(env.slug, capped, "payment_run", Decimal("10000"))
+    users.set_limit(env.slug, peer, "payment_run", Decimal("1000000"))
+
+    def in_inbox(headers: dict[str, str]) -> set[int]:
+        items = client.get("/api/decisions", headers=headers).json()["items"]
+        return {i["proposal_id"] for i in items if i.get("proposal_id")}
+
+    # when each asks for the inbox, then it holds what the decide route would let them decide, as the list does
+    assert in_inbox(env.auth(peer, "Finance")) == {waiting}
+    assert in_inbox(env.auth(capped, "Finance")) == set()
+    assert {p["id"] for p in client.get("/api/admin/proposals", headers=env.auth(capped, "Finance")).json()} == set()
+
+
 def test_a_proposal_can_be_edited_or_rejected_through_the_api(env: Env) -> None:
     edited, rejected = _propose(env), _propose(env)
 

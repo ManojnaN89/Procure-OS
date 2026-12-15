@@ -8,6 +8,7 @@ with what the decision is, what it is worth, how long it has waited in working d
 
 from datetime import date, datetime
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -20,7 +21,7 @@ from p2p.formulas.words import count
 from p2p.invoices import release
 from p2p.invoices.track import Reader
 from p2p.masters import documents_and_contracts, supplier_status
-from p2p.platform import permissions
+from p2p.platform import permissions, proposals
 from p2p.platform.rows import rows
 from p2p.requests import drafts
 
@@ -216,7 +217,8 @@ def _proposals(db: Session, user_id: int, today: date, cal: BusinessCalendar) ->
     reader = Reader(db, user_id)
     for p in rows(
         db,
-        "select p.id, p.action, p.summary, p.value, p.created_at, p.payload, i.no as invoice_no, "
+        "select p.id, p.action, p.summary, p.value, p.created_at, p.payload, i.no as invoice_no, p.document, "
+        "p.proposed_by_type, p.proposed_by_id, p.proposed_for, p.required_permission, "
         "s.code as supplier_code, coalesce(nullif(s.trade_name, ''), s.legal_name) as supplier_name, "
         "case when p.proposed_by_type = 'user' then coalesce(o.name, u.display_name) else 'an agent' end as asked_by "
         "from proposal p left join org_user o on p.proposed_by_type = 'user' and o.code = p.proposed_by_id "
@@ -244,6 +246,8 @@ def _proposals(db: Session, user_id: int, today: date, cal: BusinessCalendar) ->
                 continue  # the plan waits for the approver the `po` rows named
             if not is_current(db, p["payload"] or {}, today):
                 continue  # its figures moved (a new last price paid): closed when anyone acts on it, never approved
+        if not proposals.may_decide(db, SimpleNamespace(**p), user_id):
+            continue  # the same checks as the proposals list and approving: limit, segregation of duties, the guard
         label, link = PROPOSALS.get(p["action"], ("Review change", "#/decisions"))
         asked_by = p["asked_by"]
         value = p["value"]

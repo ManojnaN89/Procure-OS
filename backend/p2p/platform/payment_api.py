@@ -381,7 +381,7 @@ def get_run(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
                 "fail_reason": payment_rules.bank_return_reason(p["fail_reason"]) if p["fail_reason"] else None,
                 "owner_name": p["owner"],
                 "settled_at": p["settled_at"].isoformat() if p["settled_at"] else None,
-                "bank_changed": _bank_changed(cooling.get(p["no"])),
+                "bank_changed": _bank_changed(db, cooling.get(p["no"])),
                 "invoices": [
                     {
                         "id": a["invoice_no"],
@@ -455,12 +455,20 @@ def get_run(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     }
 
 
-def _bank_changed(flag: dict[str, Any] | None) -> dict[str, Any] | None:
+def _bank_changed(db: Session, flag: dict[str, Any] | None) -> dict[str, Any] | None:
     """The warning on a payment whose bank account changed too recently (see invoices/bank_cooling.py)."""
     if flag is None:
         return None
+    who = (
+        db.execute(
+            text("select display_name from user_profile where cast(user_id as text) = :u"), {"u": flag["checked_by"]}
+        ).scalar()
+        if flag["checked_by"]
+        else None
+    )
     return {
         **{k: flag[k] for k in ("account", "checked", "checked_by", "reason", "wait_days")},
+        "checked_by_name": who,
         "changed_on": flag["changed_on"].isoformat(), "paid_from": flag["paid_from"].isoformat(),
     }  # fmt: skip
 

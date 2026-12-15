@@ -98,6 +98,10 @@ def test_a_flagged_run_cannot_be_approved_or_filed_until_finance_ticks_verified_
     assert entry[0] == str(finance) and "Ms Rao" in entry[1] and entry[2]["account"].startswith("****")
     with pytest.raises(InvoiceError, match="already checked"):
         bank_cooling.mark_verified(ledger, run_no, pay_no, finance, "again")
+    # the run page names who checked it, and why
+    page = client.get(f"/api/payment-runs/{run_no}", headers=_headers(ledger.info["slug"], finance, "Finance")).json()
+    ticked = page["payments"][0]["bank_changed"]
+    assert ticked["checked"] is True and ticked["checked_by_name"] and "Ms Rao" in ticked["reason"]
     _file(ledger, outbox, run_no, finance, approver)
     assert (
         ledger.execute(text("select status from payment_run where no = :r"), {"r": run_no}).scalar_one()
