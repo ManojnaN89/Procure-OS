@@ -125,7 +125,7 @@ def run(ctx) -> Outcome:
         for l in lines:
             if l["description"] not in mail["body"]:
                 problems.append(f"line '{l['description']}' missing")
-        if not mail["reply_to"].startswith(f"po+{no}@"):
+        if not mail["reply_to"].startswith(f"po+{no}+"):
             problems.append("reply address does not carry the order number")
         if problems:
             wrong_amounts.append(f"{no}: {'; '.join(problems)}")
