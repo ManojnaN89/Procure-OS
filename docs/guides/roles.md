@@ -15,7 +15,7 @@ Use **Dashboard** to see the work for your role. Open **Exceptions** when a case
 | Operations | Plan and release shortages, run stock checks, receive, inspect and issue stock. Fix a held invoice when the goods shipped but no receipt is recorded | **Planning**, **Store**, **Receiving** |
 | Finance | Prepare runs, verify supplier bank details and reconcile payments | **Payments**, **Bank lines**, **Budgets and period close** |
 | Payment Preparer | Prepare payment runs and reconcile bank lines. Finance approves | **Payments**, **Bank lines** |
-| Admin | Manage people, policies, automation and the ERP connection | **Configuration**, **Integrations**, **Audit & Jobs** |
+| Admin | Manage people, policies, automation and the ERP connection | **Company setup**, **Users and roles**, **Rules and settings**, **Integrations**, **Audit and jobs** |
 | Supplier | Submit quotes, confirm orders, check payment status and send bank updates for verification | In the supplier portal, open **RFQs**, **Orders**, **Payments**, **Messages** or **Company** |
 
 ## Separate duties
