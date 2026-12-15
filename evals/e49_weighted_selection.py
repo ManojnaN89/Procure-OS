@@ -18,7 +18,7 @@ from decimal import Decimal
 from fractions import Fraction
 
 import lib
-from e39_supplier_selection import BAD, GOOD, Offer, plant, setup
+from e39_supplier_selection import BAD, GOOD, Offer, lapse, plant, setup
 from lib import D, Outcome, pct, rows
 from sqlalchemy import text
 
@@ -125,13 +125,15 @@ def invite_and_quote(db, rfq_no: str, quotes: list[Quote], gst: Decimal, buyer) 
             rfq_no,
             service.QuoteInput(
                 supplier_code=q.supplier,
-                valid_until=lib.TODAY + timedelta(days=q.valid_in),
+                valid_until=lib.TODAY + timedelta(days=max(q.valid_in, 0)),
                 payment_terms_code=q.terms,
                 freight=Decimal(q.freight) / 100,
                 lines=[service.QuoteLineInput(1, Decimal(q.price) / 100, gst, delivery_days=q.days)],
             ),
             buyer,
         )
+        lapse(db, rfq_no, q.supplier, q.valid_in)
+    db.commit()
 
 
 def run(ctx) -> Outcome:  # noqa: C901 - two parts, each step by step

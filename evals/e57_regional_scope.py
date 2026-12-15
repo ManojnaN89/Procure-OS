@@ -25,6 +25,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
+import block1
 import env
 import lib
 from block0b import Checker, Company, dec, dicts, js, on_day, pick, section
@@ -154,9 +155,11 @@ def shown_contract_prices(payload: Any) -> set[tuple[str, Decimal]] | None:
 
 def run(ctx: lib.Ctx) -> Outcome:
     env.forget_tenants("e57")
+    block1.DEMO_AUTOPILOT = False  # written for the person-confirmed flow: the Autopilot of the demo company is off
     try:
         return _run(ctx)
     finally:
+        block1.DEMO_AUTOPILOT = True
         env.forget_tenants("e57")
 
 
@@ -169,7 +172,8 @@ def _run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
     check = Checker(out)
     lib.capture_mail()
     client = TestClient(app)
-    c = Company("apex", "e57", client)
+    c = Company("apex", "e57", client, tiered=True)
+    c.quote_every_buy("U06")
     o = Scope(c)
     discriminating = {"contract lookup": 0, "must-have": 0}
 

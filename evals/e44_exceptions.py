@@ -20,6 +20,7 @@ import invoice_replay
 import lib
 from fastapi.testclient import TestClient
 from lib import D, Outcome
+from p2p.formulas.calendar import business_now
 from replay import insert
 from sqlalchemy import text
 
@@ -46,6 +47,7 @@ SEE = {  # the kind: permissions that let a role see it (the screen's specificat
     "return_outcome": {"po.create"},
     "held_stock": {"stock.view", "stock.quality"},
     "tds_to_confirm": {"tds.confirm", "payment.view"},
+    "msme_deadline": {"invoice.view", "payment.view"},  # whoever reads the books or the payments sees a small supplier's deadline
 }
 SUPPLIER_ACT = {"rfq": "rfq.create", "ack": "po.send", "late": "po.create"}
 
@@ -128,7 +130,7 @@ def oracle(db: Any, today: date) -> dict[tuple[str, str], dict[str, Any]]:
     # block 10 (spec 10.1): the bills without an order waiting past their 18 working hours, and an invoice mail whose
     # sender failed authentication (that one at once)
     profile = {r["user_id"]: r["display_name"] for r in q("select user_id, display_name from user_profile")}
-    now = datetime.now(IST)
+    now = business_now()
     for t in q(
         "select id, kind, assignee, payload, due_at, created_at from task "
         "where kind in ('invoice_authorise', 'invoice_approve', 'invoice_sender_check') "
@@ -162,7 +164,7 @@ def oracle(db: Any, today: date) -> dict[tuple[str, str], dict[str, Any]]:
             else u["status"]
         )
         if state == "pending":
-            owner, act = "Purchase manager", "grn.unordered_approve"
+            owner, act = "Approver", "grn.unordered_approve"  # the company's approver role (four-role Apex: the Manager)
         elif state == "approved":
             owner, act = "Buyer", "po.create"
         elif state == "rejected" or (
@@ -178,6 +180,18 @@ def oracle(db: Any, today: date) -> dict[tuple[str, str], dict[str, Any]]:
             "act": act,
             "since": u["received_on"],
             "reason": u["reason"],
+        }
+
+    # small suppliers' invoices past their MSMED Act deadline or within `msme_warn_days` of it: Finance plans the payment
+    # (the deadline's own rules are E168's; here the screen must show exactly those the reconciliation lists)
+    from p2p.invoices import reconciliation
+
+    warn = int(q("select value from org_setting where key = 'msme_warn_days'")[0]["value"] or 7) if q(
+        "select 1 from org_setting where key = 'msme_warn_days'"
+    ) else 7
+    for r in reconciliation.msme_due(db, today, warn):
+        want[("msme_deadline", str(r["invoice"]))] = {
+            "owner": "Finance", "act": "payment.propose", "since": min(r["deadline"], today),
         }
 
     for h in q(
@@ -382,7 +396,7 @@ def _plant(world: Any, client: TestClient, out: Outcome) -> dict[str, str]:
         text("insert into request (no, requester, ship_to_location, type, channel, status, total_value) values ('E44-REQ', :r, :l, 'service', 'form', 'closed', 5000)"),
         {"r": requester, "l": template_po["ship_to_location"]},
     )  # fmt: skip
-    insert(db, "po", {k: v for k, v in template_po.items() if v is not None}, {"no": "E44-PO", "status": "sent", "sent_at": datetime.now(IST), "acknowledged_at": None})  # fmt: skip
+    insert(db, "po", {k: v for k, v in template_po.items() if v is not None}, {"no": "E44-PO", "status": "sent", "sent_at": business_now(), "acknowledged_at": None})  # fmt: skip
     insert(
         db, "po_line", {k: v for k, v in template_line.items() if v is not None},
         {"po_no": "E44-PO", "line_no": 1, "request_no": "E44-REQ", "request_line_no": 1, "item_code": "E44-SVC", "qty": 1,
@@ -495,9 +509,9 @@ def _plant(world: Any, client: TestClient, out: Outcome) -> dict[str, str]:
                 "k": kind,
                 "t": title,
                 "a": world.org_logins["U07"],
-                "due": datetime.now(IST) - timedelta(days=2),
+                "due": business_now() - timedelta(days=2),
                 "p": '{"invoice_no": "E44-BILL", "person": "U07", "calendar_location": "PLT-CKN"}',
-                "created": datetime.now(IST) - timedelta(days=3),
+                "created": business_now() - timedelta(days=3),
             },
         )
     db.execute(
@@ -508,9 +522,9 @@ def _plant(world: Any, client: TestClient, out: Outcome) -> dict[str, str]:
         ),
         {
             "a": world.logins["AP"],
-            "due": datetime.now(IST) + timedelta(days=1),
+            "due": business_now() + timedelta(days=1),
             "p": '{"email_id": 999999, "from": "billing@sahyadrinetlink.example"}',
-            "created": datetime.now(IST),
+            "created": business_now(),
         },
     )  # fmt: skip
     db.commit()

@@ -249,23 +249,6 @@ def pct(part: float, whole: float) -> float:
     return round(100 * part / whole, 2) if whole else 100.0
 
 
-def _run_code(db: Session, run: str, uid: int) -> str | None:
-    """The one-time code a small company's run needs whatever its value (one finance person signs): asked for, and read
-    from the mail it sends. None when the run needs none."""
-    from p2p.invoices import runs
-
-    if not runs.needs_signoff_code(db, dict(db.execute(text("select * from payment_run where no = :r"), {"r": run}).mappings().one())):
-        return None
-    box, saved = Outbox(), mail.send_email
-    mail.send_email = box.send_email  # type: ignore[assignment]
-    try:
-        runs.send_code(db, run, uid)
-        db.commit()
-    finally:
-        mail.send_email = saved  # type: ignore[assignment]
-    return next((str(m["body"]).split("code is ")[1][:6] for m in reversed(box.sent) if "code is" in str(m.get("body"))), None)
-
-
 def approve_run(world: World, run: str) -> None:
     """Approve a run at every step by the person its rule names, with the code setting raised (the evals have no mailbox)."""
     from p2p.invoices import runs
@@ -290,7 +273,7 @@ def approve_run(world: World, run: str) -> None:
             if step is None:
                 break
             uid = world.org_login(str(step["approver"]))
-            runs.approve_step(db, run, uid, _run_code(db, run, uid))
+            runs.approve_step(db, run, uid, run_code(db, run, uid))
             db.commit()
         if db.execute(text("select status from payment_run where no = :r"), {"r": run}).scalar_one() != "approved":
             raise AssertionError(f"{run} was not approved by the people its rule names")
@@ -299,6 +282,23 @@ def approve_run(world: World, run: str) -> None:
         if single is not None:
             db.execute(text("update org_setting set value = :v where key = 'payment_run_single_signer'"), {"v": single})
         db.commit()
+
+
+def run_code(db: Session, run: str, user_id: int) -> str | None:
+    """The one-time code a run's step asks for (always, with the single-signer setting): asked for as the person would,
+    and read from the mail it would send, without disturbing a mail box the eval has captured."""
+    from p2p.invoices import runs
+
+    row = db.execute(text("select * from payment_run where no = :r"), {"r": run}).mappings().one()
+    if not runs.needs_signoff_code(db, dict(row)):
+        return None
+    mine, kept = Outbox(), mail.send_email
+    mail.send_email = mine.send_email  # type: ignore[assignment]
+    try:
+        runs.send_code(db, run, user_id)
+    finally:
+        mail.send_email = kept  # type: ignore[assignment]
+    return str(mine.sent[-1]["body"]).split("code is ")[1][:6]
 
 
 def confirm_tds(world: World) -> int:

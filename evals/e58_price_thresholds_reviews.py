@@ -28,6 +28,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from fractions import Fraction
 from typing import Any
 
+import block1
 import env
 import lib
 from block0b import Checker, Company, cli, dec, dicts, js, listed, on_day, pick, section
@@ -115,9 +116,11 @@ def counting(bm: dict[str, str], day: date, rule: Rule, region: str, convertible
 
 def run(ctx: lib.Ctx) -> Outcome:
     env.forget_tenants("e58")
+    block1.DEMO_AUTOPILOT = False  # written for the person-confirmed flow: the Autopilot of the demo company is off
     try:
         return _run(ctx)
     finally:
+        block1.DEMO_AUTOPILOT = True
         env.forget_tenants("e58")
 
 
@@ -310,7 +313,7 @@ def _run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
         )
 
     # ================= Apex: rupee and saving tests, evidence age, region, expiry, a new version =================
-    c = Company("apex", "e58", client)
+    c = Company("apex", "e58", client, tiered=True)
     rules = rule_rows(c)
     rule = rules[1]
     same_rule(c, rules)
@@ -467,14 +470,11 @@ def _run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
     out.metrics["threshold changes refused"] = bad
     check(all(v == 422 for v in bad.values()), f"bad threshold changes: {bad}, expected 422 each")
     r = put({"values": vals, "effective_from": TOMORROW.isoformat()})
-    pid = pick(js(r), "proposal_id")
-    check(r.status_code == 202 and pid, f"a threshold change answered {r.status_code} {r.text[:150]}")
-    if pid:
-        check(c.approve("U06", int(pid)).status_code == 403, "the administrator approved their own threshold change")
-        check(
-            c.approve("U10", int(pid)).status_code == 200,
-            "the second administrator could not approve the threshold change",
-        )
+    # one administrator's change applies at once since D60: a new version from its date, no second administrator
+    check(
+        r.status_code == 200 and pick(js(r), "status") == "applied" and pick(js(r), "version") == 2,
+        f"a threshold change answered {r.status_code} {r.text[:150]}",
+    )
     review_run(c)
     today_v = {r[1] for r in evaluations(c, "RM-01")[-1:]}
     review_run(c, TOMORROW)

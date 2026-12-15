@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from test_sourcing import PASSWORD, _headers, _price, _request, db  # noqa: F401 - db is the fixture
 
 from p2p.main import app
-from p2p.platform import users
+from p2p.platform import tenants, users
 from p2p.receiving.quality_steps import LineCheck
 from p2p.requests.request_page import item_progress
 
@@ -299,3 +299,28 @@ def test_the_request_record_counts_its_orders_with_an_invoice_and_paid(db: Sessi
     # when the record is read, the trail has one order and nothing invoiced or paid
     detail = client.get(f"/api/requisitions/{no}", headers=headers).json()
     assert detail["invoicing"] == {"pos": 1, "entered": 0, "paid": 0}
+
+
+def test_a_buyer_who_sources_by_hand_starts_the_daily_jobs(db: Session) -> None:
+    # given a company where the buyer chooses when to source, and an approved request
+    db.execute(
+        text("insert into org_setting (key, value, description) values ('auto_source_requests', 'false', 'test')")
+    )
+    db.commit()
+    headers = _buyer(db)
+    _price(db, "S1", "A", "100")
+    no = _request(db, "R-JOBS", [("A", "1", None, "C1")])
+    slug = db.info["slug"]
+
+    def queued() -> set[str]:
+        with tenants.control_engine().connect() as conn:
+            rows = conn.execute(text("select kind from job where tenant_slug = :t"), {"t": slug})
+            return {r[0] for r in rows}
+
+    assert "prospect_lapse_daily" not in queued()
+
+    # when the buyer sources it
+    assert client.post(f"/api/requisitions/{no}/source", headers=headers).status_code == 200
+
+    # then the daily jobs that keep themselves going have started (reminders, reviews, the lapse of conditional awards)
+    assert {"price_review_daily", "prospect_lapse_daily", "consolidation_expire_daily"} <= queued()

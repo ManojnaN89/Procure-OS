@@ -73,12 +73,14 @@ class SecondAdmin:
 def source_reads(key: str) -> set[str]:
     """Which settings table(s) the platform's own code reads this key from, found by reading the source."""
     found: set[str] = set()
+    in_files: list[str] = []  # the files that name the key, for a key read through a constant or a defaults table
     for path in BACKEND.rglob("*.py"):
         if path.name in ("setup_api.py",) or "migrations" in path.parts:
             continue
         body = path.read_text(encoding="utf-8")
         if key not in body:
             continue
+        in_files.append(body)
         for m in re.finditer(re.escape(key), body):
             line_start = body.rfind("\n", 0, m.start()) + 1
             window = body[max(0, line_start - 200) : m.end() + 160]
@@ -95,6 +97,10 @@ def source_reads(key: str) -> set[str]:
             if re.search(
                 r"settings\.(value|number)\(", window
             ):  # platform/settings.py: the org's value, else the app's
+                found |= {"org", "app"}
+    if not found:  # `ITEMS = "mrp_guard_items"` or a defaults table: a file that names the key and reads settings reads it
+        for body in in_files:
+            if re.search(r"org_setting|app_setting|\bsettings\.\w+\(", body):
                 found |= {"org", "app"}
     return found
 
@@ -200,9 +206,16 @@ def run(ctx) -> Outcome:
                 "{items} {reference} {",
                 "{items} {reference} " + "y" * 4100,
             ]
+        elif kind == "list" and key == "public_mail_domains":  # a comma-separated list of domains, not of plain words
+            good = ["mail.example,mail2.example"]
+            bad = ["", ",,", "two words", "nodot", "a@b.example"]
         elif kind == "list":  # a comma-separated list of plain words (e.g. the accepted bank verification methods)
-            good = ["cancelled_cheque,bank_letter"]
+            good = ["cancelled_cheque,bank_letter" if p["value"] != "cancelled_cheque,bank_letter" else "cancelled_cheque"]
             bad = ["", ",,", "two words", "cheque;letter"]
+        elif kind == "email" and key == "replenishment_owner":  # an active company user who may manage stock
+            owner = world.emails["Store"] if p["value"] != world.emails["Store"] else world.emails["Buyer"]
+            good = [owner]
+            bad = ["not an address", "a@b", "nobody@eval-co.example"]
         elif kind == "email":  # an address, or empty for none; the two mailboxes must differ, so each gets its own
             mine = f"{key.split('_')[0]}@eval-co.example"
             good = [mine if p["value"] != mine else f"other.{mine}"]
@@ -212,12 +225,18 @@ def run(ctx) -> Outcome:
             bad = ["two words", "a@b.example", "-mx.example", "mx..example"]
         else:
             lo, hi = p["min"], p["max"]
+            # a setting may have no upper limit (the last-price look-back days, the negotiation values): a large
+            # number is then accepted, and nothing above it is refused
+            top = hi if hi is not None else 1000000
             edge = [
                 str(int(lo)) if kind == "int" else format(Decimal(str(lo)), "f"),
-                str(int(hi)) if kind == "int" else format(Decimal(str(hi)), "f"),
+                str(int(top)) if kind == "int" else format(Decimal(str(top)), "f"),
             ]
-            good = [e for e in edge if e != p["value"]][:2]
-            bad = [str(lo - 1), str(hi + 1), "abc", "NaN", "Infinity", ""] + (["1.5"] if kind == "int" else [])
+            has = Decimal(str(p["value"])) if str(p["value"]).strip() else None  # empty: no value yet
+            good = [e for e in edge if Decimal(e) != has][:2]  # a value it already has changes nothing
+            bad = [str(Decimal(str(lo)) - 1), "abc", "NaN", "Infinity", ""] + (["1.5"] if kind == "int" else [])
+            if hi is not None:
+                bad.append(str(Decimal(str(hi)) + 1))
             if p["default"] == "":  # empty means "none" for this setting (e.g. the AI cost cap, AI foundation spec 2.7)
                 bad.remove("")
         for value in bad:
@@ -255,7 +274,11 @@ def run(ctx) -> Outcome:
                     "select old_value->>'value', new_value->>'value', reason, by_user from setup_change where area = 'policy' and key = :k order by id desc limit 1"
                 ),
                 {"k": key},
-            ).one()
+            ).first()
+            if row is None:
+                logged_wrong += 1
+                findings.append(f"{key}={value!r}: accepted ({r.status_code}) but no policy change was written to the history")
+                continue
             expected_old = next((v for v in db_before.values() if v is not None), p["default"])
             audit_ok = db.execute(
                 text(
@@ -302,6 +325,9 @@ def run(ctx) -> Outcome:
 
     # 4. tolerances: edges, categories, and an update replaces rather than duplicates
     tol_problems = 0
+    latest_start = max(
+        db.execute(text("select max(effective_from) from tolerance_version")).scalar_one(), business_today()
+    )
     for t in spec["tolerances"]:
         for value, ok in (
             ("0", True),
@@ -311,12 +337,13 @@ def run(ctx) -> Outcome:
         ) + ((("100.01", False),) if t["max"] == 100 else ()):
             r = client.put(
                 f"{SETUP}/tolerances/{t['key']}",
-                json={"category": "ANY", "value": value, "reason": "edge"},
+                # a new version cannot start before the latest one (the dataset schedules one for later)
+                json={"category": "ANY", "value": value, "reason": "edge", "effective_from": str(latest_start)},
                 headers=admin,
             )
             if (r.status_code == 200) != ok:
                 tol_problems += 1
-                findings.append(f"tolerance {t['key']}={value} answered {r.status_code}")
+                findings.append(f"tolerance {t['key']}={value} answered {r.status_code} {r.text[:120]}")
         db.rollback()
         rows = db.execute(
             # one row per tolerance in each version (task 3.2 keeps every version)
@@ -419,7 +446,7 @@ def run(ctx) -> Outcome:
     db.rollback()
     now = {r[0] for r in db.execute(text("select action from role_permission where role = 'Admin'"))}
     # block 0d (tenant 0080): an administrator may load the old system's open documents at cutover (company.cutover)
-    allowed = ("admin.", "audit.", "company.cutover")
+    allowed = ("admin.", "audit.", "company.cutover", "sod.review_manager")  # the Admin reviews the Manager's duty overlaps
     if any(not a.startswith(allowed) and not a.endswith(".view") for a in now) or not set(ADMIN_ACTIONS) <= now:
         admin_gain += 1
         findings.append(f"Admin now holds {sorted(now)}")
@@ -473,7 +500,7 @@ def run(ctx) -> Outcome:
             headers=admin,
         )
         db.rollback()
-        if r.status_code != 201:
+        if r.status_code not in (200, 201):  # applied at once since D60
             chain_problems += 1
             findings.append(f"a valid new version of {rule['rule_code']} was refused: {r.text[:120]}")
             continue
@@ -484,6 +511,22 @@ def run(ctx) -> Outcome:
         else:
             same_day = approval_rules.find_rule(db, rule["document"], value, today)
             next_day = approval_rules.find_rule(db, rule["document"], value, tomorrow)
+        if old.code != rule["rule_code"] or next_day.code != rule["rule_code"]:
+            # rows of one table may overlap at this value (the order rows differ by more than value): the lookup then
+            # returns another row, so the new version is read from its own row
+            version, chain_text, start = db.execute(
+                text(
+                    "select version, approver_chain, effective_from from approval_rule where rule_code = :c "
+                    "order by version desc limit 1"
+                ),
+                {"c": rule["rule_code"]},
+            ).one()
+            if chain_text != ">".join(chain) or start != tomorrow or version <= 1:
+                chain_problems += 1
+                findings.append(f"{rule['rule_code']}: the new version is {version} {chain_text!r} from {start}, not {chain} from {tomorrow}")
+            if snapshot("approval_rule") == before:
+                chain_problems += 1
+            continue
         if (same_day.code, same_day.version, same_day.roles) != (old.code, old.version, old.roles):
             chain_problems += 1
             findings.append(f"{rule['rule_code']}: today's decision changed after a version that starts tomorrow")
@@ -591,6 +634,6 @@ def run(ctx) -> Outcome:
     out.metrics["self-lockout refused"] = removed == 409 and deactivated == 409
 
     if findings:
-        out.find("high", f"{len(findings)} problem(s); first: {findings[0]}")
+        out.find("high", f"{len(findings)} problem(s); first: {' | '.join(findings[:40])}")
         out.notes.extend(findings[:12])
     return out

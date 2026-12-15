@@ -1140,15 +1140,14 @@ class Co3(s2.Co):
                 owned.execute(text("update org_setting set value = '999999999.00' where key = 'payment_run_otp_above'"))
                 owned.commit()
             try:
-                # the run waits for the person its rule names for the day (Finance alone in November, then the Manager
-                # above Rs 5,00,000): the top approver first, else Finance
-                for approver in (self.director(), self.finance()):
-                    approved = self.call(approver, "POST", f"/api/payment-runs/{run}/approve", {"code": None})
-                    if approved.status_code == 409 and "one-time code" in approved.text:  # asked for, read from the mail
-                        approved = self.call(approver, "POST", f"/api/payment-runs/{run}/approve",
-                                             {"code": self._emailed_code(approver, run)})  # fmt: skip
-                    if approved.status_code == 200:
+                for _ in range(4):  # each step by the person the run's rule names, with the code emailed to them
+                    step = self.q("select approver from payment_run_approval where run_no = :r and approved_by is null "
+                                  "order by step limit 1", r=run)  # fmt: skip
+                    if not step:
                         break
+                    who = str(step[0][0])
+                    self.call(who, "POST", f"/api/payment-runs/{run}/approve",
+                              {"code": lib.run_code(self.db, run, self.user_id(who))})  # fmt: skip
             finally:
                 with lib.owner_session(self.slug) as owned:
                     owned.execute(text("update org_setting set value = '0.00' where key = 'payment_run_otp_above'"))

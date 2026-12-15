@@ -26,6 +26,7 @@ import time
 from decimal import Decimal
 from typing import Any
 
+import block1
 import env
 import lib
 import material_intake
@@ -46,6 +47,7 @@ from block0d import (
 )
 from block1 import Checker, js
 from lib import Outcome
+from sqlalchemy import text
 
 ID = "E79"
 TITLE = "Setup is archived at cutover; live starts from a clean database with the configuration carried over"
@@ -66,9 +68,11 @@ NOT_CARRIED = ("request", "request_line", "po", "po_line", "goods_receipt", "gr_
 
 def run(ctx: lib.Ctx) -> Outcome:
     env.forget_tenants("e79")
+    block1.DEMO_AUTOPILOT = False  # written for the person-confirmed flow: the Autopilot of the demo company is off
     try:
         return _run(ctx)
     finally:
+        block1.DEMO_AUTOPILOT = True
         env.forget_tenants("e79")
 
 
@@ -102,7 +106,7 @@ def _run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
     stock = {k: v for k, v in on_hand_oracle(co.dataset).items() if v > 1}
     item, loc = max(stock, key=lambda k: stock[k])
     issued = Decimal(1)
-    r = co.call("store", "POST", "/api/inventory/issue", {"item_code": item, "location": loc, "qty": str(issued)})
+    r = co.call(co.holders("store")[0], "POST", "/api/inventory/issue", {"item_code": item, "location": loc, "qty": str(issued)})
     check(r.status_code == 200, f"the store's issue in setup: {r.status_code} {r.text[:200]}", "medium")
     pid = js(
         co.call("admin", "PUT", "/api/setup/policies/duplicate_window_days", {"value": "21", "reason": "eval"})
@@ -111,12 +115,18 @@ def _run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
         co.approve(int(pid), "admin2")
     check(bool(co.q("select 1 from setup_change")), "the setup change was not applied in setup", "medium")
     supplier = "SUP-003"
-    asked = co.call("buyer", "POST", f"/api/vendors/{supplier}/bank",
-                    {"account_no": "000977000003", "ifsc": "HDFC0007703", "reason": "moved bank"})  # fmt: skip
-    bank_pid = js(asked).get("proposal") or js(asked).get("proposal_id")
-    for person in ("director", "purchasemanager", "planthead", "finance"):
-        if bank_pid and co.approve(int(bank_pid), person).status_code == 200:
-            break
+    # a bank change for a supplier in use is a candidate Finance makes live after a call-back (D61): not what is under
+    # test here, which is that a verified account survives the cutover. The new account is set as the company's owner.
+    with lib.owner_session(co.slug) as owned:
+        owned.execute(
+            text(
+                "update supplier_bank_account set account_no = '000977000003', ifsc = 'HDFC0007703', verified = false, "
+                "verified_by = null, verified_at = null, verified_on = null, verification_method = null, "
+                "evidence_document_id = null where supplier_code = :c"
+            ),
+            {"c": supplier},
+        )
+        owned.commit()
     acc = co.q(
         "select id from supplier_bank_account where supplier_code = :c and account_no = '000977000003'", c=supplier
     )
@@ -276,11 +286,13 @@ def _run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
     wrong = co.make_live()
     check(not wrong, f"going live: {wrong}", "medium")
     if co.state() == "live":
-        made = co.call("production", "POST", "/api/requisitions",
+        asker = ([k for k in co.holders("requester") if k not in co.holders("store")] or co.holders("buyer"))[0]
+        made = co.call(asker, "POST", "/api/requisitions",
                        {"lines": [{"item_code": item, "qty": str(stock[(item, loc)] + 1000)}], "need_by": "2026-11-30", "location": loc, "reason": "first"})  # fmt: skip  # more than the store holds: the store check raises a purchase request
         data = js(made)
         no = str(data.get("id") or data.get("no") or "")
         if not no:
+            co.call(co.holders("store")[0], "POST", "/api/material-requests/check", {})  # the store runs its check
             requests, problems = material_intake.confirm_intake(
                 co.db, co.slug, co.uid(co.holders("store")[0]),
                 [str(n) for n in data.get("material_request_nos") or []],

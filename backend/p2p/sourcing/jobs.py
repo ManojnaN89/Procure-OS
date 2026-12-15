@@ -38,10 +38,16 @@ def _run(ctx: worker.JobContext) -> None:
             # not approved (any more) or gone: nothing to do, and trying again later would not change that
             db.rollback()
             log.info("sourcing skipped for %s: %s", ctx.payload.get("request_no"), exc)
-    reminders.schedule(ctx.tenant)  # the daily reminder job keeps itself going once it has started
-    schedule_reviews(ctx.tenant)  # so do the strategic review detectors
-    schedule_expiry(ctx.tenant)  # and the daily lapse of consolidation proposals
-    cost_recipe_jobs.schedule(ctx.tenant)  # and the daily look at the cost drivers of open RFQs
+    start_daily_jobs(ctx.tenant)
+
+
+def start_daily_jobs(tenant: str) -> None:
+    """Sourcing has started: the daily jobs begin, and each keeps itself going. Also called when a buyer sources an
+    approved request by hand, which is how a company that does not source by itself starts them."""
+    reminders.schedule(tenant)  # the daily reminder job
+    schedule_reviews(tenant)  # the strategic review detectors and the lapse of conditional awards
+    schedule_expiry(tenant)  # the daily lapse of consolidation proposals
+    cost_recipe_jobs.schedule(tenant)  # the daily look at the cost drivers of open RFQs
 
 
 @worker.register("award_note")

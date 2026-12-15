@@ -5,24 +5,23 @@ For each demo profile (Apex Pumps, then Brightwave) a fresh company is made in s
 as the platform team and the company's own people would: readiness in setup; a short test flow (a request approved and
 ordered on a contract price, received and invoiced); `p2p.cli company cutover` (the test documents only in the archive);
 the cutover import of `cutover/` (for Apex with one goods supplier's purchases this year raised to Rs 50,00,000.00 in
-`supplier_ytd.csv`, so the tax at source threshold is already behind it); the stock history import; go-live by two
-administrators (first refused while a control change waits: 422 with the blocker); then the first live flow: a request
+`supplier_ytd.csv`, so the tax at source threshold is already behind it); the stock history import; go-live by one
+administrator, applied at once (first refused while a legacy control change waits: 422 with the blocker); then the first live flow: a request
 approved, ordered, received, invoiced and matched, and a payment run that takes the cutover invoices, approved by the
 person the `payment_run` rule names (never the proposer). Tax at source on each cutover invoice in the run follows an
 oracle written from the plan's numbers (section 194Q: 0.1% of what goes above Rs 50,00,000 in the financial year,
 counting the old system's purchases this year), stock history imports are refused after go-live, and a plain demo reset
 of both profiles still works and ends live with one `setup -> live` move by the system.
 
-Mutations: (1) go-live allowed with a readiness blocker (`readiness.check` made to say every check passed: the waiting
-control change no longer stops the go-live); (2) the year to date ignored (an oracle that starts the supplier from zero
+Mutation: the year to date ignored (an oracle that starts the supplier from zero
 gives no tax on the planted supplier, which the platform must not match).
 """
 
-import dataclasses
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+import block1
 import env
 import lib
 from block0d import (
@@ -38,7 +37,6 @@ from block0d import (
     master,
     money,
     moves,
-    patched,
     tenant_database,
     test_flow,
     write_csv,
@@ -61,9 +59,11 @@ FY = "2026-27"
 
 def run(ctx: lib.Ctx) -> Outcome:
     env.forget_tenants("e83")
+    block1.DEMO_AUTOPILOT = False  # written for the person-confirmed flow: the Autopilot of the demo company is off
     try:
         return _run(ctx)
     finally:
+        block1.DEMO_AUTOPILOT = True
         env.forget_tenants("e83")
 
 
@@ -131,36 +131,20 @@ def _walk(co: Company, check: Checker, out: Outcome) -> dict[str, Any]:  # noqa:
     code, said = co.cli("import", "stock", co.slug, str(co.dataset))
     check(code == 0, f"{name}: the stock history import in cutover exit {code}: {said[-200:]}")
 
-    # go-live: refused while a control change waits; then a mutation; then for real
-    from p2p.platform import readiness
-
-    waiting = js(
-        co.call("admin", "PUT", "/api/setup/policies/combine_window_days", {"value": "9", "reason": "eval"})
-    ).get("proposal_id")
+    # go-live: refused while a control change waits (a legacy maker-checker row, planted: since D60 no new one is made),
+    # then for real, by one administrator at once (the go-live is applied, not proposed)
+    waiting = _plant_waiting_change(co)
     blocked = co.go_live()
     check(blocked.status_code == 422 and "pending_changes" in (js(blocked).get("blockers") or []),
           f"{name}: go-live with a waiting control change: {blocked.status_code} {blocked.text[:200]}")  # fmt: skip
-    with patched(readiness, "check", _all_ready(readiness.check)) as n:
-        let_through = co.go_live()
-    m1 = (
-        "not applied"
-        if not n
-        else ("caught" if let_through.status_code == 202 else "NOT caught (the go-live still refused)")
-    )
-    seen["mutation: go-live with a readiness blocker"] = m1
-    if m1 != "caught":
-        out.find("high" if m1.startswith("NOT") else "low", f"{name}: mutation 'go-live with a blocker': {m1}")
-    if let_through.status_code == 202 and js(let_through).get("proposal_id"):
-        co.reject(int(js(let_through)["proposal_id"]), "admin2")
-    if waiting:
-        co.reject(int(waiting), "admin2")
+    seen["mutation: go-live with a readiness blocker"] = "not applied (a go-live applies at once and cannot be undone)"
+    with lib.owner_session(co.slug) as owned:
+        owned.execute(text("update proposal set status = 'rejected' where id = :i"), {"i": waiting})
+        owned.commit()
     asked = co.go_live()
-    pid = js(asked).get("proposal_id")
-    check(asked.status_code == 202 and bool(pid), f"{name}: go-live once ready: {asked.status_code} {asked.text[:200]}")
-    if pid:
-        check(co.approve(int(pid), "admin").status_code == 403, f"{name}: the proposer approved the go-live")
-        check(co.approve(int(pid), "admin2").status_code == 200, f"{name}: the second administrator could not approve")
-    check(co.state() == "live", f"{name}: the company is {co.state()} after the approved go-live")
+    check(asked.status_code == 200 and js(asked).get("state") == "live",
+          f"{name}: go-live once ready: {asked.status_code} {asked.text[:200]}")  # fmt: skip
+    check(co.state() == "live", f"{name}: the company is {co.state()} after the go-live")
     if co.state() != "live":
         return seen
 
@@ -185,33 +169,28 @@ def _walk(co: Company, check: Checker, out: Outcome) -> dict[str, Any]:  # noqa:
     return seen
 
 
+def _plant_waiting_change(co: Company) -> int:
+    """A control change left waiting by the retired maker-checker route (D-22): the readiness check still stops a go-live
+    on one. The product no longer makes them, so the row is written as the company's owner."""
+    from p2p.platform import setting_changes
+
+    with lib.owner_session(co.slug) as owned:
+        pid = owned.execute(
+            text(
+                "insert into proposal (action, summary, payload, proposed_by_type, proposed_by_id, risk, "
+                "required_permission) values (:a, 'E83: a change waiting', cast(:p as jsonb), 'user', '1', 'medium', "
+                "'admin.settings') returning id"
+            ),
+            {"a": setting_changes.ACTION, "p": '{"area": "policy", "key": "combine_window_days"}'},
+        ).scalar_one()
+        owned.commit()
+    return int(pid)
+
+
 def _archives(co: Company) -> list[dict[str, Any]]:
     from block0d import control
 
     return control("select a.* from tenant_archive a join tenant t on t.id = a.tenant_id where t.slug = :s", s=co.slug)
-
-
-def _all_ready(real: Any) -> Any:
-    """readiness.check that reports every check passed (the mutation of 'go-live with a blocker')."""
-
-    def fake(*a: Any, **k: Any) -> Any:
-        res = real(*a, **k)
-        checks = [
-            dataclasses.replace(c, ok=True, problems=[]) if dataclasses.is_dataclass(c) else c for c in res.checks
-        ]
-        for c in checks:
-            if not dataclasses.is_dataclass(c):
-                c.ok = True
-        try:
-            return dataclasses.replace(res, checks=checks, ready=True)
-        except (TypeError, ValueError):
-            try:
-                return dataclasses.replace(res, checks=checks)
-            except (TypeError, ValueError):
-                res.ready = True
-                return res
-
-    return fake
 
 
 def _goods_suppliers(co: Company) -> set[str]:
@@ -263,7 +242,7 @@ def _payment_run(co: Company, check: Checker, out: Outcome, seen: dict[str, Any]
     if waiting:
         tds.confirm(co.db, waiting, co.uid(finance))
         co.db.commit()
-    r = co.call(finance, "POST", "/api/payment-runs", {"run_date": lib.TODAY.isoformat(), "window_days": 120})
+    r = co.call(finance, "POST", "/api/payment-runs", {"run_date": lib.TODAY.isoformat(), "window_days": 60})
     body = js(r)
     run_no = body.get("run") or body.get("no") or body.get("id")
     check(r.status_code == 200 and bool(run_no), f"{name}: the payment run: {r.status_code} {r.text[:200]}")
@@ -283,6 +262,10 @@ def _payment_run(co: Company, check: Checker, out: Outcome, seen: dict[str, Any]
     src = co.q("select source, value from approver_role where role = :r", r=role)
     designation = src[0]["value"] if src and src[0]["source"] == "designation" else None
     approver = co.by_designation(designation) if designation else None
+    step = co.q("select approver from payment_run_approval where run_no = :r and approved_by is null order by step limit 1",
+                r=run_no)  # fmt: skip
+    if step:  # the person the run's own first step names
+        approver = co.login_of(step[0]["approver"])
     # a run is decided on its page (block 12), step by step by the people its rule names; the eval has no mailbox, so the
     # code limit is raised for the decision
     check(bool(approver), f"{name}: nobody holds the designation {designation} the payment run rule names")
@@ -297,11 +280,18 @@ def _payment_run(co: Company, check: Checker, out: Outcome, seen: dict[str, Any]
         try:
             refused = co.call(finance, "POST", f"/api/payment-runs/{run_no}/approve", {})
             check(refused.status_code >= 400, f"{name}: the proposer approved the payment run")
-            done = co.call(approver, "POST", f"/api/payment-runs/{run_no}/approve", {})
-            check(
-                done.status_code == 200,
-                f"{name}: {approver} could not approve the run: {done.status_code} {done.text[:200]}",
-            )
+            for _ in range(4):  # every step of the run by the person the rule names (a company may have two)
+                step = co.q("select approver from payment_run_approval where run_no = :r and approved_by is null "
+                            "order by step limit 1", r=run_no)  # fmt: skip
+                if not step:
+                    break
+                approver = co.login_of(step[0]["approver"])
+                done = co.call(approver, "POST", f"/api/payment-runs/{run_no}/approve",
+                               {"code": lib.run_code(co.db, run_no, co.uid(approver))})  # fmt: skip
+                check(
+                    done.status_code == 200,
+                    f"{name}: {approver} could not approve the run: {done.status_code} {done.text[:200]}",
+                )
         finally:
             co.db.execute(text("update org_setting set value = '0.00' where key = 'payment_run_otp_above'"))
             co.db.commit()

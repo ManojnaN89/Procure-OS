@@ -21,10 +21,11 @@ Three broken rules (identity check by the inviter allowed; an unchecked quote co
 award) must each be told apart from the right one by the cases.
 """
 
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
+import block1
 import env
 import lib
 from block0b import REFUSED, Checker, Company, add_working, dicts, holidays, js, on_day, open_days, pick
@@ -40,7 +41,7 @@ REQUIREMENT = (
     "its quotation-count rule; another company sees none of it"
 )
 
-BUYER, PROD, PLANT_HEAD, PM, DIRECTOR, ADMIN, ADMIN2 = "U03", "U01", "U07", "U08", "U09", "U06", "U10"
+BUYER, PROD, PLANT_HEAD, PM, DIRECTOR, ADMIN, ADMIN2 = "U03", "U01", "U07", "U08", "U09", "U06", "U06"  # one administrator (D60)
 AWARD_DAY = date(2026, 11, 25)  # a Wednesday; no holiday in the ten working days after it in any reference list
 
 
@@ -147,9 +148,11 @@ def counts(
 
 def run(ctx: lib.Ctx) -> Outcome:
     env.forget_tenants("e56")
+    block1.DEMO_AUTOPILOT = False  # written for the person-confirmed flow: the Autopilot of the demo company is off
     try:
         return _run(ctx)
     finally:
+        block1.DEMO_AUTOPILOT = True
         env.forget_tenants("e56")
 
 
@@ -162,7 +165,8 @@ def _run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
     check = Checker(out)
     lib.capture_mail()
     client = TestClient(app)
-    c = Company("apex", "e56", client)
+    c = Company("apex", "e56", client, tiered=True)
+    c.quote_every_buy(ADMIN)
     o = Suppliers(c)
     state: dict[str, dict[str, Any]] = {}  # what the oracle knows of each prospect as the eval goes
     mutations: dict[str, bool] = {}
@@ -524,14 +528,16 @@ def _run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
             out.notes.append(
                 "SUP-008's profile lists no document ids to cite as proof; the spec does not say how a proof file is referenced"
             )
-        r = c.call(PLANT_HEAD, "POST", url, good)
+        # the director checks the identity: the plant head, whom the company names to activate a supplier, may not be
+        # who checked it, and the purchase manager invited it
+        r = c.call(DIRECTOR, "POST", url, good)
         body = js(r)
         check(
             r.status_code == 200 and pick(body, "method") == method and pick(body, "checked_by"),
-            f"the plant head's identity check: {r.status_code} {r.text[:200]}",
+            f"the director's identity check: {r.status_code} {r.text[:200]}",
         )
         check(
-            c.call(PLANT_HEAD, "POST", url, good).status_code == 409,
+            c.call(DIRECTOR, "POST", url, good).status_code == 409,
             "a second identity check was not refused (409)",
             "medium",
         )
@@ -571,7 +577,7 @@ def _run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
             if not d.get("verified"):
                 c.call(PLANT_HEAD, "POST", f"/api/vendors/SUP-008/documents/{d['id']}/verify", {})
         r = c.call(
-            BUYER,
+            PLANT_HEAD,  # the company's supplier activation role (setting: the Manager) asks; the director approves
             "POST",
             "/api/vendors/SUP-008/status",
             {"to": "active", "reason": "E56: identity checked, documents verified"},
@@ -583,13 +589,15 @@ def _run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
             # spec silent on the proposal's payload keys: supplier_code, code or supplier
             if pick(p["payload"], "supplier_code", "code", "supplier") == "SUP-008"
         ]
-        check(bool(waiting) or pid, f"activating SUP-008 made no proposal: {r.status_code} {r.text[:150]}")
+        # the company's activation role (the Manager) activates at once, a second person having checked the identity
+        applied = r.status_code == 200 and pick(js(r), "status") == "active"
+        check(bool(waiting) or pid or applied, f"activating SUP-008 made no proposal and did not apply: {r.status_code} {r.text[:150]}")
         for p in waiting:
-            c.approve(DIRECTOR, p["id"])
+            c.approve(PM, p["id"])
         c.work()
         check(
             c.one("select status from supplier where code = 'SUP-008'") == "active",
-            "SUP-008 is not active after the director's approval",
+            "SUP-008 is not active after the purchase manager's approval",
         )
         made_po = c.one("select count(*) from po where supplier_code = 'SUP-008'")
         bank = c.one("select count(*) from supplier_bank_account where supplier_code = 'SUP-008'")
@@ -628,8 +636,9 @@ def _run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
 
     # ---- 7. the conditional award lapses on the tenth working day, not the ninth (R10, T-Q1-5, T-Q1-8) ----------------
     # spec section 1: "working days" use the company calendar (`reference.calendar_for`): Monday to Friday and the
-    # central closed holidays (not a location's own week or its state's list)
-    days, closed = open_days("Mon-Fri"), holidays("")
+    # central closed holidays (not a location's own week or its state's list), as the company holds them
+    days = open_days("Mon-Fri")
+    closed = {r[0] for r in c.q("select holiday_date from ref_holiday where kind = 'closed' and scope = 'central'")}
     day9, day10 = add_working(AWARD_DAY, o.days - 1, days, closed), add_working(AWARD_DAY, o.days, days, closed)
     out.metrics["award day, day before the deadline, deadline"] = f"{AWARD_DAY}, {day9}, {day10}"
     lapse_rfq = ""
@@ -675,18 +684,30 @@ def _run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
         def noon(day: date) -> datetime:
             return datetime.combine(day, time(12, 0), tzinfo=ZoneInfo("Asia/Kolkata"))
 
+        def daily_on(day: date) -> None:
+            """The worker's daily job as at noon that day: its own clock is later than every day of this walk, so the
+            queued job is brought back to the morning of the day first."""
+            from block0d import control_write
+
+            control_write(
+                "update job set run_at = :a where tenant_slug = :t and kind = 'prospect_lapse_daily' and status = 'queued'",
+                a=noon(day) - timedelta(hours=3), t=c.slug,
+            )
+            c.work(now=noon(day))
+
         with on_day(day9):
-            c.work(now=noon(day9))
+            daily_on(day9)
         lapsed9 = [a for a in awards(lapse_rfq) if a[2] is not None]
         check(not lapsed9 and not lapse_tasks(), f"the award lapsed on {day9}, working day {o.days - 1}: {lapsed9}")
         with on_day(day10):
-            c.work(now=noon(day10))
+            daily_on(day10)
         rows_ = awards(lapse_rfq)
         tasks = lapse_tasks()
         out.metrics["deadline: awards, buyer tasks"] = f"{rows_}, {[(t[0]) for t in tasks]}"
         check(
             any(s == clean[2] and lapsed is not None for s, _, lapsed in rows_),
-            f"the conditional award did not lapse on {day10}, working day {o.days}: {rows_}",
+            f"the conditional award did not lapse on {day10}, working day {o.days}: {rows_}; jobs "
+            f"{__import__('block0d').control('select kind, status, run_at, last_error from job where tenant_slug = :s and kind like :k', s=c.slug, k='prospect%')}",
         )
         check(
             len(tasks) == 1 and int(tasks[0][0]) == buyer_id,
@@ -782,15 +803,23 @@ def _run(ctx: lib.Ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
         before_pos = at_block
         req6 = c.request(PROD, "RM-03", "20", "PLT-CKN")
         c.work()
+        waiting = [n for n, s in c.q("select no, status from po where supplier_code = 'SUP-001'")
+                   if n not in before_pos and s in ("draft", "submitted")]  # fmt: skip
+        for po_no in waiting:  # a new order waits for its approver, who tries to issue it to the blocked supplier
+            c.approve_po(po_no)
+        c.work()
         new = c.q("select no, status from po where supplier_code = 'SUP-001'")
         issued = [(n, s) for n, s in new if n not in before_pos and s in ("approved", "sent", "acknowledged")]
         out.metrics["contract line for blocked SUP-001: orders issued, refusals audited"] = (
             f"{issued}, {len(c.audit('po.issue_refused')) - refused_before}"
         )
         check(not issued, f"an order was issued to blocked SUP-001 ({req6}): {issued}")
+        # a blocked supplier's contract is no longer used for a new request (it goes to quotation, no order is made);
+        # an order that was made and then refused to issue is audited
+        attempted = [n for n, _ in new if n not in before_pos]
         check(
-            len(c.audit("po.issue_refused")) > refused_before,
-            "an order refused for an inactive supplier left no po.issue_refused audit row",
+            len(c.audit("po.issue_refused")) > refused_before or not attempted,
+            f"an order made for an inactive supplier and refused left no po.issue_refused audit row: {attempted}",
             "medium",
         )
 
