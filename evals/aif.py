@@ -382,7 +382,7 @@ def ingest(co: Any, raw: bytes) -> int | None:
 
 def admins(co: Any) -> tuple[str, str]:
     found = co.holders("admin")
-    return found[0], found[1]
+    return found[0], found[-1]  # one administrator applies a change at once (D60); a company with two names both
 
 
 def listing(co: Any, by: str | None = None) -> tuple[int, dict[str, dict[str, Any]], dict[str, Any]]:
@@ -657,5 +657,4 @@ def recommended_run(co: Any, capability: str, maker: str) -> tuple[Waiting, int 
 
 
 def count_stock(co: Any, n: int, item: str = "RM-01", loc: str = "PLT-CKN") -> Any:
-    return co.call(co.role("store"), "POST", "/api/inventory/count",
-                   {"item_code": item, "location": loc, "counted_qty": str(n), "reason": "eval: new figures"})  # fmt: skip
+    return co.count_stock(item, loc, n, "eval: new figures")

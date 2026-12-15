@@ -11,12 +11,12 @@ Scenarios:
   two administrators) the job sets nothing aside and buys nothing but queues the next run; set true, the job at 05:30 on
   6 Nov gives block 1's A0 (Rs 72,930 / 2,09,700 / 3,69,490) as requests left as drafts, audits `store_check.run`, queues
   the next run at 05:30 India time the next day; a second run changes nothing (one more `store_check.run` row only).
-- E1 (on T1: MO-1's castings late): 30 arrive on 8 Dec, the buyer closes the balance: the pegged short-close is high
-  risk and waits for the purchase manager (block 13 R1.3); after that person approves, MO-1 30 set aside and a new
-  request for MO-1 RM-01 20 (Rs 13,000) made by the event, no button.
-- PO cancel (on T1): the buyer cancels the castings order: the event buys MO-1's 50 again (Rs 32,500).
-- T1's late promise: the acknowledgement alone (no button, no job) flags MO-1's castings at risk and opens the case.
-- E2 (A0): the director rejects MO-2's request: no new request from the event or the job; its lines show
+- E1 (on T1: PRO-CKN-2627-00001's castings late): 30 arrive on 8 Dec, the buyer closes the balance: the pegged short-close is high
+  risk and waits for the purchase manager (block 13 R1.3); after that person approves, PRO-CKN-2627-00001 30 set aside and a new
+  request for PRO-CKN-2627-00001 RM-01 20 (Rs 13,000) made by the event, no button.
+- PO cancel (on T1): the buyer cancels the castings order: the event buys PRO-CKN-2627-00001's 50 again (Rs 32,500).
+- T1's late promise: the acknowledgement alone (no button, no job) flags PRO-CKN-2627-00001's castings at risk and opens the case.
+- E2 (A0): the director rejects PRO-CKN-2627-00002's request: no new request from the event or the job; its lines show
   `last_rejected`; Run store check raises it again (Rs 2,09,700).
 Each ends with a tenant check. Mutations: no store check after a short-close; the job re-raising a rejected request.
 """
@@ -102,7 +102,7 @@ def _job(check: b.Checker, co: s2.Co) -> None:
           f"{co.setting('store_check_submit')}, the 22 Nov default is off", "medium")  # fmt: skip
     # off: nothing happens, the next run is still queued
     asked, approved = co.policy("auto_store_check", "false")
-    check(asked.status_code == 202 and approved is not None and approved.status_code == 200, f"auto_store_check off "
+    check(co.took_effect(asked, approved), f"auto_store_check off "
           f"answered {asked.status_code} / {getattr(approved, 'status_code', None)}")  # fmt: skip
     before = co.snapshot2()
     runs = co.audit_count("store_check.run")
@@ -116,7 +116,7 @@ def _job(check: b.Checker, co: s2.Co) -> None:
         f"job with auto_store_check off: {len(queued)} store_check job(s) queued, expected the next run",
     )
     asked, approved = co.policy("auto_store_check", "true")
-    check(asked.status_code == 202 and approved is not None and approved.status_code == 200, "auto_store_check on "
+    check(co.took_effect(asked, approved), "auto_store_check on "
           "was not applied")  # fmt: skip
     # on: the job at 05:30 gives A0, as drafts
     before = co.requests_now()
@@ -161,13 +161,13 @@ def _job(check: b.Checker, co: s2.Co) -> None:
 
 
 def _t1(check: b.Checker, co: s2.Co) -> tuple[s2.Stock, str | None, int]:
-    """T1 (spec 9.3): A0, MO-1's request approved, bought, the castings order sent, promised for 8 Dec."""
+    """T1 (spec 9.3): A0, PRO-CKN-2627-00001's request approved, bought, the castings order sent, promised for 8 Dec."""
     st, _ = s2.start2(co, check)
-    for no in co.request_of("MO-1"):
+    for no in co.request_of("PRO-CKN-2627-00001"):
         co.approve(no)
     co.source()
     st.mark_buyer(co.with_buyer())
-    found = co.po_of("MO-1", "RM-01")
+    found = co.po_of("PRO-CKN-2627-00001", "RM-01")
     if not check(found is not None, "T1: no castings order after sourcing"):
         return st, None, 0
     po, line = found
@@ -177,11 +177,11 @@ def _t1(check: b.Checker, co: s2.Co) -> tuple[s2.Stock, str | None, int]:
     check(r.status_code == 200, f"T1: the acknowledgement answered {r.status_code}: {r.text[:200]}")
     co.confirm_checks()
     st.today = ACK_DAY
-    st.promise("MO-1", "RM-01", date(2026, 12, 8))
+    st.promise("PRO-CKN-2627-00001", "RM-01", date(2026, 12, 8))
     st.store_check({("RM-01", CKN)}, automatic=True)
     # the late promise alone (no button, no job) evaluates: at risk and one case
-    got = co.api_lines().get(("MO-1", "RM-01"), {})
-    check(b.dec(got.get("at_risk_qty")) == 50, f"T1 promise: MO-1 RM-01 at risk {got.get('at_risk_qty')} right after "
+    got = co.api_lines().get(("PRO-CKN-2627-00001", "RM-01"), {})
+    check(b.dec(got.get("at_risk_qty")) == 50, f"T1 promise: PRO-CKN-2627-00001 RM-01 at risk {got.get('at_risk_qty')} right after "
           "the acknowledgement, expected 50 (the event evaluates)")  # fmt: skip
     check(len(co.risks()) == tasks + 1, "T1 promise: the acknowledgement did not open the late-supply case by itself")
     return st, po, line
@@ -196,7 +196,7 @@ def _e1(out: Outcome, check: b.Checker, co: s2.Co) -> None:
     r = co.receive(po, line, "30", arrive)
     check(r.status_code == 200, f"E1: receiving 30 answered {r.status_code}: {r.text[:200]}")
     st.today = arrive
-    st.arrive("MO-1", "RM-01", Decimal(30))
+    st.arrive("PRO-CKN-2627-00001", "RM-01", Decimal(30))
     quiet = s2.copy_state(st, s2.Wrong(no_event=True))
     before = co.requests_now()
     with b.on_day(arrive):
@@ -213,9 +213,9 @@ def _e1(out: Outcome, check: b.Checker, co: s2.Co) -> None:
     check(r.status_code == 200, f"E1: the purchase manager approving the short-close answered {r.status_code}: "
           f"{r.text[:200]}")  # fmt: skip
     co.confirm_checks()
-    made = st.drop_order("MO-1", "RM-01")
-    quiet.drop_order("MO-1", "RM-01")
-    check(made == {("MO-1", "RM-01"): Decimal(20)}, f"E1: the oracle buys {made}, spec MO-1 RM-01 20 (self-check)",
+    made = st.drop_order("PRO-CKN-2627-00001", "RM-01")
+    quiet.drop_order("PRO-CKN-2627-00001", "RM-01")
+    check(made == {("PRO-CKN-2627-00001", "RM-01"): Decimal(20)}, f"E1: the oracle buys {made}, spec PRO-CKN-2627-00001 RM-01 20 (self-check)",
           "medium")  # fmt: skip
     s2.mutation(check, out, "no store check after a short-close", s2.told(st.observe2(), quiet.observe2()))
     new = co.requests_now() - before
@@ -230,7 +230,7 @@ def _e1(out: Outcome, check: b.Checker, co: s2.Co) -> None:
         if head.get("status") == "submitted":
             check(co.approver_of(hit[0]) == co.designation("Plant Head"), f"E1: the request waits for "
                   f"{co.approver_of(hit[0])}, expected the plant head")  # fmt: skip
-        check(hit[0] in co.mr_requests("MO-1"), f"E1: request {hit[0]} is not linked to MO-1's material request")
+        check(hit[0] in co.mr_requests("PRO-CKN-2627-00001"), f"E1: request {hit[0]} is not linked to PRO-CKN-2627-00001's material request")
     with b.on_day(arrive):
         s2.agree2(check, "E1", st, co, fields=("need", "reserved", "issued", "short"))
         s2.truth_check(check, co, "E1-short-close", [co.observe2()], None, items={"RM-01"})
@@ -247,23 +247,27 @@ def _cancel(check: b.Checker, co: s2.Co) -> None:
                     {"reason": "Supplier cannot cast this month", "reorder": False})  # fmt: skip
     check(r.status_code == 200, f"PO cancel: answered {r.status_code}: {r.text[:200]}")
     co.confirm_checks()
-    made = st.drop_order("MO-1", "RM-01")
-    check(made == {("MO-1", "RM-01"): Decimal(50)}, f"PO cancel: the oracle buys {made} (self-check)", "medium")
+    made = st.drop_order("PRO-CKN-2627-00001", "RM-01")
+    check(made == {("PRO-CKN-2627-00001", "RM-01"): Decimal(50)}, f"PO cancel: the oracle buys {made} (self-check)", "medium")
     new = co.requests_now() - before
     lines = {n: co.request_lines(n) for n in new}
     rm01 = sum((x.get("RM-01", b.Z) for x in lines.values()), b.Z)
-    check(rm01 == 50, f"PO cancel: the event bought {lines}, expected MO-1's 50 castings again (Rs 32,500)")
+    check(rm01 == 50, f"PO cancel: the event bought {lines}, expected PRO-CKN-2627-00001's 50 castings again (Rs 32,500)")
     with b.on_day(ACK_DAY):
         s2.agree2(check, "PO cancel", st, co, fields=("need", "reserved", "issued", "short", "at_risk"),
-                  only=[("MO-1", "RM-01")])  # fmt: skip
+                  only=[("PRO-CKN-2627-00001", "RM-01")])  # fmt: skip
     open_ = [c for c in co.risks() if c["po_no"] == po and c["closed_at"] is None]
     check(not open_, f"PO cancel: the late-supply case on the cancelled order is still open: {open_}", "medium")
 
 
 def _e2(out: Outcome, check: b.Checker, co: s2.Co) -> None:
     s2.scenario_known(check, co, "E2-rejected")
+    # Apex's own requests from the system need no approval (owner, 9 Dec), so there is nothing to reject: this case is a
+    # company that asks for it, switched on before the store check raises the shortfall request
+    asked, approved = co.policy("system_requests_need_approval", "true")
+    check(co.took_effect(asked, approved), f"E2: asking approval of the system's requests answered {asked.status_code}")
     st, _ = s2.start2(co, check)
-    mo2 = co.request_of("MO-2")
+    mo2 = co.request_of("PRO-CKN-2627-00002")
     director = co.designation("Director")
     before = co.requests_now()
     for no in mo2:
@@ -272,7 +276,7 @@ def _e2(out: Outcome, check: b.Checker, co: s2.Co) -> None:
             check(submitted.status_code == 200, f"E2: submitting {no} answered {submitted.status_code}: {submitted.text[:200]}")
         r = co.call(director, "POST", f"/api/requisitions/{no}/reject", {"reason": "Demand plan to be reviewed"})
         check(r.status_code == 200, f"E2: the director rejecting {no} answered {r.status_code}: {r.text[:200]}")
-    st.reject("MO-2")
+    st.reject("PRO-CKN-2627-00002")
     co.confirm_checks()
     rebuy = s2.copy_state(st, s2.Wrong(rebuy_rejected=True))
     co.run_job(lib.TODAY)
@@ -281,25 +285,25 @@ def _e2(out: Outcome, check: b.Checker, co: s2.Co) -> None:
     rebuy.store_check(None, automatic=True)
     s2.mutation(check, out, "the job re-raising a rejected request", s2.told(st.observe2(), rebuy.observe2()))
     new = co.requests_now() - before
-    mo2_new = [n for n in new if n in co.mr_requests("MO-2")]
-    check(not mo2_new, f"E2: the rejection event or the job bought MO-2 again: {mo2_new}")
-    lines = {k: v for k, v in co.api_lines().items() if k[0] == "MO-2"}
-    # spec 4.5: last_rejected is the request number or null; only a line some request bought for can have one (MO-2's
+    mo2_new = [n for n in new if n in co.mr_requests("PRO-CKN-2627-00002")]
+    check(not mo2_new, f"E2: the rejection event or the job bought PRO-CKN-2627-00002 again: {mo2_new}")
+    lines = {k: v for k, v in co.api_lines().items() if k[0] == "PRO-CKN-2627-00002"}
+    # spec 4.5: last_rejected is the request number or null; only a line some request bought for can have one (PRO-CKN-2627-00002's
     # terminal boxes and paint were covered by stock and never requested, so theirs is null)
     flagged = {k[1]: v.get("last_rejected") for k, v in lines.items() if v.get("requests")}
     unbought = {k[1]: v.get("last_rejected") for k, v in lines.items() if not v.get("requests")}
-    check(bool(flagged) and all(v in mo2 for v in flagged.values()), f"E2: MO-2's lines last_rejected {flagged}, "
+    check(bool(flagged) and all(v in mo2 for v in flagged.values()), f"E2: PRO-CKN-2627-00002's lines last_rejected {flagged}, "
           f"expected {mo2}")  # fmt: skip
-    check(all(v is None for v in unbought.values()), f"E2: MO-2's lines never requested show last_rejected {unbought}")
+    check(all(v is None for v in unbought.values()), f"E2: PRO-CKN-2627-00002's lines never requested show last_rejected {unbought}")
     s2.agree2(check, "E2 after the job", st, co, fields=("need", "reserved", "issued", "short"))
     # the button: a person chose to buy again
     before = co.requests_now()
     r = co.store_check()
     check(r.status_code == 200, f"E2: Run store check answered {r.status_code}")
     made = st.store_check(None)
-    new = [n for n in co.requests_now() - before if n in co.mr_requests("MO-2")]
+    new = [n for n in co.requests_now() - before if n in co.mr_requests("PRO-CKN-2627-00002")]
     got = sum((co.request_head(n).get("total", b.Z) for n in new), b.Z)
-    want = b.money(sum((q * st.price(i) for (m, i), q in made.items() if m == "MO-2"), b.Z))
+    want = b.money(sum((q * st.price(i) for (m, i), q in made.items() if m == "PRO-CKN-2627-00002"), b.Z))
     check(want == Decimal("209700"), f"E2: the oracle re-raises Rs {want}, spec 2,09,700 (self-check)", "medium")
     check(len(new) == 1 and b.money(got) == want, f"E2: the button made {new} worth {got}, expected one request worth "
           f"{want}")  # fmt: skip

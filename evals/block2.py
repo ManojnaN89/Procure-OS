@@ -384,8 +384,21 @@ class Co(b.Company):
         return self.holders(name)[0]
 
     def designation(self, words: str) -> str:
-        """The person whose designation holds these words (Plant Head, Director, Chief Financial Officer)."""
-        return next(c for c, u in sorted(self.people.items()) if words.lower() in (u.get("designation") or "").lower())
+        """The person whose designation holds these words (Plant Head, Director, Chief Financial Officer). The four-role
+        Apex has one Manager where it had a plant head, a purchase manager and a director: he stands in for them."""
+        found = [c for c, u in sorted(self.people.items()) if words.lower() in (u.get("designation") or "").lower()]
+        return found[0] if found else next(c for c, u in sorted(self.people.items()) if u.get("designation") == "Manager")
+
+    def count_stock(self, item: str, loc: str, qty: Any, reason: str = "eval: a count") -> Any:
+        """A count by the store. A count that differs needs a second person, since the one who counted cannot approve it:
+        the four-role Apex has the Manager (who holds material.manage) decide it. Returns the count's own answer."""
+        r = self.call(self.role("store"), "POST", "/api/inventory/count",
+                      {"item_code": item, "location": loc, "counted_qty": str(qty), "reason": reason})  # fmt: skip
+        body = js(r) if r.status_code == 200 else {}
+        if body.get("status") == "pending" and body.get("proposal_id") is not None:
+            self.call(self.holders("approver")[0], "POST", f"/api/inventory/count-proposals/{body['proposal_id']}/decide",
+                      {"decision": "approve", "note": "eval: the second person"})  # fmt: skip
+        return r
 
     def manager_chain(self, code: str) -> list[str]:
         out, seen = [], {code}
@@ -610,7 +623,8 @@ class Co(b.Company):
             line.update(qty_rejected=str(rejected), reject_reason="eval: damaged at the gate")
         with b.on_day(on):
             return self.call(self.role("store"), "POST", f"/api/purchase-orders/{no}/receive",
-                             {"lines": [line], "challan": f"DC-EVAL-{no[-5:]}-{qty}"})  # fmt: skip
+                             {"lines": [line], "challan": f"DC-EVAL-{no[-5:]}-{qty}",
+                              "sod_reason": "Operations raised and receives its own goods"})  # fmt: skip
 
     # ---- changes of the company's controls (D-22, retired by D60: one administrator applies at once) ----
     def d22(self, path: str, body: dict[str, Any], method: str = "PUT") -> tuple[Any, Any]:

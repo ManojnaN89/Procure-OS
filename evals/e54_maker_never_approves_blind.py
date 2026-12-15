@@ -17,6 +17,7 @@ role change: the purchase manager and the director also buy, the buyer is also a
 the maker rule and not a missing permission).
 """
 
+import dataclasses
 import re
 import tempfile
 from contextlib import ExitStack
@@ -29,6 +30,7 @@ from typing import Any
 import env
 import lib
 import material_intake
+import tiers
 import yaml
 from lib import Outcome
 
@@ -171,6 +173,7 @@ def _run(ctx: Any, cleanup: ExitStack) -> Outcome:
     from fastapi.testclient import TestClient
     from p2p.main import app
     from p2p.platform import demo, routing, users, worker
+    from sqlalchemy import text
     from sqlalchemy.orm import Session
 
     out = Outcome(True)
@@ -180,9 +183,18 @@ def _run(ctx: Any, cleanup: ExitStack) -> Outcome:
     folder = Path(tempfile.mkdtemp(prefix="e54_"))
     dataset, credentials = folder / "dataset", folder / "credentials"
     slug = env.slug("e54")
-    demo.reset_company(
-        demo.company("apex"), dataset, credentials=credentials, slug=slug
+    # Apex has one Manager above the buyer, so nobody is left to go up to when a maker is that Manager: the cases run on
+    # Apex with a purchase manager and a director and the earlier three bands (tiers.py; the rules are data)
+    apex = demo.company("apex")
+    demo.ensure_dataset(dataset, apex)
+    tiers.patch(dataset)
+    apex = dataclasses.replace(
+        apex,
+        approver_roles=[*apex.approver_roles, *tiers.CHAIN_ROLES],
+        # written for the person-confirmed flow: the Autopilot policy is published off, so it plans none of the demand
+        data={**apex.data, "autopilot_policy": {**apex.data["autopilot_policy"], "enabled": False}},
     )
+    demo.reset_company(apex, dataset, credentials=credentials, slug=slug)
     db = Session(routing.engine_for(slug))
     cleanup.callback(db.close)
     profile = yaml.safe_load(
@@ -190,6 +202,9 @@ def _run(ctx: Any, cleanup: ExitStack) -> Outcome:
             encoding="utf-8"
         )
     )
+    profile["approver_roles"] = [
+        *profile["approver_roles"], *map(list, tiers.CHAIN_ROLES), ["plant_head", "location_head", None]
+    ]
     oracle = Oracle(dataset, profile)
     cases: list[Case] = []
     checks = 0
@@ -211,7 +226,8 @@ def _run(ctx: Any, cleanup: ExitStack) -> Outcome:
     name_of = {c: u["name"] for c, u in oracle.people.items()}
     code_of_name = {u["name"]: c for c, u in oracle.people.items()}
     tokens: dict[str, dict[str, str]] = {}
-    PROD, BUYER, ADMIN, ADMIN2 = "U01", "U03", "U06", "U10"
+    PROD, BUYER, ADMIN, ADMIN2 = "U01", "U03", "U06", "U06"
+    MANAGER = "U07"  # the one Manager above the buyer (the purchase manager and the director are added by tiers.py)
     PLANT_HEAD = oracle.person("plant_head")
     PM, DIRECTOR = oracle.person("purchase_manager"), oracle.person("director")
 
@@ -333,9 +349,35 @@ def _run(ctx: Any, cleanup: ExitStack) -> Outcome:
             check(False, f"E54: the intake answered {made.status_code}: {made.text[:200]}")
             return ""
         mr_nos = [str(n) for n in data.get("material_request_nos") or []]
-        requests, problems = material_intake.confirm_intake(
-            db, slug, int(users.user_id_by_email(slug, "store@apexpumps.example") or 0), mr_nos
-        )
+        # the four-role Apex: Operations asks and keeps the store, the Manager confirms a typed demand the need check holds
+        db.rollback()
+        held = db.execute(
+            text(
+                "select id, source_revision from autopilot_demand_line where source_kind = 'manual' and status = 'held' "
+                "order by id"
+            )
+        ).all()
+        written: set[str] = set()
+        for line_id, revision in held:
+            for _ in range(2):  # the first answer may say the figures changed: read the new check and confirm
+                r = call(
+                    MANAGER, "POST", f"/api/demand-lines/{line_id}/need-decision",
+                    {"revision": revision, "decision": "confirm", "reason": "Needed, as the case says"}, expect=None,
+                )  # fmt: skip
+                if r.status_code != 409 or "figures have changed" not in r.text:
+                    break
+                db.rollback()
+                revision = db.execute(
+                    text("select source_revision from autopilot_demand_line where id = :i"), {"i": line_id}
+                ).scalar_one()
+            written |= set(r.json().get("request_nos") or [])
+        if len(written) == 1:
+            requests, problems = sorted(written), []
+        else:
+            call(PROD, "POST", "/api/material-requests/check", {}, expect=None)
+            requests, problems = material_intake.confirm_intake(
+                db, slug, int(users.user_id_by_email(slug, "operations@apexpumps.example") or 0), mr_nos
+            )
         no = requests[0] if len(requests) == 1 else ""
         if problems or not no:
             check(False, f"E54: the store confirmation raised {requests}: {problems}")
@@ -371,8 +413,13 @@ def _run(ctx: Any, cleanup: ExitStack) -> Outcome:
             or {}
         )
 
-    def rfq_of(no: str) -> str:
+    def source_it(no: str) -> None:
+        # Apex's buyer chooses when an approved request is bought (auto_source_requests is off)
+        call(BUYER, "POST", f"/api/requisitions/{no}/source", expect=None)
         work()
+
+    def rfq_of(no: str) -> str:
+        source_it(no)
         rfq = str(line_source(no).get("rfq_no"))
         for p in pending("rfq.send"):
             if p["payload"].get("rfq_no") == rfq:
@@ -435,7 +482,8 @@ def _run(ctx: Any, cleanup: ExitStack) -> Outcome:
         return str(line_source(no).get("po_no") or "")
 
     def po(no: str) -> dict[str, Any]:
-        return dict(call(ADMIN, "GET", f"/api/purchase-orders/{no}").json())
+        # read as the Manager: the administrator no longer reads an order's amounts
+        return dict(call(MANAGER, "GET", f"/api/purchase-orders/{no}").json())
 
     def state(no: str) -> tuple[Any, ...]:
         d = po(no)
@@ -673,7 +721,7 @@ def _run(ctx: Any, cleanup: ExitStack) -> Outcome:
 
     # ---- C6: the purchase manager changes the buying route to a direct buy; the plant head agrees (a checker) --------
     req6 = request("RM-10", "2000")
-    work()
+    source_it(req6)
     r = call(
         PM,
         "POST",
@@ -1033,12 +1081,18 @@ def _run(ctx: Any, cleanup: ExitStack) -> Outcome:
 
     def supplier_rise(no: str, new_price: str) -> int | None:
         sent_before = len(box.sent)
-        call(BUYER, "POST", f"/api/purchase-orders/{no}/send")
+        if po(no)["status"] == "approved":  # an order the system already sent (the gate is automatic) has its mail
+            call(BUYER, "POST", f"/api/purchase-orders/{no}/send")
         links = [
             m
             for mail in box.sent[sent_before:]
             for m in re.findall(r"/supplier/[A-Za-z0-9_.\-]+", mail["body"])
-        ]
+        ] or [
+            m
+            for mail in box.sent
+            if no in f"{mail.get('subject', '')} {mail['body']}"
+            for m in re.findall(r"/supplier/[A-Za-z0-9_.\-]+", mail["body"])
+        ][-1:]
         if not check(
             bool(links), f"{no}: the order email carries no supplier link", "medium"
         ):
@@ -1094,7 +1148,7 @@ def _run(ctx: Any, cleanup: ExitStack) -> Outcome:
         po=po3,
     )
     cases.append(c12)
-    if po3 and po(po3)["status"] == "approved":
+    if po3 and po(po3)["status"] in ("approved", "sent"):
         old = price_of(po3)
         change = supplier_rise(po3, str(money(Decimal(old) * Decimal("1.05"))))
         answer = decided.get(po3)
@@ -1176,7 +1230,7 @@ def _run(ctx: Any, cleanup: ExitStack) -> Outcome:
         po=po1,
     )
     cases.append(c13)
-    if po1 and po(po1)["status"] == "approved":
+    if po1 and po(po1)["status"] in ("approved", "sent"):
         old = price_of(po1)
         new = str(money(Decimal(old) * Decimal("1.01")))
         change = supplier_rise(po1, new)
@@ -1234,7 +1288,7 @@ def _run(ctx: Any, cleanup: ExitStack) -> Outcome:
 
     # ---- C14: a contract line within the touchless limits: the policy approves, no person -----------------------------
     req14 = request("RM-03", "100")
-    work()
+    source_it(req14)
     po14 = str(line_source(req14).get("po_no") or "")
     contract_price = next(
         lib.D(p["price"])

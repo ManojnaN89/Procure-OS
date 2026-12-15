@@ -719,6 +719,8 @@ def tenant_check(
 ) -> None:
     """Spec 10.2: the other company gets 404 (or, when it has a document of the same number, its own) and sees no mail."""
     by = other.login("buyer")
+    # the mail up to here: once the other company's own worker runs below, its own task mails (its stock levels) follow
+    until = len(mine.box.sent)
     for no in [x for x in rfqs if x]:
         r = other.call(by, "GET", f"/api/rfqs/{no}")
         ours = {str(x["item_code"]) for x in mine.rfq_lines(no)}
@@ -760,7 +762,7 @@ def tenant_check(
             )
     to_other = [
         m
-        for m in mine.mails(since)
+        for m in mine.box.sent[since:until]
         if str(m.get("to", "")).lower().endswith("@" + other.domain)
     ]
     check(not to_other, f"tenant check: {len(to_other)} mail(s) went to {other.name} while only {mine.name} acted: "

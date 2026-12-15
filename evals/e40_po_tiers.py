@@ -1,13 +1,16 @@
 """E40: purchase order tiers, the delivery location and touchless orders (plan step 7, P1-35, D35, D36), against an
 oracle written from the plan on random orders.
 
-The oracle never calls the platform's formulas. From the dataset's own files (the 'po' approval bands, the supplier's
+The oracle never calls the platform's formulas. From the dataset's own files (the 'po' approval rows, the supplier's
 state, the plant's GSTIN) and the numbers it planted, it works out each order's GST and total in whole paise, the tier
-the band names, and whether the order is touchless: every line on a contract (a single-source line never is), the total
-within the band with no approver and the touchless limit (the band's top by default, Rs 50,000 in the second half under
+the rows name, and whether the order is touchless: every line on a contract (a single-source line never is), the value
+before GST within the buyer's band and the touchless limit (the band's top by default, Rs 50,000 in the second half under
 rule version 2), the supplier active, the contract not over its ceiling, the price at most 2% above the estimate and the
-autonomy gate on. An order in that band that is not touchless goes up to the next band's approver: the buyer who made an
-order never approves it (v1.1). Then it checks the order's status, tier and touchless flag, that a touchless order was sent with no
+autonomy gate on. Since 15 Dec (owner) the approval limits compare the value before GST, and an order is catalog (every
+line on a contract or a safe reorder) or not: a catalog order in the buyer's band that is not touchless is approved by
+the buyer's own issue (status approved, the buyer sends it) unless a test that needs a person failed (the supplier), in
+which case it goes up to the Manager; every non-catalog order (single source here), and every order above the band, is
+the Manager's. Then it checks the order's status, tier and touchless flag, that a touchless order was sent with no
 person in its audit trail, and that lines for two places become two orders. The plan's worked example is worked out too.
 """
 
@@ -22,8 +25,9 @@ from sqlalchemy import text
 ID = "E40"
 TITLE = "PO tiers by value, delivery location, touchless orders only within every limit"
 REQUIREMENT = (
-    "Plan step 7 / P1-35, D35, D36, v1.1: up to Rs 1,00,000 only a touchless order is approved, by the rule, else the "
-    "purchase manager, who approves to Rs 5,00,000; director above; never the buyer who made the order; touchless for contract and safe-reorder lines within the limit, active supplier, contract room, "
+    "Plan step 7 / P1-35, D35, D36, owner 15 Dec: up to Rs 1,00,000 (before GST) a catalog order (contract or safe-reorder "
+    "lines) is approved by the rule when touchless, else by the buyer's own issue; every other order, and any above it, "
+    "is the Manager's; touchless for contract and safe-reorder lines within the limit, active supplier, contract room, "
     "price within 2%, budget and the autonomy gate, recorded with the facts and the rule version; delivery place on the PO"
 )
 SUPPLIER = "SUP-001"
@@ -44,27 +48,32 @@ class Case:
         self.gate, self.blocked, self.single = gate, blocked, single
 
 
-def oracle(case: Case, bands: list[tuple[Decimal, Decimal, str]], intra: bool, limit: Decimal) -> dict:
+def oracle(case: Case, buyer_top: Decimal, intra: bool, limit: Decimal) -> dict:
     taxable = money(case.price * case.qty)
     if intra:
         half = money(taxable * case.gst / 200)
         total = taxable + 2 * half
     else:
         total = taxable + money(taxable * case.gst / 100)
-    at = next(i for i, (lo, hi, _) in enumerate(bands) if lo <= total <= hi)
-    chain = bands[at][2]
-    tier = "buyer" if chain == "auto" else chain.split(">")[-1]
+    catalog = not case.single  # a single-source line is not on a contract or a safe reorder
     breach = case.ceiling == "under" and not case.single  # a single-source line has no contract to go over
     variance = ((case.price - case.est) * 100 / case.est).quantize(CENT, rounding=ROUND_HALF_UP)
+    in_band = catalog and taxable <= buyer_top  # the limits compare the value before GST
     touchless = (
-        not case.single and tier == "buyer" and total <= limit and not case.blocked and not breach
-        and variance <= 2 and case.gate
+        in_band and taxable <= limit and not case.blocked and not breach and variance <= 2 and case.gate
     )  # fmt: skip
-    if tier == "buyer" and not touchless:  # not touchless: up to the next band's approver, never the buyer
-        tier = bands[at + 1][2].split(">")[-1]  # the bands are sorted by value
-    status = "draft" if breach else "sent" if touchless else "submitted"
-    return {"taxable": taxable, "total": total, "tier": None if breach else tier, "touchless": touchless,
-            "status": status, "variance": variance}  # fmt: skip
+    # the buyer's own issue covers a catalog order in the band that failed only a test no person is needed for
+    if not in_band or case.blocked:
+        tier, status = "manager", "submitted"
+    elif touchless:
+        tier, status = "buyer", "sent"
+    else:
+        tier, status = "buyer", "approved"
+    if breach:
+        tier, status = None, "draft"
+    # the touchless tests are run and kept on every order that is submitted (a draft over its contract is not)
+    return {"taxable": taxable, "total": total, "tier": tier, "touchless": touchless,
+            "status": status, "variance": variance, "checked": not breach}  # fmt: skip
 
 
 def fixed_cases() -> list[Case]:
@@ -179,12 +188,13 @@ def run(ctx) -> Outcome:
     )
     supplier_state = next(r for r in rows("master", "supplier") if r["code"] == SUPPLIER)["state_code"]
     intra = supplier_state == plant_gstin[:2]
-    bands = sorted(
-        (D(r["min_value"]), D(r["max_value"]), r["approver_chain"])
+    # the buyer's band: the top of the `po` row the buyer's own issue approves for a catalog order, on the eval's date
+    buyer_top = max(
+        D(r["max_value"])
         for r in rows("master", "approval_rule")
-        if r["document"] == "po"
-    )
-    buyer_top = next(hi for lo, hi, c in bands if c == "auto")
+        if r["document"] == "po" and r["approver_chain"] == "buyer" and r["spend_type"] == "catalog"
+        and r["effective_from"] <= lib.TODAY.isoformat() and (not r["effective_to"] or r["effective_to"] >= lib.TODAY.isoformat())
+    )  # fmt: skip
 
     rng = random.Random(40)
     first = fixed_cases() + random_cases(rng, 15 if ctx.quick else 45)
@@ -202,7 +212,7 @@ def run(ctx) -> Outcome:
                                 note="E40: a limit of its own")  # fmt: skip
         for case in cases:
             i = checked
-            want = oracle(case, bands, intra, limit)
+            want = oracle(case, buyer_top, intra, limit)
             req, contract = plant(db, i, case, place)
             gate(case.gate)
             sourcing.source_request(db, slug, req, as_of=lib.TODAY, dispatch=False)
@@ -236,8 +246,9 @@ def run(ctx) -> Outcome:
                      "and entity_id = :n order by id"), {"n": po["no"]},
             ).all()  # fmt: skip
             checks = [r for r in trail if r[0] == "po.touchless_check"]
-            ok = (want["status"] == "draft" and not checks) or (
-                len(checks) == 1
+            ok = (not want["checked"] and not checks) or (
+                want["checked"]
+                and len(checks) == 1
                 and checks[0][1] == "rule"
                 and str(checks[0][3]).startswith(f"touchless_po v{version}; PO-")
             )

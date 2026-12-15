@@ -1,7 +1,8 @@
-"""E53: whoever shaped a purchase order never approves it or its price, by any route (C1), on the main demo company,
+"""E53: whoever shaped a purchase order never approves it or its price, by any route (C1), on the main demo company with
+a purchase manager and a director above the buyer (`tiers.py`: Apex has one Manager, so nobody would be left to go up to),
 against an oracle from the dataset's approval rules.
 
-The oracle reads the 'po' and 'price_variance' rows of `approval_rule.csv` and the company's approver roles (a role is
+The oracle reads the 'po', 'po_amendment' and 'price_variance' rows of `approval_rule.csv` and the company's approver roles (a role is
 the person of that designation in `user.csv`), and applies the plain C1 rule: an order's chain is the band its total
 falls in, with the order's makers taken out; a band with no approver (only a touchless order is approved there, by the
 rule) or a band left with nobody sends the order up to the next band; a deputy who made the order does not stand in.
@@ -17,14 +18,18 @@ acceptor a maker: the purchase manager accepts and then approves. Three rules ar
 notice each.
 """
 
+import shutil
+import tempfile
 from contextlib import ExitStack
 from datetime import timedelta
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 import env
 import lib
-from lib import D, Outcome, rows
+import tiers
+from lib import D, Outcome
 from sqlalchemy import text
 
 ID = "E53"
@@ -44,9 +49,17 @@ CATEGORY = "RAW"
 # ---- the oracle ----------------------------------------------------------------------------------
 
 
+DATASET: list[Any] = []  # the company's dataset folder (a copy of Apex's with the tiers), set by `run`
+
+
+def rows(folder: str, name: str) -> list[dict[str, str]]:
+    return lib.rows(folder, name, DATASET[0])
+
+
 def person_for(role: str) -> str:
     """A chain role as a person: the company's approver role names a designation, the person holds it."""
-    source, value = next((s, v) for r, s, v in lib.demo_company().approver_roles if r == role)
+    known = [*lib.demo_company().approver_roles, *tiers.CHAIN_ROLES]
+    source, value = next((s, v) for r, s, v in known if r == role)
     assert source == "designation", (role, source)
     return next(u["code"] for u in rows("master", "user") if u["designation"] == value)
 
@@ -74,7 +87,9 @@ def chain_oracle(total: Decimal, makers: set[str]) -> tuple[str, list[str]]:
 
 
 def price_rise_person() -> str:
-    _, _, chain, _ = bands("price_variance")[0]
+    """Who accepts a supplier's price rise on an order: the `po_amendment` row (a price above the estimate is the
+    `price_variance` row's)."""
+    _, _, chain, _ = bands("po_amendment")[0]
     return person_for(chain.split(">")[0].lstrip("+"))
 
 
@@ -89,10 +104,11 @@ class Shop:
         from p2p.platform import sod, users
 
         self.box = lib.capture_mail()
-        self.world = lib.build_world("e53", with_stock=False)
+        self.world = lib.build_world("e53", with_stock=False, dataset=DATASET[0])
         self.db, self.slug = self.world.db, self.world.slug
+        tiers.roles(self.db)
         cleanup.callback(self.db.close)
-        self.pm, self.director = person_for("manager"), person_for("manager")  # Apex has one Manager above the buyer
+        self.pm, self.director = person_for("purchase_manager"), person_for("director")
         self.buyer = next(r["buyer_user"] for r in rows("master", "category") if r["code"] == CATEGORY)
         own = f"buyer.{self.slug}@eval.example"  # the category's buyer, as a person with a buyer's login
         self.db.execute(text("update org_user set email = :e where code = :c"), {"e": own, "c": self.buyer})
@@ -266,6 +282,9 @@ def run(ctx: lib.Ctx) -> Outcome:
     with ExitStack() as cleanup:
         cleanup.callback(env.forget_tenants, "e53")
         cleanup.callback(setattr, mail, "send_email", mail.send_email)
+        folder = Path(tempfile.mkdtemp(prefix="e53_"))
+        cleanup.callback(shutil.rmtree, folder, True)
+        DATASET[:] = [tiers.dataset(folder)]
         return _run(ctx, cleanup)
 
 
@@ -444,16 +463,20 @@ def _run(ctx: lib.Ctx, cleanup: ExitStack) -> Outcome:  # noqa: C901 - one scena
     )
     after = shop.po(held)
     new_total = D(after["total"])
-    control["the order is back for approval (version 2)"] = (
-        "done" if (after["status"], after["version"]) == ("submitted", 2) else f"{after['status']} v{after['version']}"
-    )
-    chain_now, makers_now = shop.steps(held), sorted(workflow.makers(db, shop.po(held)))
-    verdict = approve(held, pm)
-    want_now = [(p, None) for p in chain_oracle(new_total, {buyer})[1]]
-    control["and the acceptor approves it"] = (
-        "done" if verdict == "done" and chain_now == want_now
-        else f"chain {chain_now} (oracle {want_now}), approving: {verdict}"
+    # a price rise is approved under the `po_amendment` rows (owner, 3 Dec): the acceptor's acceptance is the approval of
+    # version 2, so the order goes on (acknowledged); an order that did go back for approval is approved by the acceptor
+    control["the order is at version 2"] = (
+        "done" if after["version"] == 2 and after["status"] in ("submitted", "acknowledged") else
+        f"{after['status']} v{after['version']}"
     )  # fmt: skip
+    chain_now, makers_now = shop.steps(held), sorted(workflow.makers(db, shop.po(held)))
+    if after["status"] == "submitted":
+        verdict = approve(held, pm)
+        want_now = [(p, None) for p in chain_oracle(new_total, {buyer})[1]]
+        control["and the acceptor approves it"] = (
+            "done" if verdict == "done" and chain_now == want_now
+            else f"chain {chain_now} (oracle {want_now}), approving: {verdict}"
+        )  # fmt: skip
     control["the acceptor is not a maker"] = "done" if pm not in makers_now else f"makers {makers_now}"
     deputy = shop.order(str(high))
     control["a deputy who did not make the order stands in"] = approve(deputy, pm)
