@@ -86,8 +86,8 @@ role_templates:
   Finance: [AP, Payment Preparer]
 role_permissions:
   Buyer: [request.create, request.view_own, request.approve, po.approve]
-  Finance: [grn.create, grn.inspect, payment.record, payment.approve, supplier.verify_docs]  # Finance checks suppliers
-  Operations: [award.decide_late]  # a late quote with stock cover beyond the Buyer's limit (owner, 12 Dec)
+  Finance: [grn.create, payment.record, payment.approve, supplier.verify_docs]  # Finance checks suppliers, not goods
+  Operations: [award.decide_late, grn.inspect]  # a late quote with stock cover beyond the Buyer's limit (owner, 12 Dec); Operations inspects goods (owner, 15 Dec)
   Manager: [budget.view, budget.manage, advance.approve, reports.view, material.manage, invoice.view, team.reassign,
             sod.review]
 role_permissions_revoked:

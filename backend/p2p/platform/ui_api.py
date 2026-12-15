@@ -3712,7 +3712,7 @@ def _inspect_blocked(db: Session, ctx: routing.TenantContext, g: dict[str, Any])
     if receiver and settings.value(db, "receiver_may_inspect", "false").strip().lower() != "true":
         return "You received these goods, so someone else must inspect them."
     po = db.execute(text("select * from po where no = :n"), {"n": g["po_no"]}).mappings().one()
-    conflict = goods.conflict_of(db, dict(po), ctx.user_id)
+    conflict = goods.conflict_of(db, dict(po), ctx.user_id, inspecting=True)
     if conflict:
         reason = conflict.replace("receive the goods", "inspect the goods").replace("receive them", "inspect them")
         return f"{reason[0].upper()}{reason[1:]}, so someone else must inspect them."
