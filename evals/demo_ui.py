@@ -18,7 +18,19 @@ from typing import Any, Self
 import httpx
 import lib
 
-PORT = int(os.environ.get("P2P_DEMO_PORT", "18290"))
+
+
+def _free_port() -> int:
+    """A port nobody listens on, so two evals (or two lanes) serving the app at once never meet on one fixed port: the
+    second would sign in to the first's app, on another company's database, and get a 401."""
+    import socket
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
+PORT = int(os.environ.get("P2P_DEMO_PORT") or _free_port())
 URL = f"http://127.0.0.1:{PORT}"
 RESULTS = lib.ROOT / "evals" / "results" / "demo_runs"
 LAPTOP = {"width": 1280, "height": 760}
