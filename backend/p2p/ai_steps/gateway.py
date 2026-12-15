@@ -3,8 +3,10 @@
 The model for each AI step comes from configuration, never from the step's code. A call is retried with backoff on
 rate limits and provider errors, then sent to the next model in the step's route list. Every call is logged with
 tokens, cost, time and outcome; identical prompts at temperature 0 are answered from a cache. A refusal is final.
-Before anything else, every message is masked (ai_steps/masking.py): bank accounts, IFSC codes, PANs and Aadhaar numbers
-never reach a provider, and the call's log row counts what was masked (never the values).
+Before anything else, every message is masked (ai_steps/masking.py): nothing sensitive or personal (PAN, GSTIN, Aadhaar,
+bank details, phones, emails, addresses, names and whatever else the company's records know) reaches a provider; the answer
+is put back into real values on our side only. A last check (masking_residual.py) refuses to send anything that still
+holds a sensitive value, and the log row records the refusal, never the values. The call's log row counts what was masked.
 """
 
 import hashlib
@@ -14,7 +16,7 @@ import re
 import time
 from collections.abc import Callable
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Any
 
@@ -23,7 +25,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.agents import trace
-from p2p.ai_steps import costs, model_config, model_routes
+from p2p.ai_steps import costs, masking_residual, model_config, model_routes
 from p2p.ai_steps.adapters import (
     FIXED_SEED,
     Adapter,
@@ -41,7 +43,9 @@ from p2p.ai_steps.adapters import (
     ServerError,
 )
 from p2p.ai_steps.limits import Limits, QuotaExhausted, RateLimiter, estimate_tokens
-from p2p.ai_steps.masking import mask_messages
+from p2p.ai_steps.masking import MaskSession
+from p2p.ai_steps.masking_dictionary import Dictionary
+from p2p.ai_steps.masking_residual import UnsafePayload
 from p2p.ai_steps.prompts import canonical_json
 from p2p.config import get_settings
 from p2p.formulas.calendar import business_now
@@ -224,10 +228,12 @@ class Gateway:
         _repair: Messages | None = None,
     ) -> Completion:
         messages = [{**m, "content": m["content"].replace("\r\n", "\n").replace("\r", "\n")} for m in messages]
-        messages, masked = mask_messages(messages)  # the one place every prompt passes: nothing sensitive goes out
+        started = time.monotonic()
+        session = self._mask_session(db, step, prompt_version, started)  # the one place every prompt passes
+        messages = session.messages(messages)
+        masked = dict(session.counts)
         route = self._route(step, db)
         effort = model_routes.effort_of(step)
-        started = time.monotonic()
         cache_key = self._hash(
             route, messages, temperature, max_tokens, json_output, effort, schema, step, prompt_version
         )
@@ -246,16 +252,15 @@ class Gateway:
             if hit:
                 done = Completion(**{**hit, "cost_usd": Decimal(0), "cached": True, "ms": 0})
                 self._log(db, step, prompt_version, done, "cache_hit", None, cache_key, cost=Decimal(0), masked=masked)
-                return done
+                return self._restored(done, session, json_output)
         if _repair:
-            repair, repair_masked = mask_messages(_repair)
-            messages = [*messages, *repair]
-            for kind, count in repair_masked.items():
-                masked[kind] = masked.get(kind, 0) + count
+            messages = [*messages, *session.messages(_repair)]
+            masked = dict(session.counts)
         fallback_messages = messages
         if schema is not None:
             instruction = "Reply with a single JSON object matching this schema:\n" + canonical_json(schema)
             fallback_messages = [{"role": "system", "content": instruction}, *messages]
+        self._refuse_if_unsafe(db, session, fallback_messages, step, prompt_version, started, cache_key, masked)
         last_error: ModelError | None = None
         attempts = 0
         provider_attempts: dict[str, int] = {}
@@ -352,7 +357,7 @@ class Gateway:
                             self._parse(raw.text, _validate)
                         except ValueError:
                             cache_answer = False
-                    return self._success(
+                    done = self._success(
                         db,
                         step,
                         prompt_version,
@@ -366,6 +371,7 @@ class Gateway:
                         masked,
                         provider_attempts,
                     )
+                    return self._restored(done, session, json_output)
         self._fail(
             db,
             step,
@@ -460,9 +466,12 @@ class Gateway:
         route only (the others cannot search). Never cached here (the caller keeps what it found). The reply is text in
         the shape the prompt asked for; the caller validates it and checks it against `hits`."""
         messages = [{**m, "content": m["content"].replace("\r\n", "\n").replace("\r", "\n")} for m in messages]
-        messages, masked = mask_messages(messages)
-        route = [entry for entry in self._route(step, db) if entry[0] == "anthropic"]
         started = time.monotonic()
+        session = self._mask_session(db, step, prompt_version, started)
+        messages = session.messages(messages)
+        masked = dict(session.counts)
+        self._refuse_if_unsafe(db, session, messages, step, prompt_version, started, "", masked)
+        route = [entry for entry in self._route(step, db) if entry[0] == "anthropic"]
         if db is not None:
             costs.lock_budget(db)
             try:
@@ -543,12 +552,44 @@ class Gateway:
                         self._log(db, step, prompt_version, done, "ok", None, None, masked=masked)
                         if done.cost_usd > 0:
                             costs.warn_if_passed(db)
-                    return Searched(done, hits)
+                    return Searched(self._restored(done, session, False), hits)
         self._fail(db, step, prompt_version, *capped, attempts, started, "error",
                    str(last_error or "No model is configured for this task."), "", masked)  # fmt: skip
         raise last_error or ModelError("no model configured for this step")
 
     # ---- internals ---------------------------------------------------------------------------
+
+    def _mask_session(self, db: Session | None, step: str, prompt_version: str, started: float) -> MaskSession:
+        """The masking for one call, with the company's own sensitive values. When they cannot be read nothing is sent."""
+        try:
+            return MaskSession(Dictionary.load(db) if db is not None else None)
+        except Exception as exc:  # noqa: BLE001 - fail closed whatever went wrong
+            error = "Not sent to a model: the company's sensitive values could not be read, so nothing could be masked."
+            self._fail(db, step, prompt_version, None, None, 0, started, "error", error, "", {})
+            raise UnsafePayload(error) from exc
+
+    def _refuse_if_unsafe(
+        self,
+        db: Session | None,
+        session: MaskSession,
+        messages: Messages,
+        step: str,
+        prompt_version: str,
+        started: float,
+        cache_key: str,
+        masked: dict[str, int],
+    ) -> None:
+        """The check after masking: anything sensitive still in the text means the call is not made."""
+        try:
+            masking_residual.check([m["content"] for m in messages], session.dictionary)
+        except UnsafePayload as exc:
+            self._fail(db, step, prompt_version, None, None, 0, started, "error", str(exc), cache_key, masked)
+            raise
+
+    @staticmethod
+    def _restored(done: Completion, session: MaskSession, json_output: bool) -> Completion:
+        """The answer with each placeholder put back as the value it stood for (our side only; see masking.py)."""
+        return replace(done, text=session.restore(done.text, json_text=json_output))
 
     @staticmethod
     def _parse[T: BaseModel](raw: str, schema: type[T]) -> T:

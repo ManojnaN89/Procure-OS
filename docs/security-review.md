@@ -37,6 +37,58 @@ minimum secret as tokens. The worker logs JSON lines like the API, a request tha
 (status 500, with its request id), and the in-memory rate limits drop keys with nothing left in their window. Tested in
 `tests/test_production_config.py`.
 
+## AI data protection (15 December 2026)
+
+Rule: no sensitive or personal data reaches an external AI provider, and a model cannot get it back, even by
+hallucinating, by obeying a prompt injection in a supplier mail, or by calling a tool. There is no setting to switch it off.
+
+**What is masked.** Every model call passes through `ai_steps/gateway.py`, which masks every message first
+(`ai_steps/masking.py`). By shape: PAN, GSTIN, CIN, TAN, Aadhaar, IFSC, bank account numbers, phone numbers (+91, 10-digit
+mobiles, landlines with STD code), email addresses, PIN codes (with their label or after a state or city name), street
+addresses, people written with Mr or Dr or after "Regards" or "Contact person:", companies written with Pvt Ltd or M/s,
+and the value of any JSON field named as sensitive (`bank_account_no`, `contact_phone`). By the company's own records
+(`ai_steps/masking_dictionary.py`, read fresh on every call): app users' names, supplier legal and trade names, contacts
+(name, email, phone), addresses, bank accounts and holders, supplier document numbers, and our own company's name, PAN, GSTIN,
+CIN, TAN and address. Each value becomes a placeholder, the same for the same value within the call: `[GSTIN-1]`,
+`[PHONE-2]`, `[PERSON-1]`, `[SUPPLIER-1]`, `[EMAIL-1]`, `[ADDRESS-1]`, `[PAN-1]`, `[ACCOUNT-1]`. City and state, item and PO
+numbers, quantities, prices, dates, HSN codes and e-way bill numbers are kept.
+
+**How the model cannot get it back.** The map from placeholder to value lives only in the gateway call's memory and is
+never sent. Code puts values back into the model's answer on our side (so evidence checks, tool arguments and drafts work
+on real values), except PAN, Aadhaar, account, IFSC, CIN, TAN and document numbers, which are never put back. A placeholder
+the call did not make is left as it is (the evidence check then refuses the value), and text that already looks like a
+placeholder in a mail is neutralised so a mail cannot name one. Tool results and every round of an agent's tool loop go back
+to the model through the same gateway, so they are masked too; no tool needs to hide a field. The model cache stores the
+masked answer.
+
+**Check after masking (fail closed).** The gateway scans what is about to be sent with a separate, slightly wider set of
+patterns (`ai_steps/masking_residual.py`) and the company's known values. If anything is left, or the company's values
+cannot be read, the call is not made: the step does what it does when a provider fails (a person gets the work), and
+`model_call` records an `error` row with the kinds and counts (`pan 1, phone 2`), never a value. The wording of an
+identity or bank document (PAN card, Aadhaar authority, GST registration certificate, MICR band, "pay ... or bearer")
+is refused the same way.
+
+**Identity and bank documents are never read by a model.** Where a document's text can reach a model (invoice upload and
+mailbox, quotation reply attachments, intake email attachments), `document_kind()` (file name and wording) keeps a PAN
+card, cancelled cheque, bank letter, GST certificate, Udyam certificate, Aadhaar or passport away: the invoice becomes a
+task for a person, the attachment is skipped with a note. Supplier onboarding documents (`sourcing/documents.py`,
+`masters/suppliers.py`, `platform/files.py`) and bank statements are read by code only and call no model. Documents are
+read by the local OCR; only text goes out.
+
+**How it is proved.** `tests/test_ai_masking_corpus.py`: 109 sensitive samples (PAN in lower case, GSTIN inside text,
+Aadhaar with and without spaces, IFSC, "A/c No." numbers, phones in many formats, emails, PIN codes and street lines, names,
+company names) are all masked and leave nothing for the check after masking; 30 samples of what the product reads (item
+codes, PO numbers, quantities, prices, dates, HSN, e-way bills, IRNs) stay unchanged. `tests/test_ai_canaries.py`: unique
+canaries in every sensitive field of a test company; every AiStep of the product, the assistant with its tool rounds
+(including a prompt-injection mail and a `get_supplier` tool call), the intake, supplier-mail and invoice-exception agents,
+the note and draft steps and web search run with a fake provider that records each outgoing payload; no canary appears in
+any, as written, in another case or spacing, or as digits. Two structural tests fail if any module other than the gateway
+calls a provider or a new module asks a model without being listed. The same file proves the refusal (a broken masker sends
+nothing, and the log holds counts only) and that an unreadable dictionary sends nothing.
+
+Not covered by a prompt-level run: the planning agent and the advice-card and insight wording steps are run only through
+the same gateway; the proof for them is the structural test and the gateway tests.
+
 ## What was tried
 
 | Path | What the hostile text asked | Where it stops |

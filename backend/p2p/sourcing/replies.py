@@ -23,6 +23,7 @@ from p2p.agents import capabilities, trace
 from p2p.ai_steps import quote_reading as reading_step
 from p2p.ai_steps.adapters import ModelError
 from p2p.ai_steps.gateway import Gateway
+from p2p.ai_steps.masking_residual import document_kind
 from p2p.ai_steps.quote_reading import Proposal, QuoteReading, RfqLine
 from p2p.ai_steps.runner import run_step
 from p2p.formulas import sender_auth
@@ -216,6 +217,11 @@ def _attachment_text(
                 parsed = parsing.parse_document(data, filename)
         except Exception:  # noqa: BLE001 - one unreadable attachment must not stop the email being read
             notes.append(f"{filename} could not be read. {CHECK_OFFER_TERMS}")
+            continue
+        if document_kind(
+            parsed.text, filename, loose=True
+        ):  # a PAN card, a cheque, a bank letter: never read by a model
+            notes.append(f"{filename} is an identity or bank document and was not read. {CHECK_OFFER_TERMS}")
             continue
         excerpt_notes: list[str] = []
         unread = f"{filename} was not read. {CHECK_OFFER_TERMS}"

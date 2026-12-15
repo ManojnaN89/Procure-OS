@@ -35,6 +35,7 @@ from sqlalchemy.orm import Session
 
 from p2p.ai_steps import item_matching
 from p2p.ai_steps.evidence import canonical_unit, dates_in, literal_numbers, normalise_text
+from p2p.ai_steps.masking_residual import document_kind
 from p2p.ai_steps.prompts import ModelDate, ModelOutput
 from p2p.ai_steps.runner import AiStep, run_step
 from p2p.approvals import workflow as approvals
@@ -1533,6 +1534,8 @@ def _attachment_text(db: Session, tenant: str, ids: list[int]) -> str:
         except Exception:  # noqa: BLE001, S112 - one unreadable attachment must not stop the email being read
             continue
         table_text = "\n".join(" | ".join(cells) for t in parsed.tables for cells in t.rows)
+        if document_kind(f"{parsed.text}\n{table_text}", row[0], loose=True):
+            continue  # a PAN card, a cheque, a bank letter: code reads those, a model never does
         parts.append(f"--- attachment {row[0]} ---\n{parsed.text}\n{table_text}")
     return "\n".join(parts)
 

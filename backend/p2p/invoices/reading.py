@@ -27,6 +27,7 @@ from sqlalchemy.orm import Session
 from p2p.ai_steps import invoice_reading as step
 from p2p.ai_steps.gateway import Gateway
 from p2p.ai_steps.invoice_reading import InvoiceReading, ReadLine
+from p2p.ai_steps.masking_residual import document_kind
 from p2p.ai_steps.quote_reading import RfqLine, match_line
 from p2p.ai_steps.runner import run_step
 from p2p.formulas import matching
@@ -875,6 +876,13 @@ def read_document(
             status="needs_person",
             path="none",
             problems=[f"the document could not be read: {type(exc).__name__}"],
+        )
+    if document_kind(source_text, filename, loose=True):  # an identity or bank document is never read by a model
+        return finish(
+            supplier=supplier_code,
+            status="needs_person",
+            path="none",
+            problems=["the document is an identity or bank document, not an invoice: a person reads it"],
         )
     qr = einvoice.find_einvoice(data, filename)
 
