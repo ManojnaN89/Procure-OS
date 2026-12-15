@@ -183,6 +183,10 @@ const InvoicesView = {
 
   canBook() { return Auth.can("invoice.book"); },
   canMatch() { return Auth.can("invoice.match"); },
+  /** An approved invoice against an order that is in no payment run may have its approval taken back (the route's own permission). */
+  canWithdraw(i) {
+    return i.status === "approved" && i.type === "invoice" && i.kind === "po" && !i.payment?.run && Auth.can("invoice.approve");
+  },
   canView() { return Auth.can("invoice.view", "invoice.book", "invoice.match", "invoice.approve", "audit.view"); },
   docNo(value) { return UI.documentNumber(value); },
   orderLink(no, showType = false) {
@@ -1345,6 +1349,7 @@ const InvoicesView = {
       actions.push(act("invRematch", "Match again", "refresh", { quiet: true }));
       more.push(act("invCancel", "Cancel invoice", "circle-x", { danger: true }));
     }
+    if (!decisionOnly && this.canWithdraw(i)) more.push(act("invWithdraw", "Withdraw approval", "arrow-back-up", { quiet: true }));
     const notes = !decisionOnly && this.canBook() && i.type === "invoice" && i.kind !== "non_po" && !["cancelled", "paid"].includes(i.status);
     if (notes && !ways) {
       (header ? more : actions).push(header ? UI.moreItem("Enter credit note", { id: "invCredit", icon: "receipt-refund" })
@@ -1671,14 +1676,15 @@ const InvoicesView = {
         const res = await API.postJSON(`/api/invoices/${encodeURIComponent(id)}/${verb}`, body || {});
         if (res.ok) {
           const outcomes = { approve: "Approved", reject: "Rejected", authorise: "Authorised",
-            release: "Release requested", rematch: "Match recorded", cancel: "Cancelled",
+            release: "Release requested", rematch: "Match recorded", cancel: "Cancelled", "withdraw-approval": "Approval withdrawn",
             "amend-po": res.data.status === "applied" ? "Amendment approved automatically" : "Amendment sent for approval",
             "ask-supplier": "Supplier asked",
             "price-decision": body?.decision === "reject" ? "Price rejected, supplier asked" : res.data.status === "pending" ? "Price acceptance waiting" : "Price accepted" };
           const next = { approve: this.nextStep(res.data.status) || "Decision recorded on the invoice",
             reject: "Rejection recorded on the invoice", authorise: this.nextStep(res.data.status) || "Awaiting invoice approval",
             release: "Waiting for release approval", rematch: this.nextStep(res.data.status) || "See the updated match",
-            cancel: "Cancellation recorded on the invoice", "amend-po": res.data.reason || "Waiting for the order amendment to be approved",
+            cancel: "Cancellation recorded on the invoice", "withdraw-approval": "Blocked with your reason; match it again or release it",
+            "amend-po": res.data.reason || "Waiting for the order amendment to be approved",
             "ask-supplier": "Held until the corrected invoice or credit note arrives",
             "price-decision": body?.decision === "reject" ? "Held until the corrected invoice or credit note arrives" : "The invoice goes back to Finance once the hold is released" }[verb];
           if (onDecision) onDecision(outcomes[verb], res.data, next);
@@ -1768,6 +1774,7 @@ const InvoicesView = {
       if (!needReason("A reason is needed to cancel the invoice.")) return;
       if (this.armed(button, `Cancel ${id} (${total})? Click again`)) post(button, "cancel", { reason: reasonText() });
     });
+    on("invWithdraw", (button) => decide(button, `Withdraw the approval of ${i.number || id}?`, "withdraw-approval", true));
     on("invAuthorise", (button) => {
       if (fullPage) return decide(button, `Authorise ${total}?`, "authorise");
       if (this.armed(button, `Authorise ${total}? Click again`)) post(button, "authorise", { note: reasonText(), over_budget_reason: budgetText() });

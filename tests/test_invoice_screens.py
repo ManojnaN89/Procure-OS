@@ -170,3 +170,30 @@ def test_saving_an_invoice_while_the_totals_preview_is_in_flight_drops_that_prev
     held.pop(0).continue_()
     expect(totals).to_contain_text("Invoice total")
     assert [p for p in page.problems if "422" not in p] == []  # type: ignore[attr-defined]  # the refused save
+
+
+def test_finance_withdraws_the_approval_of_an_invoice_with_a_reason_and_the_record_shows_it_blocked(
+    ledger: Any,
+    outbox: Outbox,
+    server: Any,
+    browser: Any,  # noqa: F811
+) -> None:
+    from test_payments import _people, _two_suppliers  # noqa: PLC0415
+
+    _people(ledger)
+    _, invoice = _two_suppliers(ledger)  # approved, against an order, in no run
+    page = open_app(browser, LAPTOP)
+    sign_in(page, f"fin{ledger.info['sfx']}@x.example")
+    page.goto(f"{URL}/#/invoices/{invoice}")
+    page.locator(".rec-std-head").get_by_text("More", exact=True).click()
+    page.get_by_role("button", name="Withdraw approval", exact=True).click()
+
+    # when Finance says why, then the record is blocked and shows the reason
+    dialog = page.get_by_role("dialog")
+    expect(dialog.get_by_role("heading")).to_contain_text("Withdraw the approval")
+    dialog.get_by_label("Reason").fill("keyed with the wrong quantity")
+    dialog.get_by_role("button", name="Confirm", exact=True).click()
+    expect(page.locator(".fin-status-line")).to_contain_text("On hold")
+    expect(page.locator(".fin-status-line")).to_contain_text("Approval withdrawn: keyed with the wrong quantity")
+    expect(page.locator("#invWithdraw")).to_have_count(0)  # a blocked invoice has no approval to take back
+    assert page.problems == []  # type: ignore[attr-defined]
