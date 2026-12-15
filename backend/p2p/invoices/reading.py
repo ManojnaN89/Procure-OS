@@ -120,10 +120,20 @@ def _numbers(row: str) -> list[tuple[Decimal, int]]:
     return [(D(m.group().replace(",", "")), m.start()) for m in _NUMBER.finditer(row)]
 
 
-def parse_rows(source: str, po_numbers: list[str]) -> tuple[list[TextLine], dict[str, tuple[Decimal, Decimal | None]]]:
+def _describes_order_line(description: str, hints: list[str], pool: "list[Candidate]") -> bool:
+    """The description is one line of the orders named (or of all the supplier's orders when none is named)."""
+    scope = [c for c in pool if not hints or c.po_no in hints]
+    shown = [RfqLine(i, c.item_code, c.description, c.available) for i, c in enumerate(scope)]
+    return match_line(description, shown) is not None
+
+
+def parse_rows(
+    source: str, po_numbers: list[str], pool: "list[Candidate] | None" = None
+) -> tuple[list[TextLine], dict[str, tuple[Decimal, Decimal | None]]]:
     """The item rows of an invoice and its charges, found by arithmetic: a row is a description followed by a quantity,
     a price and an amount where quantity times price is the amount. A model is not needed, and a value that does not
-    make the arithmetic work is not a row."""
+    make the arithmetic work is not a row. A freight or packing row is a charge unless the orders have such a line
+    themselves (`pool`), then it is read as a row like any other."""
     rows: list[TextLine] = []
     charges: dict[str, tuple[Decimal, Decimal | None]] = {}
     lines = source.splitlines()
@@ -147,6 +157,13 @@ def parse_rows(source: str, po_numbers: list[str]) -> tuple[list[TextLine], dict
         charge = _CHARGE.match(row)
         if charge:
             nums = _numbers(row)
+            if (
+                nums
+                and pool
+                and _describes_order_line(row[: nums[0][1]].strip(" |:-,;"), [po_no] if po_no else po_numbers, pool)
+            ):
+                charge = None  # an ordered service, not a charge
+        if charge:
             if nums:
                 kind = "freight" if charge.group(1).lower() == "freight" else "packing_forwarding"
                 rate = next((v for v, _ in nums[1:] if v in RATES), None)
@@ -232,7 +249,7 @@ def reading_from_text(source: str, pool: list["Candidate"]) -> InvoiceReading:
     supplier_gstin = next((g for at, g in gstins if at < cut), None)
     buyer_gstin = next((g for at, g in gstins if at > cut and g != supplier_gstin), None)
     po_numbers = _po_numbers_in(source, pool)
-    rows, charges = parse_rows(source, po_numbers)
+    rows, charges = parse_rows(source, po_numbers, pool)
     totals = step.printed_totals(source)
     return InvoiceReading(
         document_type=step.printed_type(source) or "invoice",
@@ -661,7 +678,7 @@ def draft_from_qr(
     ):
         return None
     doc_pos = _po_numbers_in(source, pool)
-    rows, charges = parse_rows(source, doc_pos)
+    rows, charges = parse_rows(source, doc_pos, pool)
     if not rows or (qr.item_count is not None and len(rows) != qr.item_count):
         return None
     d = Draft(
@@ -690,15 +707,22 @@ def draft_from_qr(
     return _finish(db, d, pool, qr.total)
 
 
-def _without_charge_rows(d: Draft, lines: list[ReadLine]) -> list[ReadLine]:
+def _is_order_line(ln: ReadLine, pool: list[Candidate], doc_pos: list[str]) -> bool:
+    """A row that is a line of the orders it names (a freight or insurance service ordered as such) is not a charge."""
+    hints = [ln.po_no] if ln.po_no and any(c.po_no == ln.po_no for c in pool) else doc_pos
+    return _describes_order_line(ln.description, hints, pool)
+
+
+def _without_charge_rows(d: Draft, lines: list[ReadLine], pool: list[Candidate], doc_pos: list[str]) -> list[ReadLine]:
     """The lines that are products. A freight, packing, insurance or loading row the model read as an item goes into the
     draft's charges instead, with its GST rate (the closed list of words in formulas/charge_rows.py decides, not the
-    model); a round off row is left out. A row whose amount is unclear stays a line for a person."""
+    model), unless the order has such a line itself; a round off row is left out. A row whose amount is unclear stays a
+    line for a person."""
     keep: list[ReadLine] = []
     for ln in lines:
         kind = charge_rows.charge_type(ln.description)
         amount = charge_rows.row_amount(ln.qty, ln.unit_price, ln.taxable) if kind else None
-        if kind is None or (amount is None and kind != charge_rows.ROUND_OFF):
+        if kind is None or (amount is None and kind != charge_rows.ROUND_OFF) or _is_order_line(ln, pool, doc_pos):
             keep.append(ln)
         elif kind == charge_rows.ROUND_OFF:
             d.assumptions.append(f"'{ln.description}' is a round off, not an item")
@@ -716,6 +740,8 @@ def draft_from_reading(
     qr: einvoice.EInvoice | None,
     source: str,
     pool: list[Candidate],
+    *,
+    page_agrees: bool = True,
 ) -> Draft:
     d = Draft(
         supplier_code=supplier,
@@ -744,15 +770,19 @@ def draft_from_reading(
         if amount:
             d.charges.append({"type": kind, "amount": str(amount), "rate": None})
     if qr is not None:
+        disagreed = not page_agrees
         if qr.doc_no and reading.invoice_number and _norm(qr.doc_no) != _norm(reading.invoice_number):
             d.problems.append(
                 f"the invoice number {reading.invoice_number} differs from the one in the QR code, {qr.doc_no}"
             )
+            disagreed = True
         if qr.total is not None and reading.total is not None and abs(qr.total - reading.total) > D("1.00"):
             d.problems.append(f"the total {reading.total} differs from the QR code's {qr.total}")
+            disagreed = True
         if qr.seller_gstin and d.supplier_gstin and qr.seller_gstin != d.supplier_gstin:
             d.problems.append("the supplier GSTIN printed differs from the one in the QR code")
-        if not d.irn and qr.irn:
+            disagreed = True
+        if not d.irn and qr.irn and not disagreed:  # a code that disagrees with the page may be another invoice's
             d.irn = qr.irn
     doc_pos = list(
         dict.fromkeys(
@@ -765,7 +795,7 @@ def draft_from_reading(
             "gst_rate": ln.gst_rate, "po_no": ln.po_no if ln.po_no and any(c.po_no == ln.po_no for c in pool) else None,
             "po_line_no": None,
         }
-        for ln in _without_charge_rows(d, reading.lines)
+        for ln in _without_charge_rows(d, reading.lines, pool, doc_pos)
     ]  # fmt: skip
     setup = (
         _bill_setup(db, supplier, reading.invoice_date, pool)
@@ -973,14 +1003,14 @@ def read_document(
             reading = answer
             if draft is None:
                 merged, checks = merge_reading(answer, source_text[: step.MAX_SOURCE_CHARS], pool)
-                draft = draft_from_reading(db, supplier, merged, qr, source_text, pool)
+                draft = draft_from_reading(db, supplier, merged, qr, source_text, pool, page_agrees=not off_page)
                 draft.checks, draft.read_by = checks, "model" if answer else "text"
                 path, confidence = ("model" if answer else "none"), answer.confidence if answer else None
             draft.problems[:0] = [_not_reliable(answer, draft, outcome.failures), *draft.checks.values()]
         else:
             reading, path = outcome.value, "model"
             confidence = reading.confidence
-            draft = draft_from_reading(db, supplier, reading, qr, source_text, pool)
+            draft = draft_from_reading(db, supplier, reading, qr, source_text, pool, page_agrees=not off_page)
     else:
         confidence = 1.0
     if off_page:

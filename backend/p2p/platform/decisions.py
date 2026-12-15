@@ -76,6 +76,9 @@ def _request_approvals(db: Session, org: str, today: date, cal: BusinessCalendar
         "or (s.delegate is null and r.requester is distinct from :o and exists (select 1 from delegation g "
         "where g.from_user = s.approver and g.to_user = :o and 'approvals' = any(g.covers) "
         "and g.start_date <= :today and (g.end_date is null or g.end_date >= :today)))) "  # the deputy's range has started
+        # as `approvals.workflow._acting` refuses: a person who approved a step of the round does not decide another
+        "and not exists (select 1 from approval_step done where done.request_no = r.no "
+        "and done.round = r.approval_round and done.status = 'approved' and done.acted_by = :o) "
         "order by r.submitted_at nulls last, r.no",
         o=org,
         today=today,

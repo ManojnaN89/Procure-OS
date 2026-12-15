@@ -37,6 +37,7 @@ _FILLER = {
     "premium",
 }
 _WORD_TYPE = {word: kind for kind, words in _NAMES.items() for word in words}
+_ROUND_WORDS = {"round", "rounding", "rounded"}  # 'Adjustment' alone is not a round off: a person looks at it
 
 
 def charge_type(description: str) -> str | None:
@@ -44,6 +45,8 @@ def charge_type(description: str) -> str | None:
     with several (freight and insurance) the first one named decides."""
     words = re.findall(r"[a-z]+", description.casefold())
     named = [w for w in words if w in _WORD_TYPE]
+    if not _ROUND_WORDS.intersection(words):
+        named = [w for w in named if _WORD_TYPE[w] != ROUND_OFF]
     if not named or any(w not in _WORD_TYPE and w not in _FILLER for w in words):
         return None
     return _WORD_TYPE[named[0]]

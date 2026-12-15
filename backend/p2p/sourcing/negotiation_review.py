@@ -91,6 +91,12 @@ def decide(
         raise negotiations.NegotiationError("This counter-offer has no change of terms to decide.")
     if offer["terms_decision"] is not None:
         raise negotiations.NegotiationError(f"This change was already {offer['terms_decision']}.")
+    if decision == "reject" and negotiations.held_unverified(offer):
+        # the sender was never confirmed, so the supplier has not answered: the offer stays open for its own answer
+        negotiations.reopen(
+            db, no, offer, actor, "rfq.counter_offer.terms_reject", note or "Not accepted: sender not confirmed"
+        )
+        return None
     quote_no = None
     if decision == "accept" and held.get("rises") and not note.strip():
         raise negotiations.NegotiationError(

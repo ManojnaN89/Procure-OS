@@ -147,6 +147,20 @@ def test_rows_are_found_by_their_arithmetic_and_totals_taxes_and_charges_are_not
     assert charges == {"freight": (D("100.00"), None)}
 
 
+def test_a_freight_row_that_is_a_line_of_the_order_is_a_row_not_a_charge_on_the_qr_path() -> None:
+    row = "Freight charges   10   100.00   1000.00   18"
+    ordered = reading.Candidate("PO-1", 1, None, "Freight charges", D(10), D(100), D(18))
+    goods = reading.Candidate("PO-1", 2, "RM-1", "Ball bearing 6205", D(10), D(100), D(18))
+
+    rows, charges = reading.parse_rows(row, ["PO-1"], [goods, ordered])
+    assert [(r.description, r.taxable) for r in rows] == [("Freight charges", D("1000.00"))] and charges == {}
+
+    rows, charges = reading.parse_rows(row, ["PO-1"], [goods])  # the order has no such line: a charge, as before
+    assert rows == [] and "freight" in charges
+    rows, charges = reading.parse_rows(row, [])
+    assert rows == [] and "freight" in charges
+
+
 def test_a_row_whose_numbers_do_not_multiply_is_not_taken_as_a_line() -> None:
     rows, _ = reading.parse_rows("1 Bearing 10 100.00 999.00 18\n2 Seal 3 10.00 30.00", [])
     assert [r.description for r in rows] == ["Seal"]
@@ -276,6 +290,21 @@ def test_a_code_for_another_invoice_number_than_the_page_prints_is_flagged_for_a
     assert draft["proposal"]["invoice_number"] == spec.number  # the page as printed, not the code's number
 
 
+def test_a_code_that_disagrees_with_the_page_does_not_put_its_irn_on_the_draft(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
+    po_no, _ = _goods(ledger)
+    spec = _spec(po_no)
+    other_day = date(2026, 11, 7)  # the page prints 06/11/2026; only the date differs, so no other check fires
+    code = docs.qr_array(
+        docs.qr_text(spec, doc_date=other_day, irn=einvoice.irn_of(spec.gstin, other_day, "INV", spec.number))
+    )
+    gw, provider = _gateway(_says(spec))
+
+    draft = _draft(ledger, _read(ledger, docs.pdf(docs.text_lines(spec), code), gw))
+
+    assert draft["status"] == "needs_person" and "the invoice date 07 Nov 2026" in draft["problems"][0]
+    assert draft["proposal"]["irn"] is None  # the code's IRN is another invoice's
+
+
 def test_a_code_with_another_total_date_or_supplier_gstin_than_the_page_is_flagged_without_a_model() -> None:
     spec = _spec(None)
     code = einvoice.parse_qr_text(docs.qr_text(spec))
@@ -301,6 +330,23 @@ def test_the_total_is_found_in_the_ways_invoices_print_it() -> None:
     assert einvoice.page_mismatches(
         qr, "Grand total 11,61,955.00 and 61,955.00 " + "x" * 40
     )  # not part of a bigger one
+
+
+def test_a_total_printed_right_after_a_currency_marker_with_a_dot_is_found() -> None:
+    qr = einvoice.EInvoice(None, None, None, None, None, None, D("161955.00"), None, None, None, True)
+    for printed in (
+        "Rs.1,61,955.00",
+        "Rs.161955.00",
+        "INR.161955",
+        "inr.161,955.00",
+        "\u20b9.1,61,955.00",
+        "Rs 161955",
+    ):
+        assert einvoice.page_mismatches(qr, f"Grand total {printed} only. " + "x" * 40) == [], printed
+    for printed in ("11,61,955.00", "x1,161955.00", "12.161955.00", ".161955.00", "0.161955"):
+        assert einvoice.page_mismatches(qr, f"Grand total {printed} only. " + "x" * 40), (
+            printed
+        )  # part of another number
 
 
 def test_a_code_that_names_another_suppliers_gstin_is_stopped(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
@@ -370,6 +416,46 @@ def test_a_freight_row_the_model_read_as_an_item_becomes_a_charge_with_its_rate(
     assert draft["path"] == "model" and (draft["status"], draft["problems"]) == ("pending", [])
     assert draft["proposal"]["charges"] == [{"type": "freight", "amount": "100.00", "rate": "18"}]
     assert [(ln["description"], ln["qty"]) for ln in draft["proposal"]["lines"]] == [("Bearing", "10")]
+
+
+def _ordered_as_a_line(ledger: Session, po_no: str, description: str) -> None:
+    """The order itself has the service as its line (an order for freight, courier or insurance as such)."""
+    ledger.execute(
+        text("update po_line set description = :d, item_code = null where po_no = :p"), {"d": description, "p": po_no}
+    )
+    ledger.commit()
+
+
+@pytest.mark.parametrize("description", ["Freight charges", "Courier charges", "Insurance premium"])
+def test_a_freight_courier_or_insurance_row_that_is_a_line_of_the_order_stays_a_line(
+    ledger: Session, outbox: Outbox, description: str
+) -> None:  # noqa: F811
+    po_no, _ = _goods(ledger)
+    _ordered_as_a_line(ledger, po_no, description)
+    spec = _spec(po_no, rows=[Row(description, D(10), D(100))])
+    gw, provider = _gateway(_says(spec))
+
+    draft = _draft(ledger, _read(ledger, docs.make(spec), gw))
+
+    assert (draft["status"], draft["problems"]) == ("pending", [])
+    assert draft["proposal"]["charges"] == []
+    assert [(ln["po_no"], ln["po_line_no"], ln["description"]) for ln in draft["proposal"]["lines"]] == [
+        (po_no, 1, description)
+    ]
+
+
+def test_a_lone_adjustment_row_is_not_dropped_as_a_round_off_but_left_for_a_person() -> None:
+    assert charge_rows.charge_type("Adjustment") is None
+    assert charge_rows.charge_type("Round off adjustment") == "round_off"
+    assert charge_rows.charge_type("Rounding") == "round_off"
+    assert charge_rows.charge_type("Freight adjustment") == "freight"
+    d = reading.Draft()
+    adjustment = ReadLine(description="Adjustment", qty=D(1), unit_price=D("-3.00"), taxable=D("-3.00"))
+    round_off = ReadLine(description="Round off", qty=D(1), unit_price=D("0.40"), taxable=D("0.40"))
+
+    kept = reading._without_charge_rows(d, [adjustment, round_off], [], [])
+
+    assert kept == [adjustment]  # the round off is left out, the adjustment goes on to a person
 
 
 # ---- a document without a code: the model, checked ---------------------------------------------

@@ -3013,11 +3013,13 @@ def _po_person(people: People, actor: str | int | None) -> str | None:
     """A person's name; "Autopilot" only for what Autopilot or the touchless rule did; any other service reads "System"
     (the dispatch that sends an order a person approved is not Autopilot)."""
     kind, _, name = str(actor or "").partition(":")
-    if kind in {"rule", "agent"} or (kind in {"service", "system"} and name.startswith("autopilot")):
+    if (kind in {"service", "system"} and name.startswith("autopilot")) or (
+        kind == "rule" and name.startswith(("autopilot", "touchless"))
+    ):
         return "Autopilot"
     if kind == "buyer":  # the approval of a catalog order is the buyer's own issue (orders/workflow.py)
         return f"{people.display(people(name)) or name} (buyer's issue)"
-    return people.display(people(actor))
+    return people.display(people(actor)) or ("System" if kind in {"rule", "agent"} else None)
 
 
 def _po_contact(db: Session, supplier: str, address: str | None) -> dict[str, Any] | None:

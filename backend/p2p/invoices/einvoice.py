@@ -234,6 +234,8 @@ def page_mismatches(qr: EInvoice, page: str) -> list[str]:
         out.append(f"the supplier GSTIN {qr.seller_gstin} in the QR code is not printed on the page")
     if qr.total is not None:
         forms = "|".join(re.escape(f) for f in _amount_forms(qr.total))
-        if not re.search(rf"(?<![\d,.])(?:{forms})(?!\d)(?![.,]\d)", flat):
+        # nothing numeric before it, and a dot only as the end of a currency marker ("Rs.1,61,955.00", "INR.161955")
+        before = r"(?<![\d,])(?:(?<!\.)|(?i:(?<=Rs\.)|(?<=INR\.)|(?<=\u20b9\.)))"
+        if not re.search(rf"{before}(?:{forms})(?!\d)(?![.,]\d)", flat):
             out.append(f"the total {qr.total:.2f} in the QR code is not printed on the page")
     return out

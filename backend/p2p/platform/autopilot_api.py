@@ -1,5 +1,6 @@
 """Tenant-scoped Autopilot settings, decision evidence and retries."""
 
+import logging
 from datetime import date
 from typing import Annotated, Any
 
@@ -14,6 +15,7 @@ from p2p.platform import audit, payment_api, permissions, routing, sod
 from p2p.platform.rows import rows
 from p2p.requests import demand_list
 
+log = logging.getLogger(__name__)
 router = APIRouter(tags=["autopilot"])
 Db = Annotated[Session, Depends(routing.tenant_session)]
 Ctx = Annotated[routing.TenantContext, Depends(routing.tenant_context)]
@@ -61,7 +63,12 @@ def put_policy(body: autopilot_policy.PolicyEdit, db: Db, ctx: SettingsAdmin) ->
     result = autopilot_policy.publish(db, ctx.slug, sod.user(ctx.user_id), body, now=now)
     db.commit()
     if body.enabled:  # demand that arrived while Autopilot was off is planned now, not at the next import
-        demand_list.resume_waiting(db, ctx.slug, now=now)
+        try:
+            demand_list.resume_waiting(db, ctx.slug, now=now)
+        except Exception:  # noqa: BLE001 - the saved policy stays saved; the daily store check plans the waiting demand
+            db.rollback()
+            log.exception("Autopilot policy saved, but its waiting demand could not be planned now")
+            return {**result, "waiting_demand": "saved; waiting demand will be picked up by the next run"}
     return result
 
 
