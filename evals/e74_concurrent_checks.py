@@ -36,9 +36,11 @@ CKN = "PLT-CKN"
 
 def run(ctx: Any) -> Outcome:
     env.forget_tenants(PREFIX)
+    b.DEMO_AUTOPILOT = False  # written for the person-confirmed flow: the Autopilot of the demo company is off
     try:
         return _run(ctx)
     finally:
+        b.DEMO_AUTOPILOT = True
         env.forget_tenants(PREFIX)
 
 
@@ -81,13 +83,15 @@ def _round(out: Outcome, check: b.Checker, co: s2.Co, n: int, app: Any) -> None:
     ]  # fmt: skip
     gate = threading.Barrier(len(calls))
     answers: list[Any] = [None] * len(calls)
+    bodies: list[Any] = [None] * len(calls)
 
     def go(i: int) -> None:
         c = TestClient(app)
         method, path, body = calls[i]
         gate.wait(timeout=30)
         try:
-            answers[i] = c.request(method, path, json=body, headers=headers).status_code
+            r = c.request(method, path, json=body, headers=headers)
+            answers[i], bodies[i] = r.status_code, (r.json() if r.status_code == 200 else {})
         except Exception as exc:  # noqa: BLE001 - a crash in a thread is a finding, not a lost thread
             answers[i] = f"{type(exc).__name__}: {exc}"
 
@@ -99,6 +103,11 @@ def _round(out: Outcome, check: b.Checker, co: s2.Co, n: int, app: Any) -> None:
         t.join(timeout=300)
     check(all(a in (200, 409) for a in answers[:2]) and 200 in answers[:2] and answers[2] == 200,
           f"round {n}: the calls answered {answers} (checks 200 or 409, at least one 200; count 200)")  # fmt: skip
+    counted = bodies[2] or {}
+    if counted.get("status") == "pending" and counted.get("proposal_id") is not None:  # a count that differs needs a second person
+        decided = co.call(co.holders("approver")[0], "POST", f"/api/inventory/count-proposals/{counted['proposal_id']}/decide",
+                          {"decision": "approve", "note": "eval: the second person"})  # fmt: skip
+        check(decided.status_code == 200, f"round {n}: the Manager approving the count answered {decided.status_code}")
     _pending, proposal_problems = material_intake.pending(co.db)
     for problem in proposal_problems:
         check(False, f"round {n}: the concurrent checks did not leave one clean proposal per request: {problem}")
