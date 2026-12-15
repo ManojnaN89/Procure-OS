@@ -630,6 +630,7 @@ class Co(s2.Co):
         check(r.status_code == 200, f"{label}: submitting {no} answered {r.status_code} {r.text[:200]}")
         status = self.approve(no)
         check(status == "approved", f"{label}: request {no} is {status} after its approvers acted, not approved")
+        self.buyer_sources(no)
         self.work()
         rfq = self.one("select no from rfq where request_no = :r order by no limit 1", r=no)
         if not check(rfq is not None, f"{label}: request {no} has no quotation request"):
@@ -641,12 +642,15 @@ class Co(s2.Co):
         invited = [x[0] for x in self.q("select supplier_code from rfq_supplier where rfq_no = :n order by 1", n=rfq)]
         if not check(bool(invited), f"{label}: {rfq} asked no supplier"):
             return ""
+        from p2p.formulas.calendar import business_today
+
+        # the order line is due on the quote's delivery date (a date per line): quote the need-by day
         pick = next((s for s in ("SUP-005", "SUP-003") if s in invited), invited[0])
         for supplier in invited:
             unit = price if supplier == pick else str(D(price) + 10)
             q = {"supplier_code": supplier, "valid_until": "2026-12-31", "freight": "0",
                  "lines": [{"rfq_line_no": 1, "unit_price": unit, "discount_pct": "0", "gst_rate": "18",
-                            "delivery_days": 7}]}  # fmt: skip
+                            "delivery_days": (NEED_BY - business_today()).days}]}  # fmt: skip
             r = self.call(buyer, "POST", f"/api/rfqs/{rfq}/quotes", q)
             check(r.status_code == 200, f"{label}: quote of {supplier} on {rfq}: {r.status_code} {r.text[:150]}", "medium")
         r = self.call(buyer, "POST", f"/api/rfqs/{rfq}/award", {"choices": {"1": pick}})
@@ -686,6 +690,7 @@ class Co(s2.Co):
             return ""
         self.call(buyer, "POST", f"/api/requisitions/{no}/submit", {"override_reason": f"{label}: a separate case"})
         self.approve(no)
+        self.buyer_sources(no)
         self.work()
         self.release_holds(no)
         orders = [x[0] for x in self.q("select distinct po_no from po_line where request_no = :r order by 1", r=no)]

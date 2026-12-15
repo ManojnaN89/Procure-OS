@@ -222,8 +222,7 @@ def _q1(check: b.Checker, co: s2.Co, st: s2.Stock) -> None:
 
 def _count(check: b.Checker, co: s2.Co, st: s2.Stock) -> None:
     """A count counts usable stock: 41 bearings found beside the 8 rusty ones on hold."""
-    r = co.call(co.role("store"), "POST", "/api/inventory/count",
-                {"item_code": "RM-06", "location": CKN, "counted_qty": "41", "reason": "Cycle count"})  # fmt: skip
+    r = co.count_stock("RM-06", CKN, 41, "Cycle count")
     check(r.status_code == 200, f"count of RM-06 answered {r.status_code}: {r.text[:200]}")
     co.confirm_checks()
     st.count("RM-06", CKN, Decimal(41))

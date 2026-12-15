@@ -17,6 +17,7 @@ first"): by the order the platform numbered the material requests, the one fact 
 """
 
 import contextlib
+import dataclasses
 import csv
 import io
 import json
@@ -968,11 +969,12 @@ class Company:
         folder = Path(tempfile.mkdtemp(prefix=f"{self.prefix}_{self.name}_"))
         self.dataset = folder / "dataset"
         self.slug = env.slug(self.prefix)
-        demo.reset_company(demo.company(self.name), self.dataset, credentials=folder / "credentials", slug=self.slug)
+        company = demo.company(self.name)
+        policy = company.data.get("autopilot_policy")
+        if not DEMO_AUTOPILOT and policy:  # published off from the start: the demand loaded at the reset is not planned by it
+            company = dataclasses.replace(company, data={**company.data, "autopilot_policy": {**policy, "enabled": False}})
+        demo.reset_company(company, self.dataset, credentials=folder / "credentials", slug=self.slug)
         self.db = Session(routing.engine_for(self.slug))
-        if not DEMO_AUTOPILOT:
-            self.db.execute(text("update autopilot_policy_version set enabled = false"))
-            self.db.commit()
         self.password = demo.DEV_PASSWORD
         self.passwords: dict[str, str] = {}  # the logins the reset wrote ("email password # ..."), else the dev one
         creds = folder / "credentials"
@@ -1004,7 +1006,7 @@ class Company:
 
     # The four-role Apex has no store person, requester or approver of its own: Operations stores and asks, the Manager
     # approves (as `lib.build_world` already reads it). A company that has the role itself keeps it.
-    ROLE_STANDS_IN = {"store": "operations", "requester": "operations", "approver": "manager"}
+    ROLE_STANDS_IN = {"store": "operations", "requester": "operations", "approver": "manager", "ap": "finance"}
 
     def holders(self, role: str) -> list[str]:
         found = sorted(c for c, held in self.roles.items() if role in held)
@@ -1127,8 +1129,10 @@ class Company:
         if r.status_code != 200:
             return r
         body = js(r)
-        mr_nos = [str(c["no"]) for c in body.get("checked") or []]
-        if any(c.get("purchase_request") is not None for c in body.get("checked") or []):
+        # the answer lists the checks it ran under `checked`, and the ones waiting for the store under `pending`
+        found = [*(body.get("checked") or []), *(body.get("pending") or [])]
+        mr_nos = sorted({str(c.get("mr_no") or c["no"]) for c in found})
+        if any(c.get("purchase_request") is not None for c in found):
             raise AssertionError("Run store check raised a purchase request before the store confirmed it")
         after_reserved = {
             r[0]: D(r[1]) for r in self.q("select mr_no, sum(reserved_qty) from material_request_line group by mr_no")
@@ -1245,10 +1249,36 @@ class Company:
                     break
         return str(self.one("select status from request where no = :n", n=no) or "")
 
+    def buyer_sources(self, no: str) -> None:
+        """Where Autopilot is off and the setting `auto_source_requests` is off (Apex's), an approved request waits for
+        the buyer to choose to buy it; otherwise the worker sources it."""
+        autopilot_sources = self.one(
+            "select enabled and not trial_mode and po_mode = 'local' from autopilot_policy_version "
+            "where effective_from <= current_date order by revision desc limit 1"
+        )
+        if self.one("select value from org_setting where key = 'auto_source_requests'") == "false" and not autopilot_sources:
+            self.call(self.holders("buyer")[0], "POST", f"/api/requisitions/{no}/source")
+
+    def release_all_holds(self) -> None:
+        """A consolidation proposal (WP10) may hold approved lines to be bought together with another of their lane. The
+        scenarios buy each request on its own order, so the buyer rejects the proposals and the lines are ordered."""
+        from p2p.platform import sod
+        from p2p.sourcing import consolidation
+
+        held = [int(x[0]) for x in self.q("select distinct proposal_id from consolidation_line where state = 'held'")]
+        if not held:
+            return
+        actor = sod.user(self.user_id(self.holders("buyer")[0]))
+        with lib.owner_session(self.slug) as session:
+            for proposal in held:
+                consolidation.reject(session, proposal, actor, "eval: these requests are bought on their own")
+        self.work()
+
     def source(self) -> None:
         """Sourcing and ordering as the spec's setup names them (`p2p.cli source`, the worker, `p2p.cli order`)."""
         cli("source", self.slug)
         self.work()
+        self.release_all_holds()
         cli("order", self.slug)
         self.work()
 
