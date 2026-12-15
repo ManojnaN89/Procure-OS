@@ -1,12 +1,14 @@
 """E214: the operating profile decides what a company must set up (WP2), written from the review's WP2 and §2.2 row 7.
 
-A company chooses one of three profiles - manufacturing planned in an ERP, manufacturing planned here, services and
-trading - and the platform holds it to the setup work that profile needs. The oracle is the matrix the review states,
-restated here: every setup area is mandatory for both manufacturing profiles, and a services and trading company is only
+A company chooses one of four profiles - manufacturing with an ERP that sends production orders, manufacturing planned in
+an ERP, manufacturing planned here, services and trading - and the platform holds it to the setup work that profile
+needs. The oracle is the matrix the review states, restated here: every setup area is mandatory for the three
+manufacturing profiles, and a services and trading company is only
 shown its stock position (optional: a warning, never a blocker). Two things follow and are checked through the public API:
 a company with no stock loaded cannot go live as a manufacturer but may as a services company, and a services company is
-not required to have a place that holds stock. Changing the profile is a control change: one administrator proposes, a
-different one approves, a reason is required, and one change waits at a time. Nothing here reads the implementation.
+not required to have a place that holds stock. Changing the profile is a control change: a reason is required and one
+administrator's change applies at once (D60, the history and the audit log say who and why). Nothing here reads the
+implementation.
 """
 
 import uuid
@@ -30,11 +32,12 @@ REQUIREMENT = (
     "matrix), §10 WP2 2.1 and 2.2; D-22 (a control change is proposed by one administrator and approved by another)"
 )
 PASSWORD = "correct horse battery"
-PROFILES = ("manufacturing_erp", "manufacturing_standalone", "services_trading")
+PROFILES = ("manufacturing_erp_orders", "manufacturing_erp", "manufacturing_standalone", "services_trading")
 # the matrix the review states, written from the profile's own description (not from the code)
 MANDATORY = "mandatory"
 OPTIONAL = "optional"
 ORACLE = {
+    "manufacturing_erp_orders": {},  # the same as the ERP one
     "manufacturing_erp": {area: MANDATORY for area in (
         "masters", "admins", "approval_bands", "approvers", "non_po_rules", "separation", "duties", "pending_changes",
         "company_bank", "supplier_bank", "payment_payers", "holidays", "close_ready", "cutover_import", "stock_position")},
@@ -44,6 +47,7 @@ ORACLE = {
         "company_bank", "supplier_bank", "payment_payers", "holidays", "close_ready", "cutover_import")} | {"stock_position": OPTIONAL},
 }  # fmt: skip
 ORACLE["manufacturing_standalone"] = dict(ORACLE["manufacturing_erp"])
+ORACLE["manufacturing_erp_orders"] = dict(ORACLE["manufacturing_erp"])
 ADDED_AREAS = ("non_po_rules", "payment_payers", "close_ready")
 NO_STOCK = "no opening stock and no stock history loaded"
 NO_STORE = "no location holds stock"
@@ -100,7 +104,7 @@ def _run(ctx: lib.Ctx) -> Outcome:
             headers=heads["admin"],
         )
 
-    # 1. the three profiles and the matrix, as the review states it
+    # 1. the four profiles and the matrix, as the review states it
     named = client.get("/api/setup/profiles", headers=heads["admin"])
     check(named.status_code == 200, f"the profiles answered {named.status_code}")
     found = js(named) if named.status_code == 200 else {}
@@ -147,36 +151,22 @@ def _run(ctx: lib.Ctx) -> Outcome:
         f"a manufacturing company with no stock is not blocked: {blocked}",
     )
 
-    # 3. changing the profile: a reason, one at a time, by another administrator
+    # 3. changing the profile: a reason, and one administrator's change applies at once (D60)
     check(
         propose("services_trading", " ").status_code == 422,
         "a profile change with no reason was accepted",
     )
     check(propose("food_service").status_code == 422, "an unknown profile was accepted")
+    applied = propose("services_trading")
     check(
-        propose("services_trading").status_code == 202,
-        "the profile change was not taken as a proposal",
+        applied.status_code == 200 and js(applied).get("status") == "applied",
+        f"the profile change was not applied at once: {applied.status_code} {applied.text[:160]}",
     )
-    waiting = propose("manufacturing_erp")
-    check(
-        waiting.status_code == 409,
-        f"a second change while one waits answered {waiting.status_code}",
-    )
+    again = propose("services_trading")
+    check(again.status_code == 409, f"choosing the profile the company already has answered {again.status_code}")
     proposals = client.get("/api/setup/pending", headers=heads["admin2"]).json()
     mine = [p for p in proposals if p.get("area") == "company" and p.get("key") == "operating_profile"]
-    check(len(mine) == 1, f"the waiting change is not listed once: {proposals}")
-    if mine:
-        pid = int(mine[0]["proposal_id"])
-        refused = client.post(f"/api/admin/proposals/{pid}/approve", json={}, headers=heads["admin"])
-        check(
-            refused.status_code == 403,
-            f"the proposer approved their own change ({refused.status_code})",
-        )
-        done = client.post(f"/api/admin/proposals/{pid}/approve", json={}, headers=heads["admin2"])
-        check(
-            done.status_code == 200 and js(done).get("execution") == "ok",
-            f"the change was not applied: {done.text[:200]}",
-        )
+    check(not mine, f"a change applied at once is still listed as waiting: {mine}")
     after = readiness()
     check(
         after.get("profile") == "services_trading",
@@ -209,15 +199,12 @@ def _run(ctx: lib.Ctx) -> Outcome:
         NO_STORE not in services,
         f"a services company is still asked for a store: {services}",
     )
-    # back to a manufacturer (two administrators, the same way), and it is
+    # back to a manufacturer (applied at once the same way), and it is
     asked = propose("manufacturing_standalone")
     check(
-        asked.status_code == 202,
+        asked.status_code == 200 and js(asked).get("status") == "applied",
         f"the second profile change answered {asked.status_code}",
     )
-    if asked.status_code == 202:
-        pid = int(asked.json()["proposal_id"])
-        client.post(f"/api/admin/proposals/{pid}/approve", json={}, headers=heads["admin2"])
     manufacturing = [
         p for c in readiness("setup").get("checks", []) if c.get("code") == "masters" for p in c.get("problems") or []
     ]
@@ -252,11 +239,11 @@ def _run(ctx: lib.Ctx) -> Outcome:
         "the store read the matrix",
     )
 
-    # 6. the change is in the setup history with who proposed and who approved it
+    # 6. the change is in the setup history with who made it
     history = (
         db.execute(
             text(
-                "select area, key, reason, old_value, new_value, approved_by from setup_change where key = 'operating_profile' order by id"
+                "select area, key, reason, old_value, new_value, by_user from setup_change where key = 'operating_profile' order by id"
             )
         )
         .mappings()
@@ -272,8 +259,8 @@ def _run(ctx: lib.Ctx) -> Outcome:
               f"the history row is {dict(first)}")  # fmt: skip
         check(first["new_value"] == "services_trading" and second["new_value"] == "manufacturing_standalone",
               f"the history values are {[h['new_value'] for h in history]}")  # fmt: skip
-        check(first["approved_by"] is not None and second["approved_by"] is not None,
-              "a profile change was applied without an approver")  # fmt: skip
+        check(bool(first["by_user"]) and bool(second["by_user"]),
+              "a profile change was applied without recording who made it")  # fmt: skip
 
     db.close()
     return out
