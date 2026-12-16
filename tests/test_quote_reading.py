@@ -1026,6 +1026,27 @@ def test_a_basis_the_reply_does_not_state_empties_the_price_too() -> None:
     assert kept.reading.lines[0].price_per_qty is None  # never Rs 1,820 a kg
 
 
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        ("Copper winding wire: Rs 1,820 per 10 kg", False),
+        ("Copper winding wire: Rs 1820/- + GST per 10 kgs", False),
+        ("Copper winding wire: Rs 1820 / 10 kg", False),
+        ("Copper winding wire: Rs 1820 per kg", True),
+        ("Copper winding wire: Rs 1820 per 1 kg", True),
+        ("Copper winding wire: Rs 1820, 22 kg ready", True),
+    ],
+)
+def test_a_printed_basis_the_model_did_not_copy_never_becomes_the_price_of_one(text: str, kept: bool) -> None:
+    asked = [RfqLine(1, "W", "Copper winding wire", D(22), D(18), None, "kg")]  # no estimate to catch a tenfold price
+    got = build_proposal(
+        reading(line("Copper winding wire", "1820")), asked, received_on=date(2026, 11, 6), source=text
+    )
+
+    assert got.lines[0].unit_price == (D(1820) if kept else None)
+    assert bool(got.missing) is not kept
+
+
 # ---- reading a reply again ----------------------------------------------------------------------
 
 

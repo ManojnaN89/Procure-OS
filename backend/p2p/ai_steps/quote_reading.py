@@ -479,10 +479,31 @@ def _enter_words(label: str, name: str) -> str:
 _BASIS_LABEL = {"unit_price": "Price", "discount_pct": "Discount", "gst_rate": "GST rate", "delivery": "Delivery"}
 
 
-def _price_of_one(line: ReadLine, target: RfqLine) -> tuple[Decimal | None, str | None, str | None]:
+_AFTER_PRICE = re.compile(
+    r"\s*(?:/-)?\s*(?:\+\s*GST|plus\s+GST)?\s*(?:per|for|/)\s*(\d[\d,]*(?:\.\d+)?)\s*([a-z]+)", re.IGNORECASE
+)
+
+
+def _printed_basis(price: Decimal, source: str) -> str | None:
+    """'10 kg' when the document prints this price for more than one unit ('1,820 per 10 kg'), else None. It only catches
+    a basis the model did not copy: the price is then left for the buyer, never taken as the price of one."""
+    for found in re.finditer(r"\d[\d,]*(?:\.\d+)?", source):
+        if to_decimal(found[0].replace(",", "")) != price:
+            continue
+        after = _AFTER_PRICE.match(source, found.end())
+        if after and read_unit(after[2]) is not None and to_decimal(after[1].replace(",", "")) != 1:
+            return f"{after[1]} {after[2]}"
+    return None
+
+
+def _price_of_one(
+    line: ReadLine, target: RfqLine, source: str | None = None
+) -> tuple[Decimal | None, str | None, str | None]:
     """The price of one unit of the RFQ line from the printed price: (price, a note in words, why it is left empty).
     A price with no basis is for one unit. A basis is divided out in code, only when it is in the line's own unit."""
     price = line.unit_price
+    if price is not None and line.price_per_qty is None and source and (printed := _printed_basis(price, source)):
+        return None, None, f"the document gives it per {printed}"
     if price is None or (line.price_per_qty is None and not line.price_per_unit):
         return price, None, None
     unit = (line.price_per_unit or "").strip()
@@ -557,7 +578,7 @@ def build_proposal(
             out.problems.append(f"could not tell which requested item '{line.item}' is")
             continue
         blank = set((to_enter or {}).get(index, []))
-        price, basis_note, basis_problem = _price_of_one(line, target)
+        price, basis_note, basis_problem = _price_of_one(line, target, source)
         if line.unit_price is None and "unit_price" not in blank:
             out.assumptions.append(f"no unit price was stated for {target.name}, so it is left out")
             continue
