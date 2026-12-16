@@ -542,7 +542,9 @@ def release_late(db: Session, rfq_no: str, new_due: date, actor: Actor) -> list[
     return [int(r[1]) for r in rows]
 
 
-def read_reply(db: Session, tenant: str, email_id: int, gateway: Gateway | None, *, as_of: date) -> int | None:
+def read_reply(
+    db: Session, tenant: str, email_id: int, gateway: Gateway | None, *, as_of: date, fresh: bool = False
+) -> int | None:
     """Read one incoming email about an RFQ into a draft. Returns the draft's id, or None if there is nothing to do."""
     mail = (
         db.execute(
@@ -631,7 +633,7 @@ def read_reply(db: Session, tenant: str, email_id: int, gateway: Gateway | None,
         )
         outcome = run_step(
             db, tenant, reading_step.STEP, source, gateway=gateway, review_assignee=_buyer_user(db),
-            entity="rfq", entity_id=rfq_no, inputs={"items": items},
+            entity="rfq", entity_id=rfq_no, inputs={"items": items}, fresh=fresh,
         )  # fmt: skip
         if outcome.completion:
             model = f"{outcome.completion.provider}/{outcome.completion.model}"
@@ -1083,6 +1085,38 @@ def dismiss_draft(db: Session, draft_id: int, actor: Actor, note: str | None = N
     )
     audit.record(db, actor, "quote_draft.dismiss", "quote_draft", draft_id, reason=note)
     db.commit()
+
+
+def read_again(
+    db: Session, tenant: str, draft_id: int, actor: Actor, gateway: Gateway | None, *, as_of: date
+) -> int | None:
+    """Read the email of a reply again: its draft, when it is waiting or the reading failed, is closed (audited) and the
+    mail is read afresh into one new draft. A confirmed reply is never read again."""
+    draft = _locked(db, draft_id)
+    if draft["status"] not in ("pending", "needs_person"):
+        raise ReplyError(
+            f"draft {draft_id} is {draft['status']}; only a reply that is waiting or was not read can be read again"
+        )
+    if not capabilities.is_on(db, "sourcing"):
+        raise ReplyError("Reading replies is switched off. Enter the quote yourself, or ask an administrator.")
+    if gateway is None or not gateway.configured(reading_step.STEP.name, db):
+        raise ReplyError("No model is available to read this reply. Enter the quote yourself, or ask an administrator.")
+    before = {k: draft[k] for k in ("status", "email_id", "supplier_code", "intent", "problems", "reading", "proposal")}
+    try:
+        db.execute(text("delete from quote_draft where id = :i"), {"i": draft_id})
+        audit.record(
+            db, actor, "quote_draft.reread", "quote_draft", draft_id, before=before,
+            reason="a person asked for the reply to be read again",
+        )  # fmt: skip
+        tasks.close(db, SENDER_TASK, {"draft": draft_id}, actor, "the reply is read again")
+        new = read_reply(db, tenant, int(draft["email_id"]), gateway, as_of=as_of, fresh=True)
+    except Exception:
+        db.rollback()  # the old draft stays whatever went wrong
+        raise
+    if new is None:
+        db.rollback()
+        raise ReplyError("This reply could not be read again.")
+    return new
 
 
 def drafts_of(db: Session, rfq_no: str) -> list[dict[str, Any]]:

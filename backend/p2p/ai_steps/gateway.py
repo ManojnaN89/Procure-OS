@@ -211,6 +211,17 @@ class Gateway:
 
     # ---- public interface --------------------------------------------------------------------
 
+    def configured(self, step: str, db: Session | None = None) -> bool:
+        """True when some model of the step's route has a key (the company's or the environment's)."""
+        with ExitStack() as clients:
+            for entry in self._route(step, db):
+                try:
+                    if self._adapter_for(db, entry[0], clients) is not None:
+                        return True
+                except BadRequest:
+                    continue
+        return False
+
     def complete(
         self,
         step: str,

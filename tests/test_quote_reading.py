@@ -900,3 +900,96 @@ def test_confirming_a_reply_with_these_terms_keeps_them_on_the_quote(shop: Sessi
         )
     ).one()
     assert tuple(quote) == (D(30), D(600), "Tooling", "linked", "copper", D(780), "kg")
+
+
+# ---- reading a reply again ----------------------------------------------------------------------
+
+
+def _unread(shop: Session, rfq: str) -> tuple[int, int]:
+    """A reply whose reading failed (the model named an item that is not in the mail)."""
+    email_id = _inbox(shop, rfq, SELLER, SEAL_EMAIL)
+    bad = _as_json(reading(line("Gizmo", "195")))
+    return email_id, _read(shop, email_id, _gateway(bad, strong=(bad,))[0])  # type: ignore[return-value]
+
+
+def test_a_reply_that_was_not_read_is_read_again_into_one_new_draft_and_the_old_one_is_closed(
+    shop: Session, outbox: Outbox
+) -> None:  # noqa: F811
+    _, rfq = _sent_rfq(shop, outbox)
+    email_id, first = _unread(shop, rfq)
+    assert _draft(shop, first)["status"] == "needs_person"
+
+    new = replies.read_again(shop, shop.info["slug"], first, sod.user(7), _gateway(_as_json(_seal()))[0], as_of=TODAY)
+
+    assert new is not None and new != first
+    assert shop.execute(
+        text("select count(*), min(status) from quote_draft where email_id = :e"), {"e": email_id}
+    ).one() == (1, "pending")
+    assert (
+        shop.execute(
+            text("select count(*) from audit_event where action = 'quote_draft.reread' and entity_id = :d"),
+            {"d": str(first)},
+        ).scalar_one()
+        == 1
+    )
+
+
+def test_a_draft_still_waiting_is_replaced_never_doubled(shop: Session, outbox: Outbox) -> None:  # noqa: F811
+    _, rfq = _sent_rfq(shop, outbox)
+    email_id = _inbox(shop, rfq, SELLER, SEAL_EMAIL)
+    first = _read(shop, email_id, _gateway(_as_json(_seal()))[0])
+    assert first is not None and _draft(shop, first)["status"] == "pending"
+
+    gw, provider = _gateway(_as_json(_seal()))
+    new = replies.read_again(shop, shop.info["slug"], first, sod.user(7), gw, as_of=TODAY)
+
+    assert provider.calls == ["cheap"]  # the model was asked again, not answered from what it said before
+    assert shop.execute(text("select count(*) from quote_draft where email_id = :e"), {"e": email_id}).scalar_one() == 1
+    assert new is not None and _draft(shop, new)["status"] == "pending"
+
+
+def test_a_confirmed_reply_is_never_read_again(shop: Session, outbox: Outbox) -> None:  # noqa: F811
+    _, rfq = _sent_rfq(shop, outbox)
+    draft = _read(shop, _inbox(shop, rfq, SELLER, SEAL_EMAIL), _gateway(_as_json(_seal()))[0])
+    assert draft is not None
+    replies.confirm_draft(shop, shop.info["slug"], draft, sod.user(7), as_of=TODAY)
+
+    with pytest.raises(replies.ReplyError, match="is applied"):
+        replies.read_again(shop, shop.info["slug"], draft, sod.user(7), _gateway(_as_json(_seal()))[0], as_of=TODAY)
+    assert shop.execute(text("select count(*) from quote_draft")).scalar_one() == 1
+
+
+def test_with_no_model_the_reply_is_not_read_again_and_the_buyer_is_told(shop: Session, outbox: Outbox) -> None:  # noqa: F811
+    _, rfq = _sent_rfq(shop, outbox)
+    _, first = _unread(shop, rfq)
+    nobody = Gateway({}, {"quote_reading": [("fake", "cheap")], "default": [("fake", "cheap")]}, sleep=lambda s: None)
+
+    for gateway in (None, nobody):
+        with pytest.raises(replies.ReplyError, match="No model is available"):
+            replies.read_again(shop, shop.info["slug"], first, sod.user(7), gateway, as_of=TODAY)
+    assert _draft(shop, first)["status"] == "needs_person"  # the old draft is still there
+
+
+def test_the_read_again_button_is_the_buyers_and_asks_the_model_once_more(shop: Session, outbox: Outbox) -> None:  # noqa: F811
+    from p2p.platform import ui_api
+
+    logins = _logins(shop)
+    slug = shop.info["slug"]
+    _, rfq = _sent_rfq(shop, outbox)
+    _, first = _unread(shop, rfq)
+    buyer, other = _headers(slug, logins["buyer"], "Buyer"), _headers(slug, logins["keeper"], "Requester")
+    url = f"/api/quote-drafts/{first}/read-again"
+    ui_api.use_gateway(_gateway(_as_json(_seal()))[0])
+    try:
+        assert client.post(url).status_code == 401
+        assert client.post(url, headers=other).status_code == 403
+        done = client.post(url, headers=buyer)
+    finally:
+        ui_api.use_gateway(None)
+
+    assert done.status_code == 200 and done.json()["draft_id"] != first
+    (shown,) = client.get(f"/api/rfqs/{rfq}", headers=buyer).json()["drafts"]
+    assert shown["status"] == "pending" and shown["lines"][0]["unit_price"] == "190"
+    assert client.post(url, headers=buyer).status_code == 409  # the old draft is gone: nothing to read again
+
+

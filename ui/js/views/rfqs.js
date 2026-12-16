@@ -1593,6 +1593,19 @@ const RfqsView = {
         if (btn.isConnected) btn.disabled = false;
       }
     }));
+    document.querySelectorAll(".draftReread").forEach((btn) => btn.addEventListener("click", async () => {
+      const note = document.querySelector(`.draftNote[data-id="${btn.dataset.id}"]`);
+      btn.disabled = true;
+      try {
+        const res = await API.postJSON(`/api/quote-drafts/${btn.dataset.id}/read-again`, {});
+        if (res.ok) { this.notify(r, "reply read again", "Check the new reading"); return rerender(); }
+        if (note) note.textContent = this.failWords(res, "The reply could not be read again.");
+      } catch {
+        if (note) note.textContent = "That did not work: the server could not be reached. Try again.";
+      } finally {
+        if (btn.isConnected) btn.disabled = false;
+      }
+    }));
     document.querySelectorAll(".draftDismiss").forEach((btn) => btn.addEventListener("click", async () => {
       const field = document.getElementById(`draftDismissReason${btn.dataset.id}`);
       const input = field.querySelector("input");

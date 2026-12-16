@@ -99,6 +99,7 @@ function replyCard(view, r, d, can) {
       <button type="button" class="btn btn-sm btn-ghost" data-preview-draft="${esc(d.id)}"><i class="ti ti-file-search" aria-hidden="true"></i> Preview source</button>
       <a class="btn btn-sm btn-ghost" href="#/rfqs/${encodeURIComponent(r.id)}?${new URLSearchParams({ quoteDraft: d.id, trail: "1" })}">Decision trail</a>
       <span class="rfq-tools-gap"></span>
+      ${can ? `<button type="button" class="btn btn-sm draftReread" data-id="${esc(d.id)}">Read again</button>` : ""}
       ${can ? `<button type="button" class="btn btn-sm draftDismiss" data-id="${esc(d.id)}">Dismiss</button>` : ""}
       ${can && confirmable ? `<button type="button" class="btn btn-primary btn-sm draftConfirm" data-id="${esc(d.id)}">${d.intent === "decline" ? "Confirm the refusal" : "Confirm this quote"}</button>` : ""}
     </footer>

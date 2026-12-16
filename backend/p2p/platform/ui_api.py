@@ -2520,6 +2520,20 @@ def dismiss_quote_draft(
     return {"status": "dismissed"}
 
 
+@router.post("/quote-drafts/{draft_id}/read-again", dependencies=[ratelimit.limited("model")])
+def read_quote_draft_again(
+    draft_id: int, db: Db, ctx: Annotated[routing.TenantContext, Depends(require("rfq.create"))]
+) -> dict[str, Any]:
+    """A buyer has a supplier's reply read again: the old draft is closed and the mail becomes one new draft."""
+    try:
+        new = replies.read_again(
+            db, ctx.slug, draft_id, sod.user(ctx.user_id), assistant_gateway(), as_of=business_today()
+        )
+    except replies.ReplyError as exc:
+        raise HTTPException(409, str(exc)) from None
+    return {"draft_id": new}
+
+
 @router.post("/rfqs/{no}/quotes")
 def enter_rfq_quote(
     no: str, payload: dict[str, Any], db: Db, ctx: Annotated[routing.TenantContext, Depends(require("rfq.create"))]

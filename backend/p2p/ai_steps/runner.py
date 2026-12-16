@@ -108,9 +108,11 @@ def run_step(
     case_id: int | None = None,
     capability: str | None = None,
     review_title: str | None = None,
+    fresh: bool = False,
 ) -> StepResult:
     """Run the step (see the module). Its capability (by its name when not given) must be switched on; when it is off,
-    no model is asked and a person gets the reading to do."""
+    no model is asked and a person gets the reading to do. `fresh` asks the model again instead of taking an answer
+    kept for the same question."""
     capability = capability or CAPABILITY_OF.get(step.name)
     if capability is not None and not _capability_on(db, capability):
         return _send_to_person(
@@ -119,7 +121,7 @@ def run_step(
         )  # fmt: skip
     with trace.span(capability=capability, entity=entity, entity_id=entity_id):
         return _run(db, tenant, step, source, gateway, review_assignee, entity, entity_id, inputs, review_sla_hours,
-                    case_id, review_title)  # fmt: skip
+                    case_id, review_title, fresh)  # fmt: skip
 
 
 def _run(
@@ -135,13 +137,16 @@ def _run(
     review_sla_hours: Decimal | int,
     case_id: int | None,
     review_title: str | None,
+    fresh: bool,
 ) -> StepResult:
     messages = step_messages(step, source, inputs)
     failures: list[str] = []
     last: tuple[BaseModel, Completion] | None = None
     for attempt, route_name in enumerate((step.name, f"{step.name}.strong")):
         try:
-            got = gateway.extract(route_name, messages, step.schema, db=db, prompt_version=step.prompt_version)
+            got = gateway.extract(
+                route_name, messages, step.schema, db=db, prompt_version=step.prompt_version, use_cache=not fresh
+            )
         except ModelRefusal:
             last = None
             failures = [f"{route_name}: the model declined to read this source"]
