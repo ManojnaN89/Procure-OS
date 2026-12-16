@@ -84,7 +84,12 @@ def test_a_bank_line_and_a_supplier_statement_are_named_by_what_a_person_knows_o
         _case("bank_line", "36", amount="4380.00"),
         _case("bank_line", "37", amount="4380.00"),
         _case("bank_line", "38", amount="4380.50", since="2026-12-13"),
-        _case("statement_difference", "1", short_title="Deccan Castings Pvt Ltd", link="#/reconciliation/supplier-statements"),
+        _case(
+            "statement_difference",
+            "1",
+            short_title="Deccan Castings Pvt Ltd",
+            link="#/reconciliation/supplier-statements",
+        ),
     ]
     # when the board draws them
     shown = common.merged(common.exception_rows(cases))
