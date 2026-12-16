@@ -219,6 +219,8 @@ def test_manager_inbox_shows_a_legacy_budget_amount_and_matches_the_tiles_whole_
             },
         ],
     )
+    # who may decide is tested with the proposals; here the person may
+    monkeypatch.setattr(decisions.proposals, "may_decide", lambda *_: True)
     (budget,) = decisions._proposals(env.db, env.uid, TODAY, env.calendar)
     monkeypatch.setattr(
         decisions,

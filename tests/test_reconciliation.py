@@ -458,6 +458,16 @@ def test_the_trace_shows_the_return_the_inspection_result_and_the_credit_note_an
     assert {i["no"] for i in stages["invoice"]} == {billed.no, credit}
     assert next(i for i in stages["invoice"] if i["no"] == credit)["type"] == "credit_note"
 
+    # and someone who works on invoices (and never receives goods) sees the deliveries; a requester does not
+    delivered = {"goods_receipt", "inspection", "supplier_return"}
+    for role, sees in (("AP", True), ("Requester", False)):
+        person = users.create_user(ledger.info["slug"], f"trace-{role[:2].lower()}@x.example", "pw-pw-pw-1", role, role)
+        reader = track.Reader(ledger, person)
+        assert "grn.create" not in reader.grants
+        assert {
+            k for k in delivered if reader.can_read(k, posted.return_no if k == "supplier_return" else posted.no)
+        } == (delivered if sees else set()), role
+
     # and the number part alone finds the order when only one document has it, and nothing when it is ambiguous or unknown
     short = "PO-" + str(int(po_no.rsplit("-", 1)[1]))
     assert trace.expand_number(ledger, short) == po_no
@@ -624,7 +634,11 @@ def test_finance_accepts_any_difference_with_a_reason_and_it_is_booked_to_bank_c
     _two_suppliers(ledger)
     run = _paid_run(ledger, finance, owner, outbox)
     pay_no = ledger.execute(text("select no from payment")).scalar_one()
-    ledger.execute(text("insert into gl_account (code, name, type) values ('5600', 'Bank Charges', 'expense') on conflict do nothing"))
+    ledger.execute(
+        text(
+            "insert into gl_account (code, name, type) values ('5600', 'Bank Charges', 'expense') on conflict do nothing"
+        )
+    )
     ledger.execute(text("update org_setting set value = '5600' where key = 'bank_charges_gl'"))
     ledger.commit()
     bank_statement.import_statement(ledger, HEAD + f"2026-11-05,U9,SOMETHING,{bank},\n", finance, today=TODAY)
@@ -648,9 +662,17 @@ def test_finance_accepts_any_difference_with_a_reason_and_it_is_booked_to_bank_c
     assert ledger.execute(text("select status, why, gl_code, confirmed_by from bank_statement_line")).one() == (
         "matched", "agreed with the supplier", "5600", str(finance),
     )  # fmt: skip
-    after, why = ledger.execute(text("select after, reason from audit_event where action = 'bank_statement.confirm'")).one()
-    assert (D(str(after["difference"])), D(str(after["payment_amount"])), why) == (D(gap), D("1180.00"), "agreed with the supplier")
-    advice = ledger.execute(text("select body_text from email_message where subject = :s"), {"s": f"Payment advice {pay_no}"}).scalar_one()
+    after, why = ledger.execute(
+        text("select after, reason from audit_event where action = 'bank_statement.confirm'")
+    ).one()
+    assert (D(str(after["difference"])), D(str(after["payment_amount"])), why) == (
+        D(gap),
+        D("1180.00"),
+        "agreed with the supplier",
+    )
+    advice = ledger.execute(
+        text("select body_text from email_message where subject = :s"), {"s": f"Payment advice {pay_no}"}
+    ).scalar_one()
     assert "The bank's statement shows" in advice
     maps = {"5600": journal.Ledger("5600", "Bank Charges"), "bank:CBA-01": journal.Ledger("1001", "Bank")}
     (voucher,) = accounting_export._bank_charge_vouchers(ledger, "2026-11", maps)
@@ -751,7 +773,8 @@ def test_the_reconciliation_routes_answer_by_role(ledger: Session, outbox: Outbo
     order = next(s for s in traced["stages"] if s["stage"] == "po")["items"][0]
     assert order["no"] == po_no and D(order["amount"]) == D("1180.00")
     receipts = next(s for s in traced["stages"] if s["stage"] == "goods_receipt")
-    assert receipts["restricted"] and receipts["items"] == []
+    # an invoice is checked against the receipt, so the people who work on invoices see it (and cannot enter one)
+    assert not receipts["restricted"] and len(receipts["items"]) == 1
     assert client.get("/api/trace/NOPE-9", headers=h["fin"]).status_code == 404
     assert client.get(f"/api/trace/{po_no}", headers=h["req"]).status_code == 404
     exported = client.get("/api/export/received-not-invoiced", headers=h["ap"])
