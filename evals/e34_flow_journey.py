@@ -95,7 +95,7 @@ def first_delivery() -> Decimal:
 
 BELT_REPLY = ("SUP-006", "205")  # the only spares supplier answers the V-belt quotation request by email
 SEAL_QUOTES = {"SUP-002": "94", "SUP-001": "99", "SUP-003": "97"}  # typed in by the buyer
-COPPER_QUOTES = {"SUP-003": "905", "SUP-005": "915", "SUP-001": "930"}
+COPPER_QUOTES = {"SUP-003": "860", "SUP-005": "915", "SUP-001": "930"}
 ASKED = 3  # suppliers asked for a quotation (the platform's default `rfq_supplier_count`)
 BANK_CHARGE = ("CHG000001", "NEFT CHARGES INCL GST", Decimal("17.70"))  # on the bank statement; no payment fits it
 STATEMENT_EXTRA = Decimal("1180")  # the impeller supplier's statement carries freight of 1,000 plus GST we never booked
@@ -227,11 +227,9 @@ def _run(ctx: Any) -> Outcome:
     import logging
 
     import httpx
-    from e25_invoice_exceptions import Investigator
     from playwright.sync_api import expect, sync_playwright
     from sqlalchemy.orm import Session
 
-    from p2p.agents import invoice_exceptions as exceptions_agent
     from p2p.ai_steps.gateway import Gateway
     from p2p.config import get_settings
     from p2p.formulas.calendar import pin_today
@@ -242,7 +240,15 @@ def _run(ctx: Any) -> Outcome:
     expect.set_options(timeout=20_000)
     out = Outcome(True)
 
-    from e30_demo_runs import MODEL, RoundedSpec, decide_in_approvals, invoice_answer, model_gateway
+    from e30_demo_runs import (
+        MODEL,
+        RoundedSpec,
+        click_post,
+        decide_in_approvals,
+        invoice_answer,
+        model_gateway,
+        script_the_explainer,
+    )
 
     from p2p.platform import tenants
 
@@ -312,6 +318,10 @@ def _run(ctx: Any) -> Outcome:
         return q(sql, **params)[0][0]
 
     tokens: dict[str, dict[str, str]] = {}
+
+    def person(key: str) -> str:
+        """The name of the person of the organisation behind a login, as the screens write it."""
+        return str(one("select name from org_user where email = :e", e=EMAILS[key]))
 
     def token(key: str) -> dict[str, str]:
         if key not in tokens:
@@ -1163,18 +1173,21 @@ def _run(ctx: Any) -> Outcome:
                     expect(page.locator("#myWorkPane")).to_contain_text("Goods received, waiting for an invoice")
                     d.go("ap", "invoices")
                     page.set_input_files("#invFile", str(path))
-                    expect(page.locator("#invDrafts")).to_contain_text("Invoices read from documents")
-                    expect(page.locator("#invDrafts")).to_contain_text("Read from its QR code")
-                    expect(page.locator("#invDrafts")).to_contain_text(number)
+                    # the upload opens the draft's own page: what was read, beside the document
+                    expect(page.locator("#appContent")).to_contain_text("Check what was read")
+                    expect(page.locator("#draftReviewForm")).to_contain_text("Read from QR")
+                    expect(page.locator("#draftReviewForm #drNumber")).to_have_value(number)
                 d.sync()
                 c.same("the e-invoice was read by code alone: no model call", MODEL.calls - calls, 0)
-                with d.step("ap", "clicks Check and enter") as page:
-                    page.locator("#invDrafts .draft-row [data-act=confirm]").first.click()
-                    expect(page.locator("#appContent")).to_contain_text("Check the invoice read from the document")
-                    expect(page.locator("#draftConfirm")).to_be_visible()
-                    expect(page.locator("#drNumber")).to_have_value(number)
+                draft_id = one("select id from invoice_draft order by id desc limit 1")
+                with d.step("ap", "checks what was read against the invoice and clicks Enter invoice") as page:
                     page.locator("#draftConfirm").click()
-                    expect(page).to_have_url(re.compile(r"#/invoices/"))
+                    entered = click_post(
+                        page,
+                        page.locator("dialog.suite-confirm").get_by_role("button", name="Confirm", exact=True),
+                        f"/api/invoice-drafts/{draft_id}/confirm",
+                    )
+                    expect(page).to_have_url(re.compile(rf"#/invoices/{re.escape(entered.json()['invoice'])}$"))
                     expect(page.locator("#appContent")).to_contain_text(number)
                     expect(page.locator("#appContent")).to_contain_text("Approved for payment")
                 d.mark(10)
@@ -1233,48 +1246,53 @@ def _run(ctx: Any) -> Outcome:
             out.notes.append(f"control tower with the seal invoice blocked: {now}")
             c.same("control tower: one invoice is blocked", now.get("invoice_blocked"), 1)
             c.same("control tower: the invoices that matched wait for payment", now.get("awaiting_payment"), 3)
-            fake_x = Investigator()
-            base = exceptions_agent.diagnose(db, seal_inv)
-            assert base is not None
-            fake_x.invoice, fake_x.order, fake_x.supplier = seal_inv, seal_po, seal_winner
-            fake_x.explanation, fake_x.cause = base.explanation, base.cause
-            ui_api.use_gateway(
-                Gateway(
-                    {"fake": fake_x},
-                    {k: [("fake", "m")] for k in ("agent_invoice_exceptions", "agent", "default")},
-                    sleep=lambda s: None,
-                )
-            )
-            db.commit()
             with d.step(
-                "ap", "opens the blocked invoice: the reason and the Next: line; clicks Explain why and what to do"
+                "ap", "opens the blocked invoice: on hold, the reason and who it waits for; nothing on the price is theirs"
             ) as page:
                 d.go("ap", f"invoices/{seal_inv}")
-                expect(page.locator("#appContent")).to_contain_text("Blocked")
+                expect(page.locator("#appContent")).to_contain_text("On hold")
                 expect(page.locator("#appContent")).to_contain_text("Price above the order price")
-                page.locator("#invExplain").click()
-                expect(page.locator("#invAdvice")).to_contain_text("What to do")
+                expect(page.locator("#appContent")).to_contain_text(f"with {person('buyer')}")
+                for control in ("#invPriceAccept", "#invRelease", "#invExplain"):
+                    expect(page.locator(control)).to_have_count(0)
+            explanation = script_the_explainer(d, seal_inv, seal_po, seal_winner)
+            asked = demo_ui.api("POST", f"/api/invoices/{seal_inv}/explain", token("ap"))
+            c.same("the explanation of the hold is asked for", asked.status_code, 200)
+            with d.step("ap", "opens the invoice again: the page shows the explanation in one line") as page:
+                d.go("ap", f"invoices/{seal_inv}")
+                expect(page.locator("#invAiLine")).to_contain_text(re.split(r"(?<=[.!?])\s", explanation.strip())[0])
             d.mark(11)
             ui_api.use_gateway(model_gateway())
             reason = "The supplier raised its price from 1 November; the line needs these seals this month."
-            with d.step("ap", "clicks Accept the price and pay, writes the reason and clicks Send") as page:
-                page.locator("#invRelease").click()
-                page.locator("#invReason").fill(reason)
-                page.locator("#invWhyOk").click()
-                expect(page.locator("#appContent")).to_contain_text("Waiting for approval")
+            # every supplier price change is the buyer's to decide (owner 9 and 11 Dec)
+            with d.step("buyer", "opens the held invoice, clicks Accept under Ways to clear the hold and gives the reason") as page:
+                d.go("buyer", f"invoices/{seal_inv}")
+                expect(page.locator("#appContent")).to_contain_text("Ways to clear the hold")
+                page.locator("#invPriceAccept").click()
+                dialog = page.locator("dialog.suite-confirm")
+                dialog.locator("textarea").fill(reason)
+                click_post(
+                    page,
+                    dialog.get_by_role("button", name="Confirm", exact=True),
+                    f"/api/invoices/{seal_inv}/price-decision",
+                )
+                expect(page.locator("#appContent")).to_contain_text(f"with {person('purchasemanager')}")
             d.sync()
             pid = int(one("select id from proposal where action = 'invoice.release_block' and status = 'pending'"))
+            c.same(
+                "the invoice stays blocked until the purchase manager decides",
+                q("select status from invoice where no = :n", n=seal_inv)[0][0],
+                "blocked",
+            )
             c.same(
                 "the clerk who entered it cannot release it (refused)",
                 demo_ui.api("POST", f"/api/admin/proposals/{pid}/approve", token("ap"), json={}).status_code,
                 403,
             )
-            with d.step("purchasemanager", "opens My work: Price variances to accept") as page:
-                d.go("purchasemanager", "my-work")
-                expect(page.locator("#myWorkPane")).to_contain_text("Price variances to accept")
-                expect(page.locator("#myWorkPane a", has_text=seal_inv).first).to_be_visible()
-            what = f"opens {seal_inv}'s release and clicks Approve"
-            decide_in_approvals(d, "purchasemanager", "Price variances to accept", seal_inv, what=what)
+            what = f"reads the reason and approves paying {seal_inv}"
+            decide_in_approvals(
+                d, "purchasemanager", "Blocked invoices to release", "Release blocked invoice", what=what, reads=seal_inv
+            )
             now = tower()
             c.same(
                 "control tower after the release: nothing blocked, every invoice waits for payment",
@@ -1299,7 +1317,14 @@ def _run(ctx: Any) -> Outcome:
             # ---------------------------------------------------------------- 10. payment run: finance plans, the director approves, bank file, statement
             pin_today(PAY_DAY)
             d.sync()
+            for page in d.pages.values():  # a page learns the business date when it loads: on the payment day it is opened afresh
+                if page.locator("#appContent").count():  # the app's own pages, not the answer page of a one-time link
+                    page.reload()
+                    page.wait_for_load_state("networkidle")
             small_suppliers(d, c, token, expect, by_supplier, suppliers, inv_rows)
+            # the run Finance picks by hand keeps the order picked; what the platform proposes to pay puts small suppliers first
+            due = demo_ui.api("GET", f"/api/payment-runs/due?on={PAY_DAY}", token("finance")).json()["due"]
+            c.same("the micro supplier comes first in what a run would pay", due[0]["supplier_code"], seal_winner)
             with d.step("finance", "opens Payments, adds every invoice due to a run and proposes it") as page:
                 d.go("finance", "payments")
                 table = page.get_by_role("table", name="Invoices to pay")
@@ -1315,11 +1340,6 @@ def _run(ctx: Any) -> Outcome:
                 "select no, supplier_code, amount from payment where run_no = :r order by supplier_code", r=run_no
             )
             c.same("one payment per supplier", [r[1] for r in pay_rows], sorted(by_supplier))
-            c.same(
-                "the micro supplier comes first in the run",
-                one("select supplier_code from payment where run_no = :r order by no limit 1", r=run_no),
-                seal_winner,
-            )
             # the company's payment approval rule has one signer, Finance, who signs with the code emailed to it
             c.same(
                 "the run is not signed without the emailed code (refused)",
@@ -1379,9 +1399,10 @@ def _run(ctx: Any) -> Outcome:
             )
             with d.step("finance", "chooses the bank's statement and clicks Import the bank statement") as page:
                 page.locator("#stmtFile").set_input_files(str(statement))
-                page.locator("#importStmt").click()
-                last = page.locator("#appContent .fin-trail-card .rec-train > li").last  # the run's last stage reads Paid
+                click_post(page, page.locator("#importStmt"), "/api/payment-runs/statement")
+                last = page.locator("#appContent .fin-trail-card .rec-train > li").last  # the run's last stage: Paid, done
                 expect(last).to_contain_text("Paid")
+                expect(last).to_have_class(re.compile(r"\bis-done\b"))
             d.sync()
             c.same("every invoice is paid", sorted({r[0] for r in q("select status from invoice")}), ["paid"])
             c.same("every order is closed", sorted({r[0] for r in q("select status from po")}), ["closed"])
@@ -1391,18 +1412,18 @@ def _run(ctx: Any) -> Outcome:
                 and sorted({r[0] for r in q("select status from po_line where status <> 'cancelled'")}) == ["closed"],
             )
             c.true("every payment carries the bank's reference", all(r[0] for r in q("select utr from payment")))
-            advice = [m for m in supplier_mails() if "Bank reference" in m["body"]]
+            advice = {m["subject"]: m for m in supplier_mails() if m["subject"].startswith("Payment advice")}
             c.same(
-                "each supplier paid got a payment advice with the bank reference",
-                sorted(m["to"].lower() for m in advice),
-                sorted(contacts[s].lower() for s in by_supplier),
+                "each supplier paid got one payment advice with the bank's own reference for that payment (the UTR)",
+                sorted((s, m["to"].lower(), re.search(r"UTR: (\w+)\.", m["body"]).group(1)) for s, m in advice.items()),  # type: ignore[union-attr]
+                sorted((f"Payment advice {r[0]}", contacts[r[1]].lower(), f"UTR{n:06d}") for n, r in enumerate(pay_rows, start=1)),
             )
             with d.step("buyer", "sees in the notifications that the orders are paid and closed") as page:
                 d.go("buyer", "my-work")
                 page.locator("#notificationBellBtn").click()
                 expect(page.locator(".notif-row", has_text="paid and closed").first).to_be_visible()
             d.mark(13)
-            reconcile(d, c, q, token, expect, folder, r_imp, imp_po, inv_rows, pay_rows, contract, seal_po, markup, rate,
+            reconcile(d, c, q, token, expect, folder, r_imp, imp_po, inv_rows, pay_rows, contract, rate,
                       suppliers[contract["supplier_code"]]["state_code"] != plant_gstin[:2])  # fmt: skip
 
             # ---------------------------------------------------------------- 11. the control tower and the dashboard agree with what happened
@@ -1421,9 +1442,9 @@ def _run(ctx: Any) -> Outcome:
                 d.go("director", "control-tower")
                 expect(page.locator("#ctTower")).to_be_visible()
                 expect(page.locator("#ctKpis")).to_be_visible()
-            with d.step("director", "opens the Dashboard: Where things stand") as page:
+            with d.step("director", "opens the Dashboard") as page:
                 d.go("director", "dashboard")
-                expect(page.locator("#stageRow")).to_be_visible()
+                expect(page.get_by_role("region", name="Key figures")).to_be_visible()
 
             # ---------------------------------------------------------------- 12. the admin changes a policy with a reason; the audit shows it
             reason_text = "Suppliers asked for a day more to quote"
@@ -1558,6 +1579,8 @@ def small_suppliers(
     inv_rows: dict[str, Any],
 ) -> None:  # fmt: skip
     """On the payment day, before the run: finance sees which small suppliers the law says must be paid, and by when."""
+    from p2p.formulas.words import count
+
     small = [s for s in by_supplier if suppliers[s]["msme_category"] in ("micro", "small")]
     limit = {
         s: min(45, int(suppliers[s]["agreed_payment_days"] or 45)) if suppliers[s]["msme_agreement"] == "true" else 15
@@ -1572,9 +1595,8 @@ def small_suppliers(
         page.get_by_role("tab", name=re.compile(r"^Small supplier payments")).click()
         for no, deadline in deadlines:
             left = (deadline - PAY_DAY).days
-            expect(page.locator("#msmeBox tr", has_text=no)).to_contain_text(
-                "due today" if left == 0 else f"{abs(left)} day(s) {'left' if left > 0 else 'late'}"
-            )
+            words = "Due today" if left == 0 else f"{count(abs(left), 'day')} {'left' if left > 0 else 'late'}"
+            expect(page.locator("#msmeBox tr", has_text=no)).to_contain_text(words)
     d.keep(13, "small suppliers")
     msme = demo_ui.api("GET", "/api/reconciliation/msme", token("finance")).json()
     c.same(
@@ -1586,7 +1608,7 @@ def small_suppliers(
 
 def reconcile(
     d: Journey, c: Any, q: Any, token: Any, expect: Any, folder: Path, r_imp: str, imp_po: str,
-    inv_rows: dict[str, Any], pay_rows: list[Any], contract: dict[str, str], seal_po: str, markup: Decimal,
+    inv_rows: dict[str, Any], pay_rows: list[Any], contract: dict[str, str],
     rate: Any, inter: bool,
 ) -> None:  # fmt: skip
     """Once everything is paid, finance and AP open Reconciliation: the trace of the contract order, what was received
@@ -1619,7 +1641,7 @@ def reconcile(
     chain = demo_ui.api("GET", f"/api/trace/{imp_po}", token("finance")).json()
     traced = {s["stage"]: [i["no"] for i in s["items"] if i.get("no")] for s in chain["stages"]}  # the request is restricted
     wanted_stages = {
-        **({"material_request": mrs} if mrs else {}),  # the trace runs both ways (A11.6): the stock request that asked
+        **({"material_request": []} if mrs else {}),  # the stock request that asked: Finance does not read it either
         "request": [],
         "po": [imp_po],
         "goods_receipt": receipts,
@@ -1632,35 +1654,38 @@ def reconcile(
         {k: traced.get(k) for k in wanted_stages},
         wanted_stages,
     )
+    hidden = {s["stage"]: s.get("restricted") for s in chain["stages"]}
+    c.true(
+        "the trace says which stages Finance may not read (it does not call them empty)",
+        hidden.get("request") is True and (not mrs or hidden.get("material_request") is True),
+        str(hidden),
+    )
     c.same("the contract order came in two deliveries", len(receipts), 2)
 
-    # received not invoiced: everything was invoiced at the order price but the seals, invoiced 12% above it
-    seal_price = min(Decimal(v) for v in SEAL_QUOTES.values())
-    extra = money(BOUGHT["RM-07"] * markup) - money(BOUGHT["RM-07"] * seal_price)
+    # goods against invoices: every quantity received is invoiced. Both sides count at the order price, so the seals' higher
+    # price, which the buyer accepted on the invoice, is not goods missing
     with d.step(
-        "ap", f"opens Reconciliation, Received not invoiced as of {PAY_DAY:%d %b %Y}: only the seals' price difference"
+        "ap", f"opens Reconciliation, Goods vs invoices as of {PAY_DAY:%d %b %Y}: nothing is left open"
     ) as page:
         d.go("ap", "reconciliation")
         page.get_by_role("tab", name=re.compile(r"^Goods vs invoices")).click()  # as of the business day, which is PAY_DAY
-        expect(page.locator("#grniBox")).not_to_contain_text("Loading")
-        rows = page.locator("#grniBox tr[data-po]")
-        expect(rows).to_have_count(1)
-        expect(rows.first).to_contain_text(seal_po)
-        expect(rows.first).to_contain_text(on_screen(extra))
+        expect(page.locator("#grniBox")).to_contain_text("Every received line is invoiced, and every invoice is received.")
     d.keep(13, "received not invoiced")
     grni = demo_ui.api("GET", f"/api/reconciliation/received-not-invoiced?as_of={PAY_DAY}", token("ap")).json()
     c.same(
-        f"received not invoiced: nothing; invoiced and not received: the {extra} the seals were invoiced above the order",
-        (Decimal(grni["not_invoiced"]), Decimal(grni["not_received"]), [x["po_no"] for x in grni["lines"]]),
-        (Decimal(0), extra, [seal_po]),
+        "received not invoiced and invoiced not received: both nothing",
+        (Decimal(grni["not_invoiced"]), Decimal(grni["not_received"]), grni["lines"]),
+        (Decimal(0), Decimal(0), []),
     )
 
     # the bank's charge on the statement: no payment fits it, so it waits for a person
     with d.step("finance", "opens Reconciliation, Bank lines: the bank's charge, which no payment fits") as page:
         d.go("finance", "reconciliation")
-        page.locator("#recTabs .tab[data-tab=bank]").click()
+        page.get_by_role("tab", name=re.compile(r"^Bank lines")).click()
         expect(page.locator("#bankBox")).to_contain_text(BANK_CHARGE[1])
-        expect(page.locator("#bankBox")).to_contain_text("no payment of this amount is waiting")
+        # the line's status says why it is open when the pointer rests on it
+        why = page.locator("#bankBox tr", has_text=BANK_CHARGE[1]).get_by_text("Not matched", exact=True)
+        expect(why).to_have_attribute("title", "no payment has this reference")
     d.keep(13, "bank lines")
     open_lines = demo_ui.api("GET", "/api/reconciliation/bank-lines", token("finance")).json()
     c.same(
@@ -1689,9 +1714,9 @@ def reconcile(
         "ap", "opens Reconciliation, Supplier statements; chooses the supplier and its statement; Import and match"
     ) as page:
         d.go("ap", "reconciliation")
-        page.locator("#recTabs .tab[data-tab=statements]").click()
-        expect(page.locator(f"#stmtSupplier option[value='{supplier}']")).to_have_count(1)
-        page.locator("#stmtSupplier").select_option(supplier)
+        page.get_by_role("tab", name=re.compile(r"^Supplier statements")).click()
+        page.locator("#stmtOpen").click()  # the header's Import opens the form
+        page.locator("#stmtSupplierPick").fill(supplier)  # a type-ahead over the hidden select
         page.set_input_files("#stmtFile", str(statement))
         page.locator("#stmtGo").click()
         invoice_row = page.locator("#stmtResult tr", has_text="DC/2611/0207")
