@@ -10,4 +10,6 @@ const read = (file) => fs.readFileSync(path.join(__dirname, "../ui", file), "utf
 test("the Task column of Agent runs has a width, which is what clips its text", () => {
   assert.match(read("js/views/audit-agent-runs.js"), /key: "task", label: "Task", width: \d+/);
   assert.match(read("css/kit.css"), /\.suite-table \.table-sized > \.suite-cell-text[^{]*\{\s*contain: inline-size;/);
+  // a task that names a document ("... PI-2627-000004 ...") gets a link inside and must still be clipped
+  assert.match(read("css/kit.css"), /\[data-column="task"\] > \.suite-cell-text:has\(\.document-number\) \{ contain: inline-size; \}/);
 });

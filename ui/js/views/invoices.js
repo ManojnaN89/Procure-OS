@@ -1134,6 +1134,7 @@ const InvoicesView = {
     let vendors = [];
     try { vendors = (await API.getJSON("/api/vendors?status=active")).map((vendor) => [vendor.code || vendor.id, vendor.name || vendor.legal_name]); }
     catch { box.innerHTML = UI.errorState({ title: "Suppliers could not load", text: "Reload the page; if it still fails, tell your administrator." }); return; }
+    if (!box.isConnected || container.querySelector("#invKind")?.value !== "non_po") return; // the person has left or changed the basis
     const line = (price = "") => `<tr><td><input class="bl-desc" placeholder="What was supplied" aria-label="Line description"></td><td><input class="bl-qty" type="number" min="0.0001" max="${this.esc(AppConfig.inputPolicy.max_input_quantity || "")}" step="0.0001" value="1" aria-label="Line quantity"></td><td><input class="bl-price" type="number" min="0" step="any" value="${this.esc(price)}" aria-label="Line unit price"></td><td><input class="bl-rate" type="number" min="0" step="any" placeholder="GST %" aria-label="Line GST rate"></td><td><button type="button" class="icon-btn" data-remove-bill-line aria-label="Remove item" title="Remove item"><i class="ti ti-trash" aria-hidden="true"></i></button></td></tr>`;
     box.innerHTML = UI.card({
       title: "Bill Without a Purchase Order",

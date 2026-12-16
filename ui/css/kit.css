@@ -525,6 +525,8 @@ a.stage:hover { background: var(--color-hover); color: var(--color-text); }
 .suite-table .table-sized > .suite-cell-text:not(.doc-no, .suite-record-reference, :has(.document-number, .suite-record-reference)) {
   contain: inline-size;
 }
+/* a sentence that names a document stays on one clipped line too (Agent runs: Task) */
+.suite-table td.table-sized[data-column="task"] > .suite-cell-text:has(.document-number) { contain: inline-size; }
 .suite-table td > .suite-record + .cell-muted:has(.document-number) {
   color: var(--color-text-muted); font-size: var(--text-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
