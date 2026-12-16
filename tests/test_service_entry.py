@@ -300,6 +300,7 @@ def test_a_forwarded_service_link_cannot_confirm_without_the_requesters_code(svc
     # given someone the email was forwarded to, when they confirm without the code or with a guess, then it is refused
     bare = client.post(f"/confirm-service/{token}", data={"basis": "pct", "value": "100"})
     assert bare.status_code == 409 and "needs a one-time code" in bare.text
+    assert "cannot be used" not in bare.text and "Email me a code" in bare.text  # the link is good: the form again
     page = client.post(
         f"/confirm-service/{token}/code"
     )  # whoever holds the link may ask, but the code goes to the login
@@ -309,6 +310,7 @@ def test_a_forwarded_service_link_cannot_confirm_without_the_requesters_code(svc
     wrong = "000000" if code != "000000" else "111111"
     guessed = client.post(f"/confirm-service/{token}", data={"basis": "pct", "value": "100", "code": wrong})
     assert guessed.status_code == 409 and "wrong code" in guessed.text
+    assert "cannot be used" not in guessed.text and "Email me a code" in guessed.text
     svc.expire_all()
     assert svc.execute(text("select count(*) from service_entry")).scalar_one() == 0
 

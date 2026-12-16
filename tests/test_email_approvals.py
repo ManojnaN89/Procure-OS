@@ -435,6 +435,7 @@ def test_given_a_link_below_the_limit_when_deciding_without_a_code_then_it_is_re
 
     refused = client.post(f"/approve/{token}", data=form)
     assert refused.status_code == 409 and "needs a one-time code" in refused.text
+    assert "cannot be used" not in refused.text
     client.post(f"/approve/{token}/code")
     done = client.post(f"/approve/{token}", data={**form, "code": _code(outbox)})
 
@@ -566,6 +567,7 @@ def test_codes_for_one_approval_link_stop_after_the_daily_cap_and_wrong_codes_tr
     wrong = "000000" if _code(outbox) != "000000" else "111111"
     refused = client.post(f"/approve/{token}", data={"action": "approve", "code": wrong})
     assert refused.status_code == 409 and "wrong code" in refused.text
+    assert "cannot be used" not in refused.text and "Email me a code" in refused.text  # the link is good: the form again
     assert ratelimit.count(key, link_pages.WINDOW) == before + 1
     monkeypatch.setattr(link_pages, "MAX_BAD", before + 1)
     assert client.post(f"/approve/{token}", data={"action": "approve", "code": wrong}).status_code == 429

@@ -34,6 +34,7 @@ from p2p.platform import permissions, routing
 from p2p.platform.link_pages import (
     HEADERS,
     Refused,
+    about_code,
     bad_link,
     guard,
     open_company,
@@ -561,10 +562,6 @@ def _record_dispatch(db: Session, link: supplier_links.Link, form: dict[str, str
     return supplier_page(f"Dispatch recorded: {link.po_no}", f"<p>Thank you. Our store now expects it.</p>{rest}")
 
 
-def _refusal_of_code(message: str) -> bool:
-    return "code" in message and not message.startswith("this link")
-
-
 @router.post("/supplier/{token}", response_class=HTMLResponse)
 async def answer(token: str, request: Request) -> HTMLResponse:
     form = {k: str(v)[:500] for k, v in (await request.form()).items() if isinstance(v, str)}
@@ -579,7 +576,7 @@ async def answer(token: str, request: Request) -> HTMLResponse:
             except supplier_links.StaleLink:
                 return _form(token, link)
             except supplier_links.LinkError as exc:
-                if _refusal_of_code(str(exc)):  # the form again, to ask for a code or type it again
+                if about_code(str(exc)):  # the form again, to ask for a code or type it again
                     return _form(token, link, str(exc), 409, form=form)
                 raise Refused(409, str(exc)) from None
             except (confirmation.ConfirmationError, dispatch_notes.DispatchNoteError) as exc:
