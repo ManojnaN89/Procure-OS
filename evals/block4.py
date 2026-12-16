@@ -354,7 +354,8 @@ class Oracle:
         kind, value = self.role_map.get(role) or self.role_map["manager"]
         if kind == "location_head":
             return str(self.location_head)
-        return next(c for c, u in sorted(self.co.people.items()) if u.get("designation") == value and u.get("active", "true") == "true")
+        active = sorted(c for c, u in self.co.people.items() if u.get("designation") == value and u.get("active", "true") == "true")
+        return active[0] if active or role == "manager" else self.person("manager")  # a company made without the tiers
 
     def approver(self, total: Decimal, makers: frozenset[str] = frozenset()) -> tuple[str, str]:
         """(rule code, person) for an order that is not touchless: an 'auto' band moves up to the next (C1/_chain)."""

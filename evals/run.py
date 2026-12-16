@@ -91,6 +91,27 @@ def keep_live(results: list[dict]) -> None:
     path.with_suffix(".md").write_text(render(merged, True), encoding="utf-8")
 
 
+def companies() -> set[str]:
+    """The companies in the evals' own control database."""
+    from sqlalchemy import text
+
+    from p2p.platform import tenants
+
+    with tenants._owner_control_session() as s:
+        return set(s.execute(text("select slug from tenant")).scalars())
+
+
+def drop_leftovers(before: set[str], ctx: Ctx) -> None:
+    """Remove the companies a crashed eval left: their logins would stop every later eval that makes the same company."""
+    from p2p.platform import routing, tenants
+
+    worlds = [getattr(shared, "world", shared) for shared in ctx.cache.values()]
+    kept = before | {str(world[0] if isinstance(world, tuple) else getattr(world, "slug", "")) for world in worlds}  # later evals still use the shared ones
+    routing.clear_engine_cache()
+    for slug in sorted(companies() - kept):
+        tenants.drop_tenant(slug)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--live", action="store_true")
@@ -113,9 +134,12 @@ def main() -> int:
 
             ratelimit.reset()  # wrong links and sign-ins one eval plants must not lock the next one out (429)
             Outcome.latest = None
+            before = companies()
+            crashed = False
             try:
                 outcome: Outcome = mod.run(ctx)
             except Exception:  # noqa: BLE001 - an eval that crashes is a failed eval with the reason
+                crashed = True
                 seen = Outcome.latest
                 outcome = Outcome(False)
                 if seen is not None:  # keep what it found before it crashed
@@ -131,6 +155,8 @@ def main() -> int:
                 db = getattr(world, "db", None)
                 if db is not None:
                     db.rollback()
+            if crashed:
+                drop_leftovers(before, ctx)
             status = "PASS" if outcome.passed else "FAIL"
             if getattr(outcome, "skipped", False):
                 status = "SKIP"
@@ -150,6 +176,8 @@ def main() -> int:
             print(f"{mod.ID:<5} {status:<5} {seconds:>6}s  {mod.TITLE}")
             for f in outcome.findings:
                 print(f"        {f.severity}: {f.text.splitlines()[0][:200]}")
+                if f.text.startswith("the eval itself crashed"):
+                    print(f"              {f.text.strip().splitlines()[-1][:200]}")
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.with_suffix(".json").write_text(to_json(results), encoding="utf-8")
