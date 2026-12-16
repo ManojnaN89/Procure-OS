@@ -61,7 +61,7 @@ const AgentRunsView = {
 
   draw(container, results, rows) {
     const columns = [{ key: "at", label: "Started", width: 162 }, { key: "agent", label: "Agent", width: 160 },
-      { key: "who", label: "Started by", width: 118 }, { key: "task", label: "Task" },
+      { key: "who", label: "Started by", width: 118 }, { key: "task", label: "Task", width: 320 }, // a set width clips a long task to one line
       { key: "status", label: "Status", width: 156 }];
     results.innerHTML = UI.dataTable({ label: this.title, columns, minWidth: 740, open: true, empty: "No agent runs",
       rows: rows.map((row) => ({
