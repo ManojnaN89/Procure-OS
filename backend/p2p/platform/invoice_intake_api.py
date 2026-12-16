@@ -23,7 +23,7 @@ def _iso(value: Any) -> str | None:
     return value.isoformat() if value is not None else None
 
 
-def _row(d: dict[str, Any], detail: bool = False) -> dict[str, Any]:
+def _row(db: Session, d: dict[str, Any], detail: bool = False) -> dict[str, Any]:
     proposal = d["proposal"] or {}
     out = {
         "id": d["id"],
@@ -63,6 +63,7 @@ def _row(d: dict[str, Any], detail: bool = False) -> dict[str, Any]:
             "igst": proposal.get("igst"),
             "checks": proposal.get("checks") or {},  # field -> why a person must read it from the document
             "read_by": proposal.get("read_by"),
+            "warnings": reading.draft_warnings(db, d),
             "qr": d["qr"],
             "model": d["model"],
             "decided_by": d["decided_by"],
@@ -88,7 +89,7 @@ def list_drafts(db: Db, ctx: Ctx, status: str | None = None) -> list[dict[str, A
         ),
         {"s": status},
     ).mappings()
-    return [_row(dict(r)) for r in rows]
+    return [_row(db, dict(r)) for r in rows]
 
 
 @router.get("/invoice-drafts/{draft_id}")
@@ -97,7 +98,7 @@ def get_draft(draft_id: int, db: Db, ctx: Ctx) -> dict[str, Any]:
     row = db.execute(text(f"{_SELECT} where d.id = :i"), {"i": draft_id}).mappings().first()
     if row is None:
         raise HTTPException(404, "draft not found")
-    return _row(dict(row), detail=True)
+    return _row(db, dict(row), detail=True)
 
 
 @router.post("/invoice-drafts/upload", status_code=201, dependencies=[ratelimit.limited("upload")])
@@ -126,7 +127,7 @@ def upload_invoice(file: UploadFile, db: Db, ctx: Book, supplier_code: str | Non
         document_id=stored.id, supplier_code=supplier_code, user_id=ctx.user_id, received_at=datetime.now(UTC),
     )  # fmt: skip
     row = db.execute(text(f"{_SELECT} where d.id = :i"), {"i": draft_id}).mappings().one()
-    return _row(dict(row), detail=True)
+    return _row(db, dict(row), detail=True)
 
 
 @router.post("/invoice-drafts/{draft_id}/confirm")

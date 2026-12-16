@@ -32,6 +32,7 @@ from p2p.ai_steps.quote_reading import RfqLine, match_line
 from p2p.ai_steps.runner import run_step
 from p2p.formulas import charge_rows, matching
 from p2p.formulas.calendar import IST
+from p2p.formulas.fy import financial_year
 from p2p.formulas.gst import Registration
 from p2p.formulas.money import format_inr
 from p2p.formulas.orders import charge_rate, line_amounts
@@ -1122,6 +1123,30 @@ def _read_charge_rate(d: dict[str, Any]) -> Decimal:
 
 
 # ---- the person's decision --------------------------------------------------------------------
+
+
+def draft_warnings(db: Session, row: dict[str, Any]) -> list[str]:
+    """What Confirm would refuse or cancel, shown on an open draft before it comes to that: a number or IRN already on
+    file, and a GSTIN that is malformed or not the one the order was placed with. Read when the draft is opened."""
+    proposal = row["proposal"] or {}
+    if row["status"] not in ("pending", "needs_person") or not proposal:
+        return []
+    out: list[str] = []
+    supplier, number, written = proposal.get("supplier_code"), proposal.get("invoice_number"), proposal.get("invoice_date")
+    if supplier and number and written:
+        on = date.fromisoformat(str(written))
+        key = matching.normalize_invoice_no(str(number))
+        twin, irn_twin = invoices.twin_of(
+            db, supplier, financial_year(on), proposal.get("doc_type") or "invoice", key, proposal.get("irn")
+        )
+        if twin:
+            out.append(invoices.copy_words(twin, "number"))
+        elif irn_twin:
+            out.append(invoices.copy_words(irn_twin[0], "irn"))
+    orders = [ln["po_no"] for ln in proposal.get("lines") or [] if ln.get("po_no")]
+    if words := invoices.buyer_gstin_words(db, proposal.get("buyer_gstin"), orders):
+        out.append(words)
+    return out
 
 
 def _locked(db: Session, draft_id: int) -> dict[str, Any]:

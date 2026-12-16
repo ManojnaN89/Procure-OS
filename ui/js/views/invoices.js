@@ -766,8 +766,9 @@ const InvoicesView = {
     const taxFields = [["Taxable", "taxable", "taxable_total"], ["CGST", "cgst"], ["SGST", "sgst"], ["IGST", "igst"], ["Total", "total"]];
     const tax = UI.facts(taxFields.map(([label, key, source]) => [label,
       `${UI.money(draft[key], true)} ${chip(draft[key], source || key)}`]));
-    const warnings = problems.length ? UI.callout("warning", "Check against the document",
-      `<ul class="u-list">${problems.map((problem) => `<li>${this.esc(problem)}</li>`).join("")}</ul>`) : "";
+    const shown = [...new Set([...problems, ...(draft.warnings || [])])]; // warnings are what Enter invoice would refuse or cancel
+    const warnings = shown.length ? UI.callout("warning", "Check against the document",
+      `<ul class="u-list">${shown.map((problem) => `<li>${this.esc(problem)}</li>`).join("")}</ul>`) : "";
     const checkForm = `<form id="draftReviewForm" class="u-stack">
       <p class="cell-muted u-m-0">${readSource} · ${confidence}</p>
       ${warnings}

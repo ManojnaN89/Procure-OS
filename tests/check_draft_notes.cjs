@@ -30,3 +30,20 @@ test("missing totals say what to check instead of the percentage", () => {
   assert.match(view().readingNote({ ...read, taxable: null, cgst: "5", sgst: "5" }), /95%/);
   assert.match(view().readingNote({ ...read, taxable: null, path: "qr" }), /95%/, "a QR reading has the total only");
 });
+
+async function opened(draft) {
+  const API = { getJSON: async (url) => (url.includes("/vendors") ? [] : draft) };
+  const globals = world({ can: ["invoice.book"], extra: { Event, API, Terms: { plain: String } } });
+  const box = { innerHTML: "", querySelector: () => null, querySelectorAll: () => [] };
+  const preview = { innerHTML: "", closest: () => null, querySelector: () => null };
+  const view = load("views/invoices.js", "InvoicesView", globals);
+  await view.reviewDraft("1", box, preview, { current: () => true, onDismiss() {} }).catch(() => {});
+  return box.innerHTML;
+}
+
+test("what Enter invoice would refuse is on the draft before it is pressed", async () => {
+  const html = await opened({ ...read, id: 1, status: "pending", supplier_code: "S1", number: "N1", date: "2026-11-06", type: "invoice",
+    problems: [], checks: {}, assumptions: [], warnings: ["The same invoice number is already on file as PI-2627-000001"] });
+  assert.match(html, /Check against the document/);
+  assert.match(html, /already on file as PI-2627-000001/);
+});
