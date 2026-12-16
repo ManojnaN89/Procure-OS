@@ -1074,6 +1074,26 @@ def _notify_finance(db: Session, tenant: str, run_no: str, summary: str) -> None
             )  # fmt: skip
 
 
+def shown_status(db: Session, statuses: dict[str, str]) -> dict[str, dict[str, str]]:
+    """How each run reads from its payments (run number: status word and counts), for the runs where it differs from
+    the stored status: a paid run whose payments were reversed, a run with a payment the bank sent back. One place for
+    the list, the page and the trace."""
+    if not statuses:
+        return {}
+    tally: dict[str, dict[str, int]] = {}
+    for run_no, status, n in db.execute(
+        text("select run_no, status, count(*) from payment where run_no = any(:r) group by run_no, status"),
+        {"r": list(statuses)},
+    ):
+        tally.setdefault(run_no, {})[status] = int(n)
+    out = {}
+    for run_no, stored in statuses.items():
+        shown = rules.run_shown(stored, tally.get(run_no, {}))
+        if shown:
+            out[run_no] = {"status": shown[0], "note": shown[1]}
+    return out
+
+
 def awaiting_review(run: dict[str, Any]) -> bool:
     return run["proposed_by"] == AUTOMATIC.id and run["status"] == "proposed" and run["proposal_id"] is None
 

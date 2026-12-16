@@ -434,3 +434,20 @@ test("invoices: a credit note or a bill without an order opens: its totals card 
   Invoices.bindMatch({ querySelectorAll: () => [totalsCard, withTable] });
   assert.deepEqual(bound, [withTable], "only a match block with a table is bound");
 });
+
+test("payment runs: a paid run whose payments were reversed reads Reversed or Part paid with the counts, never plain Paid", () => {
+  const { Payments, Pay } = finance();
+  const run = (shown, extra = {}) => ({ id: "PYR-1", status: "paid", returned: 2, payments: 2, shown, ...extra });
+  const reversed = run({ status: "reversed", note: "2 reversed" });
+  assert.match(Payments.runStatus(reversed), /Reversed/);
+  assert.doesNotMatch(Payments.runStatus(reversed), /Paid/);
+  assert.match(Payments.runStatusNote(reversed), /2 reversed/);
+  const part = run({ status: "part_paid", note: "3 of 5 paid, 2 reversed" }, { payments: 5 });
+  assert.match(Payments.runStatus(part), /Part paid/);
+  assert.match(Payments.runStatusNote(part), /3 of 5 paid, 2 reversed/);
+  assert.equal(Pay.runState(reversed), "reversed");
+  assert.equal(Pay.runState(part), "part_paid");
+  assert.ok(Pay.NEEDS.includes("part_paid"), "Finance must pay what came back again");
+  assert.match(Payments.runStatus({ id: "PYR-2", status: "paid", shown: null }), /Paid/);
+});
+

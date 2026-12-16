@@ -161,3 +161,24 @@ def test_an_advance_taken_off_lines_pro_rata_leaves_the_remainder_paisa_on_the_l
     ]
     shares = tds_service.advance_taxable_split(lines, D("100.00"))
     assert shares == [D("33.33"), D("33.33"), D("33.34")]
+
+
+@pytest.mark.parametrize(
+    ("status", "tally", "expected"),
+    [
+        ("paid", {"settled": 2}, None),  # nothing came back: the stored word stands
+        ("paid", {"reversed": 2}, ("reversed", "2 reversed")),
+        ("paid", {"failed": 1, "reversed": 1}, ("reversed", "1 reversed, 1 returned")),
+        ("paid", {"settled": 3, "reversed": 2}, ("part_paid", "3 of 5 paid, 2 reversed")),
+        ("paid", {"settled": 1, "failed": 1}, ("part_paid", "1 of 2 paid, 1 returned")),
+        ("file_generated", {"failed": 1, "in_file": 2}, ("returned", "1 returned, 2 waiting for the bank")),
+        ("file_generated", {"failed": 1}, ("returned", "1 returned")),
+        ("file_generated", {"in_file": 2}, None),
+        ("proposed", {"reversed": 1}, None),
+        ("cancelled", {"failed": 1}, None),
+    ],
+)
+def test_a_run_reads_from_its_payments_when_some_came_back(
+    status: str, tally: dict[str, int], expected: tuple[str, str] | None
+) -> None:
+    assert rules.run_shown(status, tally) == expected

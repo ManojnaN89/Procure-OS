@@ -1529,7 +1529,7 @@ const InvoicesView = {
     const word = this.STATUS[i.status] || Terms.plain(i.status);
     const next = this.recordNext(i);
     const late = i.due_date && i.due_date <= this.today();
-    return `<b>${esc(word)}</b>${i.status === "approved" && i.due_date ? ` · <span class="${late ? "is-red" : ""}">${late ? "due" : "pays by"} ${UI.date(i.due_date)}</span>` : ""}`
+    return `<b>${esc(word)}</b>${i.status === "approved" && i.due_date ? ` · <span class="${late ? "is-red" : ""}">due ${UI.date(i.due_date)}</span>` : ""}`
       + (decider ? ` · <span class="is-with">${esc(UI.withWho(decider, { lower: true }))}</span>` : next ? ` · ${esc(next)}` : "");
   },
 

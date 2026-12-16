@@ -269,11 +269,13 @@ def list_runs(db: Db, ctx: Ctx, mine: bool = False) -> list[dict[str, Any]]:
         order by r.created_at desc, r.no desc
         """,
     )
+    shown = runs.shown_status(db, {r["no"]: r["status"] for r in rows})
     return [
         {
             "id": r["no"],
             "run_date": r["run_date"].isoformat(),
             "status": r["status"],
+            "shown": shown.get(r["no"]),
             "total": _money(r["total"]),
             "payments": r["payments"],
             "invoices": r["invoices"],
@@ -431,6 +433,7 @@ def get_run(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         if permissions.can_anywhere(db, ctx.user_id, "payment.view")
         else None,
         "status": r["status"],
+        "shown": runs.shown_status(db, {no: r["status"]}).get(no),
         "total": _money(r["total"]),
         "proposed_by": r["proposed_by"],
         "automatic": automatic,

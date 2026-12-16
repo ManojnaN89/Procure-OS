@@ -26,6 +26,7 @@ from p2p.platform.sod import Actor
 AUDIENCE = "supplier_portal"
 PURPOSE = "supplier_portal_login"
 ORDER_SESSION = Signer("supplier-order-session")
+ADDRESS_LIMIT_MULTIPLE = 10  # one network address may make this many times the requests one email may
 
 
 class PortalError(Exception):
@@ -205,8 +206,13 @@ def _count_auth(
 ) -> None:
     policy = version.policy
     limit = policy.code_request_limit if operation == "issue" else policy.verify_request_limit
-    buckets = [keyed_hash(json.dumps([operation, "ip", ip])), keyed_hash(json.dumps([operation, supplier, email]))]
-    ratelimit.take_portal(db, buckets, limit, policy.auth_window_seconds, now, audit.SYSTEM, version.revision)
+    address = keyed_hash(json.dumps([operation, "ip", ip]))
+    buckets = [address, keyed_hash(json.dumps([operation, supplier, email]))]
+    # Suppliers of one office share an address: it may ask more often than one email, but still not without end.
+    ratelimit.take_portal(
+        db, buckets, limit, policy.auth_window_seconds, now, audit.SYSTEM, version.revision,
+        {address: limit * ADDRESS_LIMIT_MULTIPLE},
+    )  # fmt: skip
 
 
 def order_link_code(

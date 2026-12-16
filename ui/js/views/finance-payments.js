@@ -13,8 +13,10 @@ const FinancePayments = {
   ALIASES: { due: "to-pay", "to-pay": "to-pay", runs: "runs", tds: "tds", bank: "bank", "bank-verification": "bank" },
   BUCKETS: [["overdue", "Overdue"], ["this_week", "This week"], ["next_week", "Next week"], ["later", "Later"]],
   RUN_STATES: [["proposed", "Waiting for approval"], ["failed", "Returned by the bank"], ["approved", "Approved"], ["file_generated", "In the bank file"],
-    ["paid", "Paid"], ["cancelled", "Cancelled"]],
-  RUN_TONES: { proposed: "waiting", approved: "approved", file_generated: "sent", paid: "paid", failed: "rejected", cancelled: "draft" },
+    ["part_paid", "Part paid"], ["reversed", "Reversed"], ["paid", "Paid"], ["cancelled", "Cancelled"]],
+  RUN_TONES: { proposed: "waiting", approved: "approved", file_generated: "sent", paid: "paid", failed: "rejected", cancelled: "draft",
+    part_paid: "waiting", reversed: "rejected" },
+  NEEDS: ["proposed", "failed", "part_paid", "reversed"], // a person must act: approve, or pay what came back again
 
   esc(value) { return escapeHtml(value); },
   href(view, extra = {}) {
@@ -63,7 +65,7 @@ const FinancePayments = {
       return;
     }
     if (!container.isConnected || turn !== Router.turn) return;
-    const needsYou = runs.filter((run) => ["proposed", "failed"].includes(this.runState(run))).length;
+    const needsYou = runs.filter((run) => this.NEEDS.includes(this.runState(run))).length;
     const draw = (key) => {
       tabs.innerHTML = FinKit.pageTabs(visible.map(([name, label]) => ({
         key: name, label, count: { "to-pay": toPay.rows.length, runs: needsYou, tds: taxRows.length, bank: changes.length }[name] || "",
@@ -139,7 +141,7 @@ const FinancePayments = {
         label: "Invoices to pay", select: mayPropose, worklist: true, empty: "Nothing to pay",
         columns: [
           { key: "supplier", label: UI.label("supplier", "Supplier") }, { key: "invoice", label: "Invoice", type: "doc" },
-          { key: "due", label: "Due", type: "date" }, { key: "status", label: "Status", type: "status" },
+          { key: "due", label: "Pay by", type: "date" }, { key: "status", label: "Status", type: "status" },
           { key: "tax", label: "Tax at source", type: "money" }, { key: "amount", label: "Amount", type: "money" }, UI.nextStepColumn(),
         ],
         rows: shown.map((row) => ({
@@ -212,6 +214,7 @@ const FinancePayments = {
   /** One state for a run: a returned payment makes it failed; waiting for review is waiting for approval. */
   runState(run) {
     if (run.status === "cancelled") return "cancelled";
+    if (["part_paid", "reversed"].includes(run.shown?.status)) return run.shown.status;
     if (PaymentsView.returnedCount(run) && ["approved", "file_generated", "paid"].includes(run.status)) return "failed";
     return run.status === "proposed" || run.status === "approved" || run.status === "file_generated" || run.status === "paid"
       ? run.status : "proposed";
@@ -225,7 +228,7 @@ const FinancePayments = {
 
   /** The word on a run's button: Review while a person must act (approve, a returned payment), View otherwise. */
   runVerb(run) {
-    return ["proposed", "failed"].includes(this.runState(run)) ? "Review" : "View";
+    return this.NEEDS.includes(this.runState(run)) ? "Review" : "View";
   },
 
   /** Who a run pays, from its payments: two names, then "and 3 more". Read once per run and kept. */
@@ -264,7 +267,7 @@ const FinancePayments = {
       }
     }
     if (!body.isConnected) return;
-    const isNeeds = (row) => ["proposed", "failed"].includes(this.runState(row));
+    const isNeeds = (row) => this.NEEDS.includes(this.runState(row));
     const needs = rows.filter(isNeeds).length;
     const keys = ["needs", ...this.RUN_STATES.map(([key]) => key), "all"];
     // the list opens on the runs that need a person; with none it opens on All
@@ -311,7 +314,7 @@ const FinancePayments = {
             paying: `<span class="suite-cell-text" data-paying="${this.esc(row.id)}">…</span>`,
             by: row.automatic ? UI.automatedAction(row.id) : UI.tableText("Finance"),
             date: row.run_date, amount: UI.listMoney(row.total),
-            status: this.runPill(row, { reason: row.status === "proposed" && row.next_approver ? `Waiting for ${row.next_approver}` : this.runState(row) === "failed" ? "The bank returned a payment of this run" : "" }),
+            status: this.runPill(row, { reason: row.status === "proposed" && row.next_approver ? `Waiting for ${row.next_approver}` : this.runState(row) === "failed" ? "The bank returned a payment of this run" : row.shown?.note || "" }),
             actions: UI.nextStep(this.runVerb(row), { href: PaymentsView.runHref(row.id) }) },
         })),
         foot: shown.length ? { paying: "Total", amount: FinKit.totalMoney(shown.map((row) => row.total)) } : null,

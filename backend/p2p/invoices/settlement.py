@@ -635,7 +635,7 @@ def _advice_contact(db: Session, supplier: str) -> tuple[str, str | None] | None
     return (str(row[0]), row[1]) if row else None
 
 
-def _invoice_advice(db: Session, payment_no: str) -> list[str]:
+def _invoice_advice(db: Session, payment_no: str, *, set_off: bool = False) -> list[str]:
     tax: dict[str, list[str]] = {}
     for row in db.execute(
         text("""
@@ -666,7 +666,8 @@ def _invoice_advice(db: Session, payment_no: str) -> list[str]:
         lines.append(
             f"{row['supplier_invoice_no']} dated {row['invoice_date']:%d %b %Y}: gross {format_inr(row['total'])}, "
             f"TDS {format_inr(row['tds_amount'])}, advance taken off {format_inr(row['advance_used'])}, "
-            f"discount {format_inr(row['discount'])}, net paid {format_inr(row['net_paid'])}"
+            f"discount {format_inr(row['discount'])}, "
+            + ("settled by set-off" if set_off else f"net paid {format_inr(row['net_paid'])}")
         )
         lines.extend(tax.get(row["no"], ()))
     return lines
@@ -684,9 +685,15 @@ def _remit(db: Session, payment_no: str, on: date) -> None:
     )
     link = pay["utr"] or pay["no"]
     reference_label = "UTR" if pay["utr"] else "Payment reference"
+    set_off = not D(pay["amount"]) and pay["type"] != "advance"  # notes or advances covered all of it: no money moved
+    paid = (
+        f"has paid nothing on {on:%d %b %Y}: what is owed was set off"
+        if set_off
+        else f"has paid {format_inr(pay['amount'])} on {on:%d %b %Y}"
+    )
     body = (
-        f"Payment advice {pay['no']}. {company or 'Our company'} has paid {format_inr(pay['amount'])} "
-        f"on {on:%d %b %Y}. {reference_label}: {link}.\nPayer TAN: {tan or 'Not on file'}."
+        f"Payment advice {pay['no']}. {company or 'Our company'} {paid}. {reference_label}: {link}."
+        f"\nPayer TAN: {tan or 'Not on file'}."
     )
     if pay["type"] == "advance":
         body += f"\nAdvance against order {pay['po_no']}."
@@ -715,8 +722,8 @@ def _remit(db: Session, payment_no: str, on: date) -> None:
     if D(pay["msme_interest"]):
         body += f"\nInterest to a small supplier: {format_inr(pay['msme_interest'])}"
     if pay["type"] != "advance":
-        body += "\n\nInvoices covered:\n" + "\n".join(_invoice_advice(db, payment_no)) + "\n"
-    body += f"\nTotal paid: {format_inr(pay['amount'])}\n"
+        body += "\n\nInvoices covered:\n" + "\n".join(_invoice_advice(db, payment_no, set_off=set_off)) + "\n"
+    body += f"\nTotal paid: {format_inr(pay['amount'])}" + (" (nothing to pay: set off)" if set_off else "") + "\n"
     by_bank = db.execute(
         text("select amount from bank_statement_line where id = :i"), {"i": pay["settled_line_id"]}
     ).scalar()

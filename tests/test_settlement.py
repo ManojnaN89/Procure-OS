@@ -25,7 +25,7 @@ from test_receiving import store  # noqa: F401 - fixtures
 from test_sourcing import Outbox, db, outbox  # noqa: F401 - fixtures
 
 from p2p.formulas.calendar import pin_today
-from p2p.invoices import bank_statement, notes, settlement
+from p2p.invoices import bank_statement, doc_tree, notes, settlement, trace
 from p2p.invoices.service import InvoiceError
 from p2p.main import app
 
@@ -250,6 +250,49 @@ def test_the_failure_endpoint_also_undoes_a_settlement_and_asks_for_payment_agai
     assert ledger.execute(text("select count(*) from audit_event where action = 'payment.fail'")).scalar_one() == 1
 
 
+def test_a_paid_run_whose_payment_was_reversed_no_longer_reads_paid_and_can_be_paid_again(
+    ledger: Session,
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    # given a run paid in full, when its only payment is reversed, then the list, the page and the trace read
+    # "Reversed" with the count, the stored status is untouched, and the invoice goes into a new run
+    pin_today(date(2026, 11, 12))
+    finance, approver, _ = _people(ledger)
+    ledger.execute(text("update item set stocked = false where code = 'A'"))
+    ledger.commit()
+    _, inv_no = _two_suppliers(ledger)
+    _due_on(ledger, inv_no, date(2026, 11, 12))
+    run_no = _propose(ledger, finance, date(2026, 11, 12))
+    _file(ledger, outbox, run_no, finance, approver)
+    pay_no = ledger.execute(text("select no from payment where run_no = :r"), {"r": run_no}).scalar_one()
+    pin_today(date(2026, 11, 13))
+    bank_statement.import_statement(
+        ledger, _statement_for(ledger, run_no), finance, today=date(2026, 11, 13), tenant=ledger.info["slug"]
+    )  # fmt: skip
+    headers = _headers(ledger.info["slug"], finance, "Finance")
+    listed = {r["id"]: r for r in client.get("/api/payment-runs", headers=headers).json()}
+    assert listed[run_no]["status"] == "paid" and listed[run_no]["shown"] is None
+
+    settlement.reversed(
+        ledger, pay_no, finance, reason="wrong beneficiary",
+        evidence=settlement.Evidence(b"%PDF-1.4 bank note", "return.pdf", "application/pdf"),
+    )  # fmt: skip
+
+    assert ledger.execute(text("select status from payment_run where no = :r"), {"r": run_no}).scalar_one() == "paid"
+    listed = {r["id"]: r for r in client.get("/api/payment-runs", headers=headers).json()}
+    assert listed[run_no]["shown"] == {"status": "reversed", "note": "1 reversed"}
+    page = client.get(f"/api/payment-runs/{run_no}", headers=headers).json()
+    assert page["shown"] == {"status": "reversed", "note": "1 reversed"}
+    chain = trace.chain(ledger, run_no) or {"stages": []}
+    run_item = next(i for s in chain["stages"] if s["stage"] == "payment_run" for i in s["items"])
+    assert (run_item["status"], run_item["detail"]) == ("reversed", "1 reversed")
+    assert doc_tree.PAYMENT_WORDS["reversed"] == "Reversed" and doc_tree.PAYMENT_WORDS["part_paid"] == "Part paid"
+    again = _propose(ledger, finance, date(2026, 11, 13))
+    assert ledger.execute(text("select amount from payment where run_no = :r"), {"r": again}).scalar_one() == D(
+        "1180.00"
+    )
+
+
 # ---- notes ------------------------------------------------------------------------------------
 
 
@@ -309,6 +352,13 @@ def test_a_payment_fully_covered_by_a_note_is_settled_when_the_file_is_made(ledg
         ).scalar_one()
         == "nothing to pay"
     )
+    # and the supplier's advice says so in one sentence, with no per-invoice "net paid" that contradicts the total
+    advice = ledger.execute(
+        text("select body_text from email_message where subject = :s"), {"s": f"Payment advice {pay_no.no}"}
+    ).scalar_one()
+    assert "has paid nothing on 12 Nov 2026: what is owed was set off" in advice
+    assert "settled by set-off" in advice and "net paid" not in advice and "has paid ₹" not in advice
+    assert "Total paid: ₹ 0.00 (nothing to pay: set off)" in advice
 
 
 def _twin(ledger: Session, pay_no: str, twin: str) -> str:  # noqa: F811

@@ -155,9 +155,17 @@ def limited(bucket: str) -> Any:
 
 
 def take_portal(
-    db: Session, buckets: list[str], limit: int, window: int, now: datetime, actor: Actor, revision: int
+    db: Session,
+    buckets: list[str],
+    limit: int,
+    window: int,
+    now: datetime,
+    actor: Actor,
+    revision: int,
+    limits: dict[str, int] | None = None,
 ) -> None:
-    """Count a hit in each tenant-local bucket, including attempts that later fail validation."""
+    """Count a hit in each tenant-local bucket, including attempts that later fail validation. `limits` gives a
+    bucket its own limit; every other bucket takes `limit`."""
     from p2p.platform.supplier_portal_auth import PortalError
 
     oldest = now - timedelta(seconds=window)
@@ -170,7 +178,7 @@ def take_portal(
                 "where bucket = :b and hit_at > :old and hit_at <= :now "
                 "order by hit_at desc offset :offset limit 1"
             ),
-            {"b": bucket, "old": oldest, "now": now, "offset": limit - 1},
+            {"b": bucket, "old": oldest, "now": now, "offset": (limits or {}).get(bucket, limit) - 1},
         ).scalar()
         if hit is not None:
             retry = max(retry, math.ceil((hit - oldest).total_seconds()))
