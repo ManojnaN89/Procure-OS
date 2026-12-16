@@ -902,6 +902,38 @@ def test_confirming_a_reply_with_these_terms_keeps_them_on_the_quote(shop: Sessi
     assert tuple(quote) == (D(30), D(600), "Tooling", "linked", "copper", D(780), "kg")
 
 
+# ---- a reply of one line to an RFQ of one line --------------------------------------------------
+
+ONE = [RfqLine(1, "B", "Pump shaft SS316 (custom)", D(12), D(18), D(600))]
+
+
+@pytest.mark.parametrize(
+    "written",
+    ["We can offer", "SS316 pump shaft (12 nos)", "SS316 pump shaft (as per your RFQ-2627-00005, 12 nos)", "the item"],
+)
+def test_the_only_offered_line_is_the_only_asked_line_when_it_names_nothing_else(written: str) -> None:
+    proposal = build_proposal(reading(line(written, "610", gst_rate=D(18))), ONE)
+
+    assert [ln.rfq_line_no for ln in proposal.lines] == [1] and not proposal.problems
+    assert any("names no other item" in note for note in proposal.assumptions)
+
+
+@pytest.mark.parametrize(
+    "written", ["hydraulic hose", "item ITM-00999", "Pump shaft SS304", "SS316 pump shaft heavy duty"]
+)
+def test_a_reply_that_names_another_item_or_code_is_not_matched_to_the_only_line(written: str) -> None:
+    proposal = build_proposal(reading(line(written, "610", gst_rate=D(18))), ONE)
+
+    assert not proposal.lines and any("could not tell which requested item" in p for p in proposal.problems)
+
+
+def test_the_one_line_match_needs_exactly_one_asked_and_one_offered_line() -> None:
+    two_asked = [*ONE, RfqLine(2, "C", "Gasket", D(5), D(18), D(50))]
+    assert not build_proposal(reading(line("We can offer", "610", gst_rate=D(18))), two_asked).lines
+    two_offered = reading(line("We can offer", "610", gst_rate=D(18)), line("also", "20", gst_rate=D(18)))
+    assert not build_proposal(two_offered, ONE).lines
+
+
 # ---- reading a reply again ----------------------------------------------------------------------
 
 
@@ -991,5 +1023,16 @@ def test_the_read_again_button_is_the_buyers_and_asks_the_model_once_more(shop: 
     (shown,) = client.get(f"/api/rfqs/{rfq}", headers=buyer).json()["drafts"]
     assert shown["status"] == "pending" and shown["lines"][0]["unit_price"] == "190"
     assert client.post(url, headers=buyer).status_code == 409  # the old draft is gone: nothing to read again
+
+
+def test_a_one_line_mail_with_no_item_name_becomes_a_draft_for_the_only_line(shop: Session, outbox: Outbox) -> None:  # noqa: F811
+    _, rfq = _sent_rfq(shop, outbox)
+    body = "We can offer at Rs 182 each, delivery 10 days. GST 18% extra."
+    offer = reading(line("We can offer", "182", gst_rate=D(18), delivery_days=10))
+
+    draft = _draft(shop, _read(shop, _inbox(shop, rfq, SELLER, body), _gateway(_as_json(offer))[0]))  # type: ignore[arg-type]
+
+    assert draft["status"] == "pending" and [ln["unit_price"] for ln in draft["proposal"]["lines"]] == ["182"]
+    assert any("names no other item" in a for a in draft["assumptions"])
 
 
