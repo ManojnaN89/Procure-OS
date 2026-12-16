@@ -434,6 +434,21 @@ def read_portal_tokens(
     return result
 
 
+def _swap_out(db: Session, draft_id: int, actor: Actor) -> None:
+    """The draft a person asked to read again goes (audited, its task closed), in the caller's transaction. It is
+    locked and looked at again here: one that was confirmed or replaced meanwhile is not touched."""
+    draft = db.execute(text("select * from quote_draft where id = :i for update"), {"i": draft_id}).mappings().first()
+    if draft is None or draft["status"] not in ("pending", "needs_person"):
+        raise ReplyError("This reply was dealt with while it was being read again. The earlier reading is kept.")
+    db.execute(text("delete from quote_draft where id = :i"), {"i": draft_id})
+    before = {k: draft[k] for k in ("status", "email_id", "supplier_code", "intent", "problems", "reading", "proposal")}
+    audit.record(
+        db, actor, "quote_draft.reread", "quote_draft", draft_id, before=before,
+        reason="a person asked for the reply to be read again",
+    )  # fmt: skip
+    tasks.close(db, SENDER_TASK, {"draft": draft_id}, actor, "the reply is read again")
+
+
 def _store(
     db: Session,
     rfq_no: str,
@@ -448,7 +463,10 @@ def _store(
     model: str | None = None,
     attachment_text: dict[int, str] | None = None,
     quote_sheet_fields: dict[int, QuoteSheetFields] | None = None,
+    replace: tuple[int, Actor] | None = None,
 ) -> int:
+    if replace is not None:
+        _swap_out(db, *replace)  # in the transaction that stores the new draft
     evidence = {**reading.model_dump(mode="json"), "attachment_text": attachment_text or {}} if reading else {}
     if quote_sheet_fields:
         evidence["quote_sheet_fields"] = quote_sheet_fields
@@ -546,9 +564,17 @@ def release_late(db: Session, rfq_no: str, new_due: date, actor: Actor) -> list[
 
 
 def read_reply(
-    db: Session, tenant: str, email_id: int, gateway: Gateway | None, *, as_of: date, fresh: bool = False
+    db: Session,
+    tenant: str,
+    email_id: int,
+    gateway: Gateway | None,
+    *,
+    as_of: date,
+    replace: tuple[int, Actor] | None = None,
 ) -> int | None:
-    """Read one incoming email about an RFQ into a draft. Returns the draft's id, or None if there is nothing to do."""
+    """Read one incoming email about an RFQ into a draft. Returns the draft's id, or None if there is nothing to do.
+    `replace` (the draft a person asked to read again, and who) is taken out only when the new draft is stored, and
+    the model is asked afresh; when no model answers, nothing changes and a `ReplyError` says so."""
     mail = (
         db.execute(
             text(
@@ -562,7 +588,10 @@ def read_reply(
     )
     if mail is None or mail["linked_type"] != "rfq":
         return None
-    if db.execute(text("select 1 from quote_draft where email_id = :i"), {"i": email_id}).first():
+    if db.execute(
+        text("select 1 from quote_draft where email_id = :i and id <> :r"),
+        {"i": email_id, "r": replace[0] if replace else 0},
+    ).first():
         return None  # already read
     rfq_no = str(mail["linked_id"])
     rfq = db.execute(text("select status, due_date, delivery_location from rfq where no = :n"), {"n": rfq_no}).first()
@@ -577,20 +606,22 @@ def read_reply(
             "the email was not read"
         )
     if problem is not None:  # D53: an unknown or failed sender is a case for the buyer, never read by a model
-        return _not_read(db, tenant, rfq_no, email_id, sender.supplier, problem, sender_task=True)
+        return _not_read(db, tenant, rfq_no, email_id, sender.supplier, problem, sender_task=True, replace=replace)
     supplier = str(sender.supplier)
     round_match = negotiations.ROUND_SUBJECT.search(mail["subject"] or "")
     if round_match:
         return _counter_offer_reply(db, tenant, rfq_no, mail, sender, auth, int(round_match[1]))
     if rfq[0] != "sent":
         return _not_read(
-            db, tenant, rfq_no, email_id, supplier, f"{rfq_no} is {rfq[0]}; it is no longer collecting quotes"
-        )
+            db, tenant, rfq_no, email_id, supplier, f"{rfq_no} is {rfq[0]}; it is no longer collecting quotes",
+            replace=replace,
+        )  # fmt: skip
     received_on = mail["received_on"] or business_today()  # stored by the mailbox; a mail put in by hand: today
     if is_late(received_on, rfq[1]) and not quotes.quoted_on_time(db, rfq_no, supplier, rfq[1]):
         return _not_read(
             db, tenant, rfq_no, email_id, supplier,
             f"arrived on {received_on:%d %b %Y}, after {rfq_no} closed on {rfq[1]:%d %b %Y}: {LATE_NOT_READ}",
+            replace=replace,
         )  # fmt: skip
 
     notes: list[str] = []
@@ -635,9 +666,12 @@ def read_reply(
             for ln in lines
         )
         outcome = run_step(
-            db, tenant, reading_step.STEP, source, gateway=gateway, review_assignee=_buyer_user(db),
-            entity="rfq", entity_id=rfq_no, inputs={"items": items}, fresh=fresh,
+            db, tenant, reading_step.STEP, source, gateway=gateway,
+            review_assignee=None if replace else _buyer_user(db),  # read again: nobody is asked if no model answers
+            entity="rfq", entity_id=rfq_no, inputs={"items": items}, fresh=replace is not None,
         )  # fmt: skip
+        if replace and outcome.value is None:
+            raise ReplyError("The reply could not be read again now. The earlier reading is still here.")
         if outcome.completion:
             model = f"{outcome.completion.provider}/{outcome.completion.model}"
         kept = (
@@ -685,7 +719,7 @@ def read_reply(
     if reading is None:
         draft = _store(
             db, rfq_no, email_id, supplier, "needs_person", problems=notes, model=model,
-            quote_sheet_fields=quote_sheet_fields,
+            quote_sheet_fields=quote_sheet_fields, replace=replace,
         )  # fmt: skip
         audit.record(
             db,
@@ -752,6 +786,7 @@ def read_reply(
         model=model,
         attachment_text=attachment_text,
         quote_sheet_fields=quote_sheet_fields,
+        replace=replace,
     )
     audit.record(
         db,
@@ -876,9 +911,10 @@ def _not_read(
     problem: str,
     *,
     sender_task: bool = False,
+    replace: tuple[int, Actor] | None = None,
 ) -> int:
     """A draft for a person, with why the email was not read (no model call); a sender problem is also a task."""
-    draft = _store(db, rfq_no, email_id, supplier, "needs_person", problems=[problem])
+    draft = _store(db, rfq_no, email_id, supplier, "needs_person", problems=[problem], replace=replace)
     audit.record(
         db, SERVICE, "quote_draft.create", "quote_draft", draft,
         after={"status": "needs_person", "rfq": rfq_no, "supplier": supplier, "problem": problem},
@@ -1093,8 +1129,9 @@ def dismiss_draft(db: Session, draft_id: int, actor: Actor, note: str | None = N
 def read_again(
     db: Session, tenant: str, draft_id: int, actor: Actor, gateway: Gateway | None, *, as_of: date
 ) -> int | None:
-    """Read the email of a reply again: its draft, when it is waiting or the reading failed, is closed (audited) and the
-    mail is read afresh into one new draft. A confirmed reply is never read again."""
+    """Read the email of a reply again, asking the model afresh. Its draft, when it is waiting or the reading failed, is
+    replaced (audited) by the new one in the transaction that stores it; if no model answers, it stays as it was. A
+    confirmed reply is never read again."""
     draft = _locked(db, draft_id)
     if draft["status"] not in ("pending", "needs_person"):
         raise ReplyError(
@@ -1104,21 +1141,14 @@ def read_again(
         raise ReplyError("Reading replies is switched off. Enter the quote yourself, or ask an administrator.")
     if gateway is None or not gateway.configured(reading_step.STEP.name, db):
         raise ReplyError("No model is available to read this reply. Enter the quote yourself, or ask an administrator.")
-    before = {k: draft[k] for k in ("status", "email_id", "supplier_code", "intent", "problems", "reading", "proposal")}
     try:
-        db.execute(text("delete from quote_draft where id = :i"), {"i": draft_id})
-        audit.record(
-            db, actor, "quote_draft.reread", "quote_draft", draft_id, before=before,
-            reason="a person asked for the reply to be read again",
-        )  # fmt: skip
-        tasks.close(db, SENDER_TASK, {"draft": draft_id}, actor, "the reply is read again")
-        new = read_reply(db, tenant, int(draft["email_id"]), gateway, as_of=as_of, fresh=True)
+        new = read_reply(db, tenant, int(draft["email_id"]), gateway, as_of=as_of, replace=(draft_id, actor))
     except Exception:
         db.rollback()  # the old draft stays whatever went wrong
         raise
     if new is None:
         db.rollback()
-        raise ReplyError("This reply could not be read again.")
+        raise ReplyError("The reply could not be read again now. The earlier reading is still here.")
     return new
 
 

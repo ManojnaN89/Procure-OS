@@ -1139,3 +1139,93 @@ def test_a_price_per_ten_in_a_mail_becomes_the_price_of_one_in_the_draft(shop: S
     assert draft["status"] == "pending", draft["problems"]
     assert [ln["unit_price"] for ln in draft["proposal"]["lines"]] == ["188.0000"]
     assert any(f"per 10 {unit} =" in a for a in draft["assumptions"])
+
+
+# ---- reading again: the old draft goes only when the new one is stored ---------------------------
+
+
+def _other_session(shop: Session) -> Session:
+    from p2p.platform import routing
+
+    return Session(routing.engine_for(shop.info["slug"]))
+
+
+def _same_draft_still_there(shop: Session, first: int, status: str) -> None:
+    with _other_session(shop) as other:  # what is stored, not what this session sees
+        rows = other.execute(text("select id, status from quote_draft")).all()
+        assert [tuple(r) for r in rows] == [(first, status)]
+        assert (
+            other.execute(text("select count(*) from audit_event where action = 'quote_draft.reread'")).scalar_one()
+            == 0
+        )
+
+
+def test_an_error_after_the_model_answered_leaves_the_old_draft_as_it_was(
+    shop: Session,
+    outbox: Outbox,
+    monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+) -> None:
+    _, rfq = _sent_rfq(shop, outbox)
+    _, first = _unread(shop, rfq)
+    real = replies._store
+
+    def store_then_fail(*args: Any, **kwargs: Any) -> int:
+        real(*args, **kwargs)  # the swap and the new draft are made, not yet saved
+        raise RuntimeError("the database went away")
+
+    monkeypatch.setattr(replies, "_store", store_then_fail)
+    with pytest.raises(RuntimeError):
+        replies.read_again(shop, shop.info["slug"], first, sod.user(7), _gateway(_as_json(_seal()))[0], as_of=TODAY)
+
+    _same_draft_still_there(shop, first, "needs_person")
+
+
+def test_when_no_model_answers_a_waiting_draft_stays_waiting_and_nobody_gets_a_task(
+    shop: Session, outbox: Outbox
+) -> None:  # noqa: F811
+    from p2p.ai_steps.adapters import ServerError
+
+    class Down:
+        def chat(self, model: str, messages: Any, **kwargs: Any) -> Any:
+            raise ServerError("the provider is down")
+
+    _, rfq = _sent_rfq(shop, outbox)
+    first = _read(shop, _inbox(shop, rfq, SELLER, SEAL_EMAIL), _gateway(_as_json(_seal()))[0])
+    assert first is not None
+    tasks_before = shop.execute(text("select count(*) from task")).scalar_one()
+    down = Gateway(
+        {"fake": Down()},
+        {"quote_reading": [("fake", "cheap")], "quote_reading.strong": [("fake", "strong")]},
+        sleep=lambda s: None,
+        max_retries=0,
+    )
+
+    with pytest.raises(replies.ReplyError, match="could not be read again now. The earlier reading is still here"):
+        replies.read_again(shop, shop.info["slug"], first, sod.user(7), down, as_of=TODAY)
+
+    _same_draft_still_there(shop, first, "pending")
+    assert shop.execute(text("select count(*) from task")).scalar_one() == tasks_before
+
+
+def test_a_draft_confirmed_while_the_model_was_reading_is_not_replaced(
+    shop: Session,
+    outbox: Outbox,
+    monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+) -> None:
+    _, rfq = _sent_rfq(shop, outbox)
+    first = _read(shop, _inbox(shop, rfq, SELLER, SEAL_EMAIL), _gateway(_as_json(_seal()))[0])
+    assert first is not None
+    real = replies.run_step
+
+    def confirmed_meanwhile(*args: Any, **kwargs: Any) -> Any:
+        done = real(*args, **kwargs)
+        with _other_session(shop) as other:  # another click gets there first
+            other.execute(text("update quote_draft set status = 'applied' where id = :i"), {"i": first})
+            other.commit()
+        return done
+
+    monkeypatch.setattr(replies, "run_step", confirmed_meanwhile)
+    with pytest.raises(replies.ReplyError, match="dealt with while it was being read again"):
+        replies.read_again(shop, shop.info["slug"], first, sod.user(7), _gateway(_as_json(_seal()))[0], as_of=TODAY)
+
+    _same_draft_still_there(shop, first, "applied")
