@@ -286,14 +286,16 @@ def confirm_bank_line(
     db: Db,
     ctx: Annotated[routing.TenantContext, Depends(require("payment.propose"))],
 ) -> dict[str, Any]:
-    """A person matches an open bank line to a payment (the amounts must agree); a complete run is then marked paid."""
+    """A person matches an open bank line to a payment (another amount needs a `reason`); a complete run is then marked paid."""
     payment_no = payload.get("payment")
     if not isinstance(payment_no, str) or not payment_no.strip():
         raise HTTPException(422, "name the payment in 'payment'")
+    reason = payload.get("reason")
     try:
         return bank_statement.confirm(
-            db, line_id, payment_no.strip(), ctx.user_id, today=business_today(), tenant=ctx.slug
-        )
+            db, line_id, payment_no.strip(), ctx.user_id, today=business_today(), tenant=ctx.slug,
+            reason=reason if isinstance(reason, str) else None,
+        )  # fmt: skip
     except InvoiceError as exc:
         message = str(exc)
         status = 404 if "does not exist" in message else 403 if message.startswith("segregation") else 409

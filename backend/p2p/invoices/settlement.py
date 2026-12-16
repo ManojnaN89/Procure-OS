@@ -228,12 +228,22 @@ def _use_credit_line(db: Session, line_id: int, payment_no: str, user_id: int) -
     )
 
 
+@dataclass(frozen=True)
+class Difference:
+    """A person settles a payment with a bank line of another amount: why, and the account the difference is booked to."""
+
+    reason: str
+    gl_code: str
+
+
 def settle_by_line(
-    db: Session, payment_no: str, line_id: int, user_id: int, *, tenant: str | None = None, how: str = "line"
-) -> dict[str, Any]:
-    """A debit line of the bank's statement settles its payment: amounts to the paisa, date not in the future."""
+    db: Session, payment_no: str, line_id: int, user_id: int, *, tenant: str | None = None, how: str = "line",
+    difference: Difference | None = None,
+) -> dict[str, Any]:  # fmt: skip
+    """A debit line of the bank's statement settles its payment: amounts to the paisa unless a person accepted the
+    difference, date not in the future."""
     line = _line_for(db, line_id, payment_no)
-    return _settle(db, payment_no, user_id, line=line, tenant=tenant, how=how)
+    return _settle(db, payment_no, user_id, line=line, tenant=tenant, how=how, difference=difference)
 
 
 def _settle(
@@ -244,6 +254,7 @@ def _settle(
     line: dict[str, Any] | None,
     tenant: str | None,
     how: str,
+    difference: Difference | None = None,
 ) -> dict[str, Any]:
     pay = db.execute(text("select * from payment where no = :n for update"), {"n": payment_no}).mappings().first()
     if pay is None:
@@ -253,7 +264,7 @@ def _settle(
     if line is not None:
         if line["direction"] != "debit":
             raise InvoiceError("a credit line is not a payment")
-        if D(line["amount"]) != D(pay["amount"]):
+        if D(line["amount"]) != D(pay["amount"]) and difference is None:
             raise InvoiceError(
                 f"the amounts differ: the line is {line['amount']}, payment {payment_no} is {pay['amount']}"
             )
@@ -263,8 +274,18 @@ def _settle(
             raise InvoiceError("UTR differs from the one recorded")
         _recorder_ok(db, payment_no, user_id)
         db.execute(
-            text("update bank_statement_line set status = 'matched', payment_no = :p, why = null where id = :i"),
-            {"p": payment_no, "i": line["id"]},
+            text(
+                "update bank_statement_line set status = 'matched', payment_no = :p, why = :w, gl_code = :g, "
+                "confirmed_by = coalesce(:u, confirmed_by), confirmed_at = case when cast(:u as text) is null then confirmed_at "
+                "else now() end where id = :i"
+            ),
+            {
+                "p": payment_no,
+                "i": line["id"],
+                "w": difference.reason if difference else None,
+                "g": difference.gl_code if difference else None,
+                "u": str(user_id) if difference else None,
+            },
         )
         db.execute(
             text(
@@ -696,6 +717,11 @@ def _remit(db: Session, payment_no: str, on: date) -> None:
     if pay["type"] != "advance":
         body += "\n\nInvoices covered:\n" + "\n".join(_invoice_advice(db, payment_no)) + "\n"
     body += f"\nTotal paid: {format_inr(pay['amount'])}\n"
+    by_bank = db.execute(
+        text("select amount from bank_statement_line where id = :i"), {"i": pay["settled_line_id"]}
+    ).scalar()
+    if by_bank is not None and D(by_bank) != D(pay["amount"]):  # Finance accepted the difference
+        body += f"The bank's statement shows {format_inr(by_bank)}.\n"
     emails.send_linked_email(
         db,
         contact[0],

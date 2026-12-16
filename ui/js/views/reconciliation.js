@@ -1094,22 +1094,26 @@ const ReconciliationView = {
       UI.openPreview(host, { ...base, status: UI.statusChip(how[row.status] || FinKit.word(row.status), "approved", { act: false }),
         href: row.payment_no && PaymentsView.canRead() ? "#/payments/" + encodeURIComponent(row.payment_no) : "",
         groups: [this.bankFacts(row), { label: "Matched to", html: UI.panelRows([
-          ["Payment", row.payment_no ? UI.documentNumber(row.payment_no) : "—"], ["How", this.esc(how[row.status] || row.status || "—")]]) }],
+          ["Payment", row.payment_no ? UI.documentNumber(row.payment_no) : "—"], ["How", this.esc(how[row.status] || row.status || "—")], ...(row.why ? [["Difference accepted", this.esc(row.why)]] : [])]) }],
       }, { opener });
       return;
     }
     const mayPropose = Auth.can("payment.propose");
     const mayRecord = credit && Auth.can("payment.record") && row.suggestions.length > 0;
     const choices = [];
-    if (!credit && mayPropose) choices.push({ value: "match", label: "Match to a payment", hint: row.suggestions.length ? "Pick one of ours" : "Pick one of ours; none fits this amount" });
+    if (!credit && mayPropose) choices.push({ value: "match", label: "Match to a payment", hint: row.suggestions.length ? "Pick one of ours" : "No payment has this amount; a difference needs a reason" });
     if (mayRecord) choices.push({ value: "return", label: "Returned payment", hint: "A payment of ours that the bank sent back" });
     if (!credit && mayPropose && (row.choices || []).includes("bank_charge")) choices.push({ value: "bank_charge", label: "Bank charge", hint: "Recorded against the bank charges account" });
     if (mayPropose) choices.push({ value: "not_ours", label: "Not purchasing", hint: "Money in or out that is not part of buying (a sales receipt)" });
-    const first = (choices.find(({ value }) => (value === "match" || value === "return") && row.suggestions.length) || choices.at(-1))?.value;
+    const others = credit ? [] : row.other_amounts || []; // payments of another amount
+    const named = others.some(({ payment }) => `${row.narration || ""} ${row.why || ""}`.includes(payment));
+    const first = (choices.find(({ value }) => (value === "match" || value === "return") && (row.suggestions.length || named)) || choices.at(-1))?.value;
     choices.forEach((choice) => { choice.checked = choice.value === first; });
-    const payments = row.suggestions.map((payment) => `<option value="${this.esc(payment)}">${this.esc(payment)}</option>`).join("");
+    const payments = row.suggestions.map((payment) => `<option value="${this.esc(payment)}">${this.esc(payment)}</option>`).join("")
+      + others.map(({ payment, amount }) => `<option value="${this.esc(payment)}" data-differs>${this.esc(payment)} · ${UI.money(amount, true)}</option>`).join("");
     const what = choices.length ? `${UI.panelChoices("what", choices)}
       <label class="field" data-bank-payment hidden>Payment<select name="payment"${payments ? "" : " disabled"}>${payments || '<option value="">No suggested payment</option>'}</select></label>
+      <p class="note" data-bank-gap role="status" hidden></p>
       <label class="field" data-bank-reason hidden><span data-bank-reason-label>Reason</span><textarea name="reason" rows="2"></textarea></label>` : "";
     const panel = UI.openPreview(host, { ...base, status: UI.statusChip("Not matched", "waiting", { act: true }),
       groups: [this.bankFacts(row),
@@ -1123,12 +1127,17 @@ const ReconciliationView = {
     const primary = panel.querySelector("[data-panel-primary]");
     const labels = { match: "Confirm payment", return: "Record bank return", bank_charge: "Record as bank charge", not_ours: "Mark as not purchasing" };
     const reasonWords = { return: "Reason (the bank's reason for the return)", not_ours: "Reason (needed)", bank_charge: "Reason (optional)" };
+    const gapOf = () => form.elements.what.value === "match" && others.find(({ payment }) => payment === form.elements.payment.value);
     const sync = () => {
       const choice = form.elements.what.value;
-      primary.textContent = labels[choice];
+      const gap = gapOf();
+      primary.textContent = gap ? "Accept difference" : labels[choice];
+      const gapNote = form.querySelector("[data-bank-gap]");
+      gapNote.hidden = !gap;
+      gapNote.textContent = gap ? `The bank took ${UI.money(String(gap.difference).replace("-", ""), true)} ${String(gap.difference).startsWith("-") ? "less" : "more"} than the payment.` : "";
       form.querySelector("[data-bank-payment]").hidden = !["match", "return"].includes(choice);
-      form.querySelector("[data-bank-reason]").hidden = choice === "match";
-      form.querySelector("[data-bank-reason-label]").textContent = reasonWords[choice] || "Reason";
+      form.querySelector("[data-bank-reason]").hidden = choice === "match" && !gap;
+      form.querySelector("[data-bank-reason-label]").textContent = gap ? "Reason for accepting the difference" : reasonWords[choice] || "Reason";
     };
     form.addEventListener("change", sync);
     sync();
@@ -1145,6 +1154,7 @@ const ReconciliationView = {
       const payment = form.elements.payment.value;
       const reason = form.elements.reason.value.trim();
       if ((choice === "match" || choice === "return") && !payment) { note.textContent = "Pick the payment first."; return; }
+      if (gapOf() && !reason) { note.textContent = "Enter a reason for accepting the difference."; return; }
       if ((choice === "return" || choice === "not_ours") && !reason) {
         note.textContent = choice === "return" ? "Give the bank's reason for the return." : "Enter a reason for leaving this bank line out of purchasing.";
         return;
@@ -1162,7 +1172,7 @@ const ReconciliationView = {
           saved("returned by the bank", "The invoices return to payments due", payment);
           return;
         }
-        const call = { match: ["confirm", { payment }], bank_charge: ["bank-charge", { reason }], not_ours: ["not-ours", { reason }] }[choice];
+        const call = { match: ["confirm", gapOf() ? { payment, reason } : { payment }], bank_charge: ["bank-charge", { reason }], not_ours: ["not-ours", { reason }] }[choice];
         const result = await API.postJSON(`/api/reconciliation/bank-lines/${id}/${call[0]}`, call[1]);
         if (!result.ok) { note.textContent = FinKit.errorText(result, "The bank line was not updated."); return; }
         if (choice === "match") saved("settled", "Bank statement matched to the payment", payment);

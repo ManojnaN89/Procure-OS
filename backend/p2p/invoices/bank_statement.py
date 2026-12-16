@@ -438,13 +438,19 @@ def open_lines(db: Session) -> list[dict[str, Any]]:
     ).mappings():
         said = f"{r['narration'] or ''} {r['utr'] or ''}"
         debit = r["direction"] == "debit"
+        amount = D(r["amount"])
         out.append({
             **dict(r),
             "withdrawal": r["amount"] if debit else None,
             "deposit": None if debit else r["amount"],
             # what a person may say the line is: a payment and a bank charge are withdrawals only
             "choices": list(CHOICES if debit else ("not_ours",)),
-            "suggestions": rules.suggest(D(r["amount"]), said, r["value_date"], candidates),
+            "suggestions": rules.suggest(amount, said, r["value_date"], candidates),
+            # payments of another amount: Finance may accept the difference with a reason
+            "other_amounts": [
+                {"payment": c.no, "amount": c.amount, "difference": amount - c.amount}
+                for c in (rules.near(amount, said, candidates) if debit else [])
+            ],
         })  # fmt: skip
     return out
 
@@ -456,7 +462,7 @@ def matched_lines(db: Session, limit: int = 500) -> list[dict[str, Any]]:
         dict(r)
         for r in db.execute(
             text(
-                "select id, row_no, value_date, utr, narration, amount, status, payment_no, direction, confirmed_by, "
+                "select id, row_no, value_date, utr, narration, amount, status, payment_no, direction, why, confirmed_by, "
                 "confirmed_at from bank_statement_line where status in ('matched', 'waiting', 'confirmed') "
                 "order by value_date desc nulls last, id desc limit :n"
             ),
@@ -466,10 +472,13 @@ def matched_lines(db: Session, limit: int = 500) -> list[dict[str, Any]]:
 
 
 def confirm(
-    db: Session, line_id: int, payment_no: str, user_id: int, *, today: date, tenant: str | None = None
-) -> dict[str, Any]:
-    """A person says an open debit line is a payment. The amounts must agree to the paisa; the person who approved the
-    run cannot confirm it. The payment is settled; its run is paid when nothing else waits."""
+    db: Session, line_id: int, payment_no: str, user_id: int, *, today: date, tenant: str | None = None,
+    reason: str | None = None,
+) -> dict[str, Any]:  # fmt: skip
+    """A person says an open debit line is a payment. When the amounts differ, Finance accepts the difference, whatever
+    its size, with a reason (owner, 16 Dec): the payment is settled in full and the difference is booked to the bank
+    charges account. The person who approved the run cannot confirm it unless the company has one signer. Its run is paid
+    when nothing else waits."""
     line = (
         db.execute(text("select * from bank_statement_line where id = :i for update"), {"i": line_id})
         .mappings()
@@ -488,14 +497,29 @@ def confirm(
         raise InvoiceError(f"payment {payment_no} does not exist")
     if payment_no not in {c.no for c in _unsettled(db)}:
         raise InvoiceError(f"payment {payment_no} is not waiting for the bank (paid, matched already, or no bank file)")
-    if D(pay[0]) != D(line["amount"]):
-        raise InvoiceError(f"the amounts differ: the line is {line['amount']}, payment {payment_no} is {pay[0]}")
+    gap = D(line["amount"]) - D(pay[0])
+    difference: settlement.Difference | None = None
+    if gap:
+        why = (reason or "").strip()
+        if not why:
+            raise InvoiceError(
+                f"the amounts differ: the line is {format_inr(line['amount'])}, payment {payment_no} is "
+                f"{format_inr(pay[0])}. Give a reason to accept the difference"
+            )
+        account = bank_charges_account(db)
+        if account is None:
+            raise InvoiceError("set the bank charges account first (company setting bank_charges_gl)")
+        difference = settlement.Difference(why, account["code"])
     audit.record(
         db, user(user_id), "bank_statement.confirm", "bank_statement_line", str(line_id),
         before={"status": "open", "why": line["why"]},
-        after={"status": "confirmed", "payment": payment_no, "amount": line["amount"]},
+        after={"status": "confirmed", "payment": payment_no, "amount": line["amount"]}
+        | ({"payment_amount": pay[0], "difference": gap, "gl_code": difference.gl_code} if difference else {}),
+        reason=difference.reason if difference else None,
     )  # fmt: skip
-    settlement.settle_by_line(db, payment_no, line_id, user_id, tenant=tenant, how="confirmed line")
+    settlement.settle_by_line(
+        db, payment_no, line_id, user_id, tenant=tenant, how="confirmed line", difference=difference
+    )
     done = db.execute(
         text("select r.status from payment p join payment_run r on r.no = p.run_no where p.no = :n"),
         {"n": payment_no},

@@ -17,6 +17,7 @@ from test_price_variance_bands import _bands, _order
 from test_receiving import store  # noqa: F401 - fixtures
 from test_sourcing import PASSWORD, Outbox, db, outbox  # noqa: F401 - fixtures
 
+from p2p.formulas import journal
 from p2p.formulas.calendar import pin_today
 from p2p.formulas.invoice_holds import waiting_for, ways_to_clear
 from p2p.invoices import accounting_export, close_checks, period_close
@@ -84,6 +85,21 @@ def test_given_a_withdrawal_when_recorded_as_a_bank_charge_then_it_keeps_the_acc
     debit, credit = vouchers[0].lines
     assert (debit.ledger_code, debit.debit) == ("5600", D("17.70"))
     assert (credit.ledger_name, credit.credit) == ("HDFC Current A/c 0201", D("17.70"))
+
+
+@pytest.mark.parametrize(("amount", "debit_first"), [("17.70", True), ("-1000.00", False)])
+def test_a_difference_the_bank_took_more_or_less_is_a_balanced_voucher(amount: str, debit_first: bool) -> None:
+    maps = {"5600": journal.Ledger("5600", "Bank Charges"), "bank:CBA-01": journal.Ledger("1001", "Bank")}
+
+    made = journal.bank_charge(
+        no="BANK-1", on=date(2026, 11, 28), event_period="2026-11", gl_code="5600", amount=D(amount),
+        narration="Difference", bank_account="CBA-01", maps=maps,
+    )  # fmt: skip
+
+    charges, bank = made.lines
+    size = abs(D(amount))
+    assert made.balanced
+    assert ((charges.debit, bank.credit) if debit_first else (charges.credit, bank.debit)) == (size, size)
 
 
 def test_given_a_deposit_when_recorded_as_a_bank_charge_then_it_is_refused(closing: Session) -> None:  # noqa: F811

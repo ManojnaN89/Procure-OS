@@ -229,24 +229,29 @@ def _payment_vouchers(db: Session, period: str, maps: dict[str, journal.Ledger])
 
 
 def _bank_charge_vouchers(db: Session, period: str, maps: dict[str, journal.Ledger]) -> list[journal.Voucher]:
-    """Bank statement lines a person recorded as bank charges, each to the GL account it kept."""
+    """Bank statement lines a person recorded as bank charges, and the difference of a line accepted for a payment of
+    another amount, each to the GL account it kept."""
     locked = set(budget_periods.locks(db))
     done = _exported_docs(db)
     out: list[journal.Voucher] = []
     for r in db.execute(
         text(
-            "select id, value_date, amount, gl_code, coalesce(narration, utr, '') as said from bank_statement_line "
-            "where status = 'bank_charge' and value_date is not null and value_date <= :end order by id"
+            "select b.id, b.value_date, b.amount - coalesce(p.amount, 0) as amount, b.gl_code, b.payment_no, b.why, "
+            "coalesce(b.narration, b.utr, '') as said, coalesce(r.company_bank_account, 'CBA-01') as bank "
+            "from bank_statement_line b left join payment p on p.no = b.payment_no left join payment_run r on r.no = p.run_no "
+            "where (b.status = 'bank_charge' or (b.status = 'matched' and b.gl_code is not null)) "
+            "and b.value_date is not null and b.value_date <= :end order by b.id"
         ),
         {"end": _month_end(period)},
     ).mappings():
         no = f"BANK-{r['id']}"
         if not _in_period(r["value_date"], period, locked) or ("bank_charge", no) in done:
             continue
+        said = f"Difference on {r['payment_no']}: {r['why']}" if r["payment_no"] else f"Bank charge: {r['said']}"
         out.append(
             journal.bank_charge(
                 no=no, on=r["value_date"], event_period=_period_of(r["value_date"]), gl_code=str(r["gl_code"]),
-                amount=Decimal(r["amount"]), narration=f"Bank charge: {r['said']}"[:200], bank_account="CBA-01",
+                amount=Decimal(r["amount"]), narration=said[:200], bank_account=str(r["bank"]),
                 maps=maps,
             )
         )  # fmt: skip

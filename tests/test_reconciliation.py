@@ -30,10 +30,11 @@ from test_payments import _file, _people, _propose, _statement_for, _two_supplie
 from test_receiving import store  # noqa: F401 - fixtures
 from test_sourcing import Outbox, db, outbox  # noqa: F401 - fixtures
 
+from p2p.formulas import journal
 from p2p.formulas import payment as pay_rules
 from p2p.formulas import reconciliation as rec
 from p2p.formulas.calendar import pin_today
-from p2p.invoices import bank_statement, notes, reconciliation, trace, track, vendor_statement
+from p2p.invoices import accounting_export, bank_statement, notes, reconciliation, trace, track, vendor_statement
 from p2p.invoices import payment as payments
 from p2p.invoices import service as invoices
 from p2p.invoices.service import InvoiceError
@@ -612,6 +613,48 @@ def test_a_confirmation_with_another_amount_or_an_unknown_payment_is_refused(led
         bank_statement.confirm(ledger, line["id"], "PAY-NOPE", finance, today=TODAY)
     ledger.rollback()
     assert _audit(ledger, "bank_statement.confirm") == 0
+
+
+@pytest.mark.parametrize(("bank", "gap"), [("1179.99", "-0.01"), ("180.00", "-1000.00"), ("1197.70", "17.70")])
+def test_finance_accepts_any_difference_with_a_reason_and_it_is_booked_to_bank_charges(
+    ledger: Session, outbox: Outbox, bank: str, gap: str  # noqa: F811
+) -> None:  # fmt: skip
+    # given a payment of 1,180.00 in the bank file and a bank line of another amount
+    finance, owner, _ = _people(ledger)
+    _two_suppliers(ledger)
+    run = _paid_run(ledger, finance, owner, outbox)
+    pay_no = ledger.execute(text("select no from payment")).scalar_one()
+    ledger.execute(text("insert into gl_account (code, name, type) values ('5600', 'Bank Charges', 'expense') on conflict do nothing"))
+    ledger.execute(text("update org_setting set value = '5600' where key = 'bank_charges_gl'"))
+    ledger.commit()
+    bank_statement.import_statement(ledger, HEAD + f"2026-11-05,U9,SOMETHING,{bank},\n", finance, today=TODAY)
+    (line,) = bank_statement.open_lines(ledger)
+    assert line["other_amounts"] == [{"payment": pay_no, "amount": D("1180.00"), "difference": D(gap)}]
+
+    # when Finance accepts it without a reason, then it is refused; the run's approver is refused too
+    with pytest.raises(InvoiceError, match="Give a reason"):
+        bank_statement.confirm(ledger, line["id"], pay_no, finance, today=TODAY, reason="  ")
+    ledger.rollback()
+    with pytest.raises(InvoiceError, match="segregation of duties"):
+        bank_statement.confirm(ledger, line["id"], pay_no, owner, today=TODAY, reason="agreed")
+    ledger.rollback()
+
+    # when Finance gives a reason
+    done = bank_statement.confirm(ledger, line["id"], pay_no, finance, today=TODAY, reason="agreed with the supplier")
+
+    # then the payment and its run are paid, the line keeps the reason and the account, and the audit row has both amounts
+    assert done["run_paid"] is True
+    assert ledger.execute(text("select status from payment_run where no = :r"), {"r": run}).scalar_one() == "paid"
+    assert ledger.execute(text("select status, why, gl_code, confirmed_by from bank_statement_line")).one() == (
+        "matched", "agreed with the supplier", "5600", str(finance),
+    )  # fmt: skip
+    after, why = ledger.execute(text("select after, reason from audit_event where action = 'bank_statement.confirm'")).one()
+    assert (D(str(after["difference"])), D(str(after["payment_amount"])), why) == (D(gap), D("1180.00"), "agreed with the supplier")
+    advice = ledger.execute(text("select body_text from email_message where subject = :s"), {"s": f"Payment advice {pay_no}"}).scalar_one()
+    assert "The bank's statement shows" in advice
+    maps = {"5600": journal.Ledger("5600", "Bank Charges"), "bank:CBA-01": journal.Ledger("1001", "Bank")}
+    (voucher,) = accounting_export._bank_charge_vouchers(ledger, "2026-11", maps)
+    assert voucher.lines[0].debit - voucher.lines[0].credit == D(gap) and pay_no in str(voucher.lines[0].narration)
 
 
 def test_a_run_is_settled_by_payments_found_on_two_statements(ledger: Session, outbox: Outbox) -> None:  # noqa: F811

@@ -391,3 +391,33 @@ test("the statements list and the month register are work lists; the month is a 
   assert.match(finance.innerHTML, /id="monthCloseOpen" disabled title="Each check must be done or accepted with a reason first">Close month</);
   assert.deepEqual(verbsOf(finance.innerHTML.split("<div data-month-checklist>")[1].split('<div id="monthNote"')[0]).slice(0, 1), ["Accept"]);
 });
+
+test("bank line of another amount: the payment is offered with its amount, the gap is said in words, and a reason is needed before it is sent", async () => {
+  const bankPreview = stub();
+  const { Reconciliation, globals, UI } = views({ elements: { bankPreview } });
+  const posts = [];
+  globals.API.postJSON = async (url, body) => { posts.push([url, JSON.parse(JSON.stringify(body))]); return { ok: true, data: {} }; };
+  UI.actionToast = () => {};
+  const form = stub();
+  form.elements = { what: { value: "match" }, payment: { value: "PAY-6" }, reason: { value: " " } };
+  const open = UI.openPreview;
+  UI.openPreview = (host, options) => { open(host, options); const panel = stub(); const inner = panel.querySelector;
+    panel.querySelector = (selector) => selector === "form" ? form : selector === "[data-close-panel]" ? { click() {} } : inner(selector); host.built = panel; return panel; };
+  Reconciliation.loadBank = async () => {};
+  const row = { id: 10, kind: "open", narration: "NEFT PAY-6", amount: "160955.00", direction: "debit", value_date: "2026-12-04", choices: ["match", "bank_charge", "not_ours"],
+    suggestions: [], other_amounts: [{ payment: "PAY-6", amount: "161955.00", difference: "-1000.00" }], why: "the amount differs: payment PAY-6 is ₹1,61,955.00" };
+  Reconciliation.bankLinePanel(row, null, {});
+  const html = bankPreview.panel.groups.map((group) => group.html).join("");
+  assert.match(html, /PAY-6 · ₹1,61,955/);
+  assert.match(form.querySelector("[data-bank-gap]").textContent, /₹1,000.* less than the payment/);
+  assert.equal(form.querySelector("[data-bank-reason]").hidden, false);
+  assert.equal(bankPreview.built.querySelector("[data-panel-primary]").textContent, "Accept difference");
+
+  await form.onsubmit({ preventDefault() {} });
+  assert.deepEqual(posts, [], "no reason, nothing sent");
+  assert.match(bankPreview.built.querySelector("[data-panel-notice]").textContent, /Enter a reason/);
+
+  form.elements.reason.value = "bank fee";
+  await form.onsubmit({ preventDefault() {} });
+  assert.deepEqual(posts, [["/api/reconciliation/bank-lines/10/confirm", { payment: "PAY-6", reason: "bank fee" }]]);
+});

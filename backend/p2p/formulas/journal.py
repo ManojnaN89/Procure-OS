@@ -262,15 +262,17 @@ def bank_charge(
     maps: Mapping[str, Ledger],
 ) -> Voucher:
     """A bank charge from the bank statement: the bank charges account against the bank, the amount as the bank took it
-    (any GST in the charge is not split out: that waits for the tax adviser)."""
+    (any GST in the charge is not split out: that waits for the tax adviser). A negative amount is the reverse: the bank
+    took less than the payment booked."""
+    taken, given = max(amount, Decimal(0)), max(-amount, Decimal(0))
     return Voucher(
         "bank_charge",
         no,
         on,
         event_period,
         (
-            _line(ledger(maps, gl_code), debit=amount, reference=no, narration=narration),
-            _line(ledger(maps, f"bank:{bank_account}"), credit=amount, reference=no, narration=narration),
+            _line(ledger(maps, gl_code), debit=taken, credit=given, reference=no, narration=narration),
+            _line(ledger(maps, f"bank:{bank_account}"), debit=given, credit=taken, reference=no, narration=narration),
         ),
     )
 

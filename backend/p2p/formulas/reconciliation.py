@@ -217,6 +217,17 @@ def suggest(amount: Decimal, said: str, on: date | None, candidates: Sequence[Ca
     return [c.no for c in sorted((c for c in candidates if c.amount == amount), key=rank)[:limit]]
 
 
+def near(amount: Decimal, said: str, candidates: Sequence[Candidate], limit: int = 20) -> list[Candidate]:
+    """Payments of another amount a person may still say the line is: those it names first, then the closest amount."""
+    said = said.upper()
+
+    def rank(c: Candidate) -> tuple[int, Decimal, str]:
+        named = c.no.upper() in said or bool(c.reference and c.reference.upper() in said)
+        return (0 if named else 1, abs(c.amount - amount), c.no)
+
+    return sorted((c for c in candidates if c.amount != amount), key=rank)[:limit]
+
+
 def last_ended_month(today: date) -> tuple[str, date, date]:
     """The latest calendar month that has ended: its 'YYYY-MM', first day and last day."""
     last = today.replace(day=1) - timedelta(days=1)
