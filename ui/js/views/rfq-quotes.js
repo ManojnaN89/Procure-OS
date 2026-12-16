@@ -58,7 +58,7 @@ function quoteForm(r) {
 /** How the delivery date of a line read from email is shown: the date the reader found, else a prompt to enter it. */
 function draftDelivery(line) {
   const date = line.delivery_on || (line.notes || []).find((note) => note.startsWith("Estimated delivery date: "))?.slice(25) || "";
-  const missing = line.delivery_days != null && !date;
+  const missing = (line.delivery_days != null || (line.to_enter || []).includes("delivery")) && !date;
   return { delivery: date, deliveryRequired: Boolean(date) || missing, hint: missing ? "Check the supplier’s reply and enter the date." : "" };
 }
 
@@ -74,7 +74,7 @@ function replyCard(view, r, d, can) {
     body = '<p class="rfq-reply-text">Check the source and enter the quote yourself if needed.</p>';
   } else if (d.intent === "quote") {
     const rows = d.lines.map((l) => ({ no: l.rfq_line_no, name: l.name, qty: asked.get(l.rfq_line_no)?.qty ?? "", uom: asked.get(l.rfq_line_no)?.uom,
-      price: l.unit_price, discount: l.discount_pct, gst: l.gst_rate, ...draftDelivery(l), attrs: ` data-draft="${esc(d.id)}"` }));
+      price: l.unit_price, discount: l.discount_pct ?? "", gst: l.gst_rate, enter: l.to_enter, ...draftDelivery(l), attrs: ` data-draft="${esc(d.id)}"` }));
     const terms = [["Valid until", d.valid_until ? UI.date(d.valid_until) : "Not stated"], ["Freight", Number(d.freight) ? money(d.freight) : "None"],
       ["Packing", Number(d.packing_forwarding) ? money(d.packing_forwarding) : "None"]];
     body = `${quoteGrid({ mode: "draft", rows })}

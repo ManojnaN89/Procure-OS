@@ -1571,7 +1571,8 @@ const RfqsView = {
       const id = btn.dataset.id;
       const edits = {};
       const rows = [...document.querySelectorAll(`tr[data-draft="${id}"]`)];
-      if (rows.some((tr) => !tr.querySelector(".dDays").reportValidity())) return;
+      if (rows.some((tr) => !tr.querySelector(".dDays").reportValidity()
+        || [...tr.querySelectorAll("input[required]")].some((input) => !input.reportValidity()))) return;
       rows.forEach((tr) => {
         edits[tr.dataset.line] = {
           unit_price: tr.querySelector(".dPrice").value,

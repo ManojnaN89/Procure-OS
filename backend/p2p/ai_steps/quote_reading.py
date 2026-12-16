@@ -18,7 +18,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from p2p.ai_steps.evidence import date_spans
+from p2p.ai_steps.evidence import check_evidence, date_spans
 from p2p.ai_steps.runner import AiStep
 from p2p.formulas.calendar import BusinessCalendar
 from p2p.formulas.money import to_decimal
@@ -275,6 +275,60 @@ def evidence_problems(reading: QuoteReading, source: str) -> list[str]:
     return problems
 
 
+# ---- keeping what was confirmed when one value was not ----------------------------------------
+
+# A value of a line that fails the evidence check is emptied, never kept: the buyer types it before Confirm works.
+# The model's field -> the value the buyer has to type (a price without its basis cannot be trusted, so it goes too).
+_TO_TYPE = {
+    "unit_price": "unit_price",
+    "discount_pct": "discount_pct", "gst_rate": "gst_rate",
+    "delivery_days": "delivery", "delivery_on": "delivery", "delivery_duration": "delivery",
+}  # fmt: skip
+_EMPTIED = {
+    "unit_price": ("unit_price",),
+    "delivery": ("delivery_on", "delivery_days", "delivery_duration", "delivery_unit"),
+}
+_LINE_PATH = re.compile(r"lines\[(\d+)\]\.(\w+)")
+# Header values that may be left empty without changing what a quote costs. A charge or a metal link is not among them.
+LEFT_EMPTY_HEADER = {"valid_until": "Valid until", "valid_days": "Validity", "warranty_months": "Warranty"}
+
+
+@dataclass
+class Salvaged:
+    reading: QuoteReading  # every value left passes the evidence check as it is
+    to_enter: dict[int, list[str]]  # by position in `reading.lines`: price, GST rate, discount, delivery
+    header_empty: list[str]
+
+
+def salvage(reading: QuoteReading, source: str) -> Salvaged | None:
+    """The reading without the values of its lines that failed the evidence check, or None when anything else is wrong
+    with it (an item name, a charge, a low confidence) or nothing is left: then the reading is not used at all."""
+    if reading.intent != "quote" or not reading.lines or reading.confidence < (STEP.min_confidence or 0):
+        return None
+    failures = check_evidence(reading, source, STEP.evidence_paths)
+    if not failures:
+        return None
+    kept = reading.model_copy(deep=True)
+    to_enter: dict[int, list[str]] = {}
+    header: list[str] = []
+    for failure in failures:
+        found = _LINE_PATH.fullmatch(failure.path)
+        if found and found[2] in _TO_TYPE:
+            what = _TO_TYPE[found[2]]
+            for name in _EMPTIED.get(what, (found[2],)):
+                setattr(kept.lines[int(found[1])], name, None)
+            if what not in to_enter.setdefault(int(found[1]), []):
+                to_enter[int(found[1])].append(what)
+        elif failure.path in LEFT_EMPTY_HEADER:
+            setattr(kept, failure.path, None)
+            header.append(failure.path)
+        else:
+            return None
+    if check_evidence(kept, source, STEP.evidence_paths):
+        return None
+    return Salvaged(kept, to_enter, header)
+
+
 # ---- matching the supplier's lines to the RFQ's lines -----------------------------------------
 
 
@@ -346,12 +400,13 @@ def match_line(written: str, rfq_lines: list[RfqLine]) -> RfqLine | None:
 class ProposedLine:
     rfq_line_no: int
     name: str
-    unit_price: Decimal
-    gst_rate: Decimal
-    discount_pct: Decimal = Decimal(0)
+    unit_price: Decimal | None
+    gst_rate: Decimal | None
+    discount_pct: Decimal | None = Decimal(0)
     delivery_days: int | None = None
     notes: list[str] = field(default_factory=list)
     delivery_on: date | None = None
+    to_enter: list[str] = field(default_factory=list)  # values left empty: the buyer types them before Confirm works
 
 
 def says_linked(reading: QuoteReading, source: str) -> bool:
@@ -375,6 +430,7 @@ class Proposal:
     price_base_rate: Decimal | None = None
     price_base_uom: str | None = None
     problems: list[str] = field(default_factory=list)  # the draft cannot be applied as it stands
+    missing: list[str] = field(default_factory=list)  # values left empty; named on the draft, the buyer types them
     assumptions: list[str] = field(default_factory=list)  # applied, but a person should know
     payment_days: int | None = None
     warranty_months: int | None = None
@@ -386,6 +442,13 @@ def exclusive_price(price: Decimal, gst_rate: Decimal) -> Decimal:
     return (price * 100 / (100 + gst_rate)).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
 
 
+def _enter_words(label: str, name: str) -> str:
+    return f"{label} of {name} could not be confirmed in the document: enter it"
+
+
+_BASIS_LABEL = {"unit_price": "Price", "discount_pct": "Discount", "gst_rate": "GST rate", "delivery": "Delivery"}
+
+
 def build_proposal(
     reading: QuoteReading,
     rfq_lines: list[RfqLine],
@@ -394,9 +457,12 @@ def build_proposal(
     calendar: BusinessCalendar | None = None,
     line_numbers: list[int] | None = None,
     source: str | None = None,
+    to_enter: dict[int, list[str]] | None = None,
+    header_empty: list[str] | None = None,
 ) -> Proposal:
     """Turn what the model read into a quote proposal: match lines, convert prices, say what is missing or assumed.
-    A price is read as linked to a metal only when `source` (the reply's text) says so."""
+    A price is read as linked to a metal only when `source` (the reply's text) says so. `to_enter` names, by position in
+    `reading.lines`, the values that failed the evidence check and were emptied: they stay empty on the proposal."""
     linked = reading.price_basis == "linked" and source is not None and says_linked(reading, source)
     out = Proposal(
         valid_until=reading.valid_until
@@ -418,6 +484,9 @@ def build_proposal(
         warranty_months=reading.warranty_months,
         freight_included=reading.freight_included,
     )
+    out.missing.extend(
+        f"{LEFT_EMPTY_HEADER[name]} could not be confirmed in the document" for name in header_empty or []
+    )
     if reading.price_basis == "linked" and not linked:
         out.assumptions.append(
             "The reply does not clearly say the price is linked to a metal price: read as a firm price."
@@ -429,7 +498,9 @@ def build_proposal(
         if target is None:
             out.problems.append(f"could not tell which requested item '{line.item}' is")
             continue
-        if line.unit_price is None:
+        blank = set((to_enter or {}).get(index, []))
+        price = line.unit_price
+        if line.unit_price is None and "unit_price" not in blank:
             out.assumptions.append(f"no unit price was stated for {target.name}, so it is left out")
             continue
         if target.line_no in seen:
@@ -455,35 +526,45 @@ def build_proposal(
             elif lead is not None:
                 delivery_on = received_on + timedelta(days=lead)
         rate = line.gst_rate
-        if rate is None:
+        if rate is None and "gst_rate" not in blank:
             if target.expected_gst_rate is None:
                 out.problems.append(f"no GST rate is stated for {target.name} and none is known for the item")
                 continue
             rate = target.expected_gst_rate
             notes.append(f"GST rate not stated; the item's rate {rate:f}% was assumed")
-        price = line.unit_price
-        if line.price_includes_gst:
+        if price is not None and line.price_includes_gst and rate is not None:
             price = exclusive_price(price, rate)
             notes.append(f"the price {line.unit_price:f} includes GST; {price:f} is the price without it")
-        if target.est_price and not PLAUSIBLE_LOW <= price / target.est_price <= PLAUSIBLE_HIGH:
+        elif price is not None and line.price_includes_gst:
+            blank.add("unit_price")  # the rate to take the GST out with was not confirmed
+            price = None
+        if price is not None and target.est_price and not PLAUSIBLE_LOW <= price / target.est_price <= PLAUSIBLE_HIGH:
             pct = (price / target.est_price * 100).quantize(Decimal("1"))
             out.problems.append(
                 f"the price for {target.name} is {pct}% of our estimate {target.est_price:f}: please check it"
             )
             continue
+        if price is None:
+            blank.add("unit_price")
         out.assumptions.extend(f"{target.name}: {n}" for n in notes)
         if delivery_on is not None:
             notes.append(f"Estimated delivery date: {delivery_on.isoformat()}")
+        out.missing.extend(
+            _enter_words(_BASIS_LABEL[what], target.name)
+            for what in ("unit_price", "gst_rate", "discount_pct", "delivery")
+            if what in blank
+        )
         out.lines.append(
             ProposedLine(
                 rfq_line_no=target.line_no,
                 name=target.name,
                 unit_price=price,
                 gst_rate=rate,
-                discount_pct=line.discount_pct or Decimal(0),
+                discount_pct=None if "discount_pct" in blank else line.discount_pct or Decimal(0),
                 delivery_days=lead,
                 notes=notes,
                 delivery_on=delivery_on,
+                to_enter=[what for what in ("unit_price", "gst_rate", "discount_pct", "delivery") if what in blank],
             )
         )
     if reading.intent == "quote" and not out.lines:

@@ -2442,6 +2442,11 @@ def _decimal(value: Any, field: str, default: Decimal | None = None) -> Decimal:
         raise HTTPException(422, str(exc)) from None
 
 
+def _shown(value: Any) -> str | None:
+    """A value of a draft line as text; one left empty (not confirmed in the document) stays empty."""
+    return None if value is None else str(value)
+
+
 def _draft_json(d: dict[str, Any]) -> dict[str, Any]:
     reading = d["reading"] or {}
     proposal = d["proposal"] or {}
@@ -2469,9 +2474,10 @@ def _draft_json(d: dict[str, Any]) -> dict[str, Any]:
             {
                 "rfq_line_no": ln["rfq_line_no"],
                 "name": ln["name"],
-                "unit_price": str(ln["unit_price"]),
-                "gst_rate": str(ln["gst_rate"]),
-                "discount_pct": str(ln["discount_pct"]),
+                "unit_price": _shown(ln["unit_price"]),
+                "gst_rate": _shown(ln["gst_rate"]),
+                "discount_pct": _shown(ln["discount_pct"]),
+                "to_enter": ln.get("to_enter") or [],
                 "delivery_days": ln["delivery_days"],
                 "delivery_on": ln.get("delivery_on"),
                 "notes": ln["notes"],

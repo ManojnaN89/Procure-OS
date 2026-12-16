@@ -10,7 +10,7 @@ import json
 import re
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from email.utils import parseaddr
 from pathlib import Path
 from typing import Any, Literal
@@ -467,7 +467,13 @@ def _store(
                 "st": status,
                 "rd": _json(evidence) if evidence else None,
                 "pr": _json(asdict(proposal)) if proposal else None,
-                "pb": _json([*(problems or []), *(proposal.problems if proposal else [])]),
+                "pb": _json(
+                    [
+                        *(problems or []),
+                        *(proposal.problems if proposal else []),
+                        *(proposal.missing if proposal else []),
+                    ]
+                ),
                 "a": _json(proposal.assumptions if proposal else []),
                 "c": reading.confidence if reading else None,
                 "m": model,
@@ -610,6 +616,8 @@ def read_reply(db: Session, tenant: str, email_id: int, gateway: Gateway | None,
         return None
     reading = None
     model = None
+    to_enter: dict[int, list[str]] = {}
+    header_empty: list[str] = []
     if complete or (cells is not None and gateway is None):
         for unread, partial in context.excerpts.values():
             for problem in partial:
@@ -627,8 +635,16 @@ def read_reply(db: Session, tenant: str, email_id: int, gateway: Gateway | None,
         )  # fmt: skip
         if outcome.completion:
             model = f"{outcome.completion.provider}/{outcome.completion.model}"
+        kept = (
+            reading_step.salvage(outcome.value, source)
+            if outcome.status != "ok" and isinstance(outcome.value, QuoteReading)
+            else None
+        )
         if outcome.status == "ok" and isinstance(outcome.value, QuoteReading):
             reading = outcome.value
+            notes.extend(reading_step.evidence_problems(reading, source))
+        elif kept is not None:  # only some values failed: the rest is kept, the failed ones are left empty
+            reading, to_enter, header_empty = kept.reading, kept.to_enter, kept.header_empty
             notes.extend(reading_step.evidence_problems(reading, source))
         else:
             notes.extend(outcome.failures)
@@ -684,8 +700,9 @@ def read_reply(db: Session, tenant: str, email_id: int, gateway: Gateway | None,
         else None
     )
     proposal = reading_step.build_proposal(
-        reading, lines, received_on=received_on, calendar=calendar, line_numbers=line_numbers, source=source
-    )
+        reading, lines, received_on=received_on, calendar=calendar, line_numbers=line_numbers, source=source,
+        to_enter=to_enter, header_empty=header_empty,
+    )  # fmt: skip
     proposal.problems.extend(notes)
     if left_blank:
         proposal.assumptions.append(
@@ -744,6 +761,7 @@ def read_reply(db: Session, tenant: str, email_id: int, gateway: Gateway | None,
             "status": status,
             "lines": len(proposal.lines),
             "problems": proposal.problems,
+            "left_empty": proposal.missing,
         },
         reason=" ".join(proposal.problems) or None,
         model=model,
@@ -907,6 +925,31 @@ def _delivery_days(line: dict[str, Any], change: dict[str, Any], received_on: da
     return int(value) if value is not None else None
 
 
+_TYPED = {"unit_price": "price", "gst_rate": "GST rate", "discount_pct": "discount"}
+
+
+def _require_typed(line: dict[str, Any], change: dict[str, Any]) -> None:
+    """A value that could not be confirmed in the document is left empty: the buyer has to type it."""
+    for what in line.get("to_enter") or []:
+        typed = change.get("delivery_on") or change.get("delivery_days") if what == "delivery" else change.get(what)
+        if typed in (None, ""):
+            words = "estimated delivery date" if what == "delivery" else _TYPED[what]
+            raise ReplyError(f"Enter the {words} of {line['name']}: it could not be confirmed in the document.")
+
+
+def _number(line: dict[str, Any], change: dict[str, Any], key: str) -> Decimal:
+    """What the buyer typed for a value, else what was read; never an empty value."""
+    value = change.get(key)
+    if value in (None, ""):
+        value = line.get(key)
+    if value is None:
+        value = 0 if key == "discount_pct" and key not in (line.get("to_enter") or []) else None
+    try:
+        return Decimal(str(value))
+    except InvalidOperation:
+        raise ReplyError(f"Enter a number for the {_TYPED[key]} of {line['name']}.") from None
+
+
 def confirm_draft(
     db: Session,
     tenant: str,
@@ -946,6 +989,7 @@ def confirm_draft(
         lines = []
         for ln in proposal.get("lines", []):
             change = (edits or {}).get(int(ln["rfq_line_no"]), {})
+            _require_typed(ln, change)
             if not ln.get("delivery_on") and ln.get("delivery_days") is not None:
                 if not change.get("delivery_on") and change.get("delivery_days") in (None, ""):
                     raise ReplyError(
@@ -954,9 +998,9 @@ def confirm_draft(
             lines.append(
                 quotes.QuoteLineInput(
                     rfq_line_no=int(ln["rfq_line_no"]),
-                    unit_price=Decimal(str(change.get("unit_price", ln["unit_price"]))),
-                    gst_rate=Decimal(str(change.get("gst_rate", ln["gst_rate"]))),
-                    discount_pct=Decimal(str(change.get("discount_pct", ln["discount_pct"] or 0))),
+                    unit_price=_number(ln, change, "unit_price"),
+                    gst_rate=_number(ln, change, "gst_rate"),
+                    discount_pct=_number(ln, change, "discount_pct"),
                     delivery_days=_delivery_days(ln, change, received_on),
                 )
             )

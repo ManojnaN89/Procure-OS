@@ -442,24 +442,85 @@ def test_confirming_a_reply_keeps_its_date_payment_warranty_validity_and_include
     assert shop.execute(text("select delivery_days from quote_line")).scalar_one() == 49
 
 
-def test_a_price_the_model_made_up_fails_the_evidence_check_and_goes_to_a_person(shop: Session, outbox: Outbox) -> None:  # noqa: F811
+def test_a_price_the_model_made_up_is_left_empty_and_the_buyer_must_type_it(shop: Session, outbox: Outbox) -> None:  # noqa: F811
     _, rfq = _sent_rfq(shop, outbox)
     gw, provider = _gateway(_as_json(_seal("195")), strong=(_as_json(_seal("195")),))  # 195 is not in the email
 
     draft_id = _read(shop, _inbox(shop, rfq, SELLER, SEAL_EMAIL), gw)
 
     draft = _draft(shop, draft_id)  # type: ignore[arg-type]
-    assert draft["status"] == "needs_person" and provider.calls == [
-        "cheap",
-        "strong",
-    ]  # the stronger model was tried too
-    assert any("number not found in the source" in p for p in draft["problems"])
+    assert provider.calls == ["cheap", "strong"]  # the stronger model was tried too
+    assert draft["status"] == "pending"  # the rest of the reading is kept: the buyer can fill in the price
+    line_no = draft["proposal"]["lines"][0]["rfq_line_no"]
+    assert draft["proposal"]["lines"][0]["unit_price"] is None and draft["proposal"]["lines"][0]["to_enter"] == [
+        "unit_price"
+    ]
+    assert "Price of Seal could not be confirmed in the document: enter it" in draft["problems"]
+    assert draft["proposal"]["lines"][0]["gst_rate"] == "18" or D(draft["proposal"]["lines"][0]["gst_rate"]) == D(18)
+    assert "195" not in str(draft["reading"]) + str(draft["proposal"])  # the made-up value is kept nowhere
     assert shop.execute(text("select count(*) from quote")).scalar_one() == 0
     assert (
         shop.execute(text("select count(*) from task where kind = 'ai_review'")).scalar_one() == 1
-    )  # a person is asked to look
-    with pytest.raises(replies.ReplyError, match="only a pending draft"):
+    )  # a person is still asked to look
+    for edits in (None, {line_no: {"unit_price": ""}}):
+        with pytest.raises(replies.ReplyError, match="Enter the price of Seal"):
+            replies.confirm_draft(shop, shop.info["slug"], draft_id, sod.user(7), as_of=TODAY, edits=edits)  # type: ignore[arg-type]
+    assert shop.execute(text("select count(*) from quote")).scalar_one() == 0
+
+    replies.confirm_draft(
+        shop,
+        shop.info["slug"],
+        draft_id,
+        sod.user(7),
+        as_of=TODAY,
+        edits={line_no: {"unit_price": "188"}},  # type: ignore[arg-type]
+    )
+    assert shop.execute(text("select unit_price from quote_line")).scalar_one() == D("188")
+
+
+def test_a_gst_rate_that_failed_the_check_is_not_replaced_by_the_items_rate(shop: Session, outbox: Outbox) -> None:  # noqa: F811
+    _, rfq = _sent_rfq(shop, outbox)
+    wrong = reading(line("Seal", "190", gst_rate=D(12), delivery_days=4), valid_until=date(2026, 12, 31), freight=D(50))
+    gw, _ = _gateway(_as_json(wrong), strong=(_as_json(wrong),))
+
+    draft_id = _read(shop, _inbox(shop, rfq, SELLER, SEAL_EMAIL), gw)
+
+    draft = _draft(shop, draft_id)  # type: ignore[arg-type]
+    first = draft["proposal"]["lines"][0]
+    assert draft["status"] == "pending" and first["gst_rate"] is None and first["to_enter"] == ["gst_rate"]
+    assert "GST rate of Seal could not be confirmed in the document: enter it" in draft["problems"]
+    with pytest.raises(replies.ReplyError, match="Enter the GST rate of Seal"):
         replies.confirm_draft(shop, shop.info["slug"], draft_id, sod.user(7), as_of=TODAY)  # type: ignore[arg-type]
+
+
+def test_a_reading_with_nothing_confirmed_or_with_a_failed_charge_is_still_not_used(
+    shop: Session, outbox: Outbox
+) -> None:  # noqa: F811
+    _, rfq = _sent_rfq(shop, outbox)
+    nothing = reading(line("Gizmo", "195"))  # not an item of the email: nothing in it can be confirmed
+    charge = reading(line("Seal", "190", gst_rate=D(18)), freight=D(77))  # a charge that failed becomes 0: never kept
+    for body in (nothing, charge):
+        gw, _ = _gateway(_as_json(body), strong=(_as_json(body),))
+        draft = _draft(shop, _read(shop, _inbox(shop, rfq, SELLER, SEAL_EMAIL), gw))  # type: ignore[arg-type,assignment]
+        assert draft["status"] == "needs_person" and not (draft["proposal"] or {}).get("lines")
+        assert any("not found in the source" in p for p in draft["problems"])
+
+
+def test_only_a_reading_that_failed_on_values_of_its_lines_is_kept() -> None:
+    from p2p.ai_steps.quote_reading import salvage
+
+    unsure = reading(line("Seal", "195", gst_rate=D(18)), confidence=0.3)
+    assert salvage(unsure, SEAL_EMAIL) is None  # low confidence stays rejected
+    assert salvage(_seal("190"), SEAL_EMAIL) is None  # nothing failed: nothing to keep
+    kept = salvage(_seal("195"), SEAL_EMAIL)
+    assert kept is not None and kept.reading.lines[0].unit_price is None and kept.to_enter == {0: ["unit_price"]}
+    assert kept.reading.lines[0].gst_rate == D(18) and kept.reading.freight == D(50)  # what was confirmed stays
+    delivery = reading(line("Seal", "190", gst_rate=D(18), delivery_days=9))
+    kept = salvage(delivery, SEAL_EMAIL)
+    assert kept is not None and kept.to_enter == {0: ["delivery"]} and kept.reading.lines[0].delivery_days is None
+    until = reading(line("Seal", "190", gst_rate=D(18)), valid_until=date(2027, 3, 3))
+    kept = salvage(until, SEAL_EMAIL)
+    assert kept is not None and kept.header_empty == ["valid_until"] and kept.reading.valid_until is None
 
 
 def test_a_reading_the_model_is_unsure_of_is_not_used(shop: Session, outbox: Outbox) -> None:  # noqa: F811
