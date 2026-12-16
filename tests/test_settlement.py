@@ -352,6 +352,13 @@ def test_a_payment_fully_covered_by_a_note_is_settled_when_the_file_is_made(ledg
         ).scalar_one()
         == "nothing to pay"
     )
+    # and the supplier's advice says so in one sentence, with no per-invoice "net paid" that contradicts the total
+    advice = ledger.execute(
+        text("select body_text from email_message where subject = :s"), {"s": f"Payment advice {pay_no.no}"}
+    ).scalar_one()
+    assert "has paid nothing on 12 Nov 2026: what is owed was set off" in advice
+    assert "settled by set-off" in advice and "net paid" not in advice and "has paid ₹" not in advice
+    assert "Total paid: ₹ 0.00 (nothing to pay: set off)" in advice
 
 
 def _twin(ledger: Session, pay_no: str, twin: str) -> str:  # noqa: F811

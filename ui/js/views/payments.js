@@ -288,7 +288,7 @@ const PaymentsView = {
       title: "On hold", actions,
       body: `<div data-held-payments>${UI.dataTable({
         label: "Invoices on hold", open: true, minWidth: 620, empty: "Nothing is on hold",
-        columns: [{ key: "supplier", label: `${this.supplierWord()} and invoice` }, { key: "date", label: "Due date" },
+        columns: [{ key: "supplier", label: `${this.supplierWord()} and invoice` }, { key: "date", label: "Invoice due" },
           { key: "amount", label: "Amount", numeric: true }, { key: "reason", label: "Hold reason" }],
         rows: rows.map((row, index) => ({
           key: index, values: { date: row.due_date, amount: row.amount },
@@ -1290,7 +1290,7 @@ const PaymentsView = {
     return `<div data-run-items>${UI.dataTable({
       label: "Payments in this run", empty: "No payments in this run", minWidth: 600,
       columns: [{ key: "supplier", label: `${this.supplierWord()} and invoice` },
-        { key: "due", label: "Due" }, { key: "gross", label: "Invoice", numeric: true },
+        { key: "due", label: "Pay by" }, { key: "gross", label: "Invoice", numeric: true },
         { key: "deductions", label: "Deductions", numeric: true }, { key: "tds", label: "Tax at source", numeric: true },
         { key: "amount", label: "To pay", numeric: true }, { key: "status", label: "Status" }],
       rows: (run.payments || []).map((payment) => ({

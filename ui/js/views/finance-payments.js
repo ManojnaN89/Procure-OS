@@ -141,7 +141,7 @@ const FinancePayments = {
         label: "Invoices to pay", select: mayPropose, worklist: true, empty: "Nothing to pay",
         columns: [
           { key: "supplier", label: UI.label("supplier", "Supplier") }, { key: "invoice", label: "Invoice", type: "doc" },
-          { key: "due", label: "Due", type: "date" }, { key: "status", label: "Status", type: "status" },
+          { key: "due", label: "Pay by", type: "date" }, { key: "status", label: "Status", type: "status" },
           { key: "tax", label: "Tax at source", type: "money" }, { key: "amount", label: "Amount", type: "money" }, UI.nextStepColumn(),
         ],
         rows: shown.map((row) => ({
