@@ -187,3 +187,24 @@ def test_given_a_sent_rfq_when_mrp_and_stock_are_rechecked_then_the_plan_keeps_i
 
 def _id(apex: Apex, no: str) -> int:
     return int(apex.db.execute(text("select id from stock_check where no = :n"), {"n": no}).scalar_one())
+
+
+def test_a_request_waiting_with_no_approver_says_an_approver_never_none(apex: Apex) -> None:
+    # given a request from the store check, submitted with no pending approval step and no owner
+    plan = _plan(apex)
+    (request_no,) = stock_check.confirm(
+        apex.db, user(apex.uid("store")), _id(apex, plan["check_no"]), tenant=apex.slug
+    )["requests"]
+    apex.db.execute(text("update request set status = 'submitted', owner_code = null where no = :n"), {"n": request_no})
+
+    # when the tracker reads the approval stage
+    (line,) = plan_tracker.lines(apex.db, plan_no=plan["plan_no"])
+    approval = next(s for s in line["stages"] if s["key"] == "approval")
+
+    # then it waits for "an approver", and the word None is nowhere in the row
+    assert approval["state"] == "waiting"
+    assert approval["detail"] == "waiting for an approver to approve"
+    words = " ".join(str(approval[k]) for k in ("detail", "action", "who") if approval.get(k))
+    assert "None" not in words and approval["action"] == "an approver approves it"
+    assert line["waiting_on"] != "None"
+    apex.db.rollback()
