@@ -3634,6 +3634,7 @@ def goods_waiting(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
                 "ship_to": o["ship_to_location"],
                 "next_step": handoff.RECEIVE_GOODS,
                 "receive_needs_reason": bool(me) and me == goods.requester_of(db, o),
+                "receive_asked_by_me": bool(me) and me == goods.requester_of(db, o, person_only=True),
                 "acknowledged_at": _iso(o["acknowledged_at"]),
                 "promised_date": o["promised"].isoformat() if o["promised"] else None,
                 "dispatches": dispatch_notes.notes(db, o["no"], version=o["version"]),
