@@ -65,3 +65,43 @@ def test_a_single_import_to_look_at_opens_its_own_rows_and_several_open_the_list
     assert admin.imports_figure(env, [one])["href"] == "#/demand?tab=loaded&import=5"
     assert admin.imports_figure(env, [one, one])["href"] == admin.IMPORTS_HREF
     assert admin.imports_figure(env, [{**one, "href": ""}])["href"] == admin.IMPORTS_HREF
+
+
+def _case(kind: str, ref: str, **more: Any) -> dict[str, Any]:
+    return {
+        "kind": kind,
+        "ref": ref,
+        "kind_title": "Case",
+        "link": "#/reconciliation/bank",
+        "since": "2026-12-12",
+        **more,
+    }
+
+
+def test_a_bank_line_and_a_supplier_statement_are_named_by_what_a_person_knows_of_them() -> None:
+    # given the exceptions list's rows for two bank lines of one day and amount, and a supplier's statement
+    cases = [
+        _case("bank_line", "36", amount="4380.00"),
+        _case("bank_line", "37", amount="4380.00"),
+        _case("bank_line", "38", amount="4380.50", since="2026-12-13"),
+        _case("statement_difference", "1", short_title="Deccan Castings Pvt Ltd", link="#/reconciliation/supplier-statements"),
+    ]
+    # when the board draws them
+    shown = common.merged(common.exception_rows(cases))
+    # then no row is a bare number, none of the alike ones is lost, and the statement names its supplier
+    assert [row.record for row in shown] == [
+        "Bank line · 12 Dec · ₹4,380", "Bank line · 12 Dec · ₹4,380", "Bank line · 13 Dec · ₹4,380.50",
+        "Statement · Deccan Castings",
+    ]  # fmt: skip
+    assert shown[3].supplier == "Deccan Castings" and shown[0].supplier == ""
+
+
+def test_a_held_invoice_names_its_supplier_for_the_supplier_column() -> None:
+    # given a held invoice case
+    case = _case("invoice", "PI-2627-000066", short_title="Gujarat Bearings", link="#/invoices/PI-2627-000066")
+    # when it is drawn then its supplier is in the row (the detail column holds the reason)
+    (row,) = common.exception_rows([{**case, "reason": "Price above the order price on 1 line"}])
+    assert row.supplier == "Gujarat Bearings" and row.record == "PI-2627-000066"
+    # and a case whose short title is an item, not a supplier, does not put the item there
+    (other,) = common.exception_rows([_case("held_stock", "HOLD-4", short_title="Pump shaft")])
+    assert other.supplier == ""

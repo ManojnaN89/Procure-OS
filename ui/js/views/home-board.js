@@ -57,6 +57,7 @@ const HomeBoard = (() => {
     if (board === "operations") return lead ? lead[2] : title;
     // the Manager's board names the item: the first part of the server's detail ("Pump shaft", "10 lines, 4 short")
     if (board === "manager") return String(item.detail || "").split(" · ")[0];
+    if (item.supplier) return item.supplier;
     if (!HAS_SUPPLIER.test(item.record || "")) return "";
     const paid = /^Payment to (.+?) (?:failed|was returned|returned)/i.exec(title);
     if (paid) return paid[1];
@@ -104,10 +105,18 @@ const HomeBoard = (() => {
     return ["operations", "manager", "admin"].includes(board) ? "Item" : "Supplier";
   }
 
-  function columns(board) {
-    return [{ key: "doc", label: "Document", type: "doc", sort: false },
+  /** A column's width in pixels for its longest text (at least the kit's width, at most `most`). */
+  function fit(texts, least, most, pad) {
+    const longest = Math.max(0, ...texts.map((text) => String(text || "").length));
+    return Math.min(most, Math.max(least, Math.ceil(longest * 6.5) + pad));
+  }
+
+  /** The Document column grows for a name made of facts ("Bank line · 12 Dec · ₹4,380"), the Issue column for its longest chip. */
+  function columns(board, work = []) {
+    const names = work.map((item) => item.record).filter((name) => name && name.length < 42);
+    return [{ key: "doc", label: "Document", type: "doc", width: fit(names, UI.COLUMN_WIDTHS?.doc ?? 184, 280, 20), sort: false },
       { key: "who", label: secondLabel(board), sort: false },
-      { key: "issue", label: "Issue", type: "status", width: 168, sort: false },
+      { key: "issue", label: "Issue", type: "status", width: fit(work.map((item) => item.reason), 168, 260, 34), sort: false },
       UI.nextStepColumn()];
   }
 
@@ -123,7 +132,7 @@ const HomeBoard = (() => {
     const all = total > shown ? [...work.slice(0, shown - lead), ...ideas.slice(0, lead), ...work.slice(shown - lead), ...ideas.slice(lead)]
       : [...work, ...ideas];
     const more = total > shown;
-    const list = total ? UI.dataTable({ label: "Needs you now", worklist: true, open: true, columns: columns(board), rows: all })
+    const list = total ? UI.dataTable({ label: "Needs you now", worklist: true, open: true, columns: columns(board, rows), rows: all })
       : `<div class="hb-empty">Nothing needs you now.</div>`;
     const foot = more ? `<div class="table-foot"><span>${shown} of ${total}, worst first</span>${data.queue_href
       ? `<a class="foot-link" href="${esc(data.queue_href)}">Show all ${total}</a>`
@@ -253,5 +262,5 @@ const HomeBoard = (() => {
     return true;
   }
 
-  return { render, queue, fold, second, coming, secondLabel };
+  return { render, queue, fold, second, coming, secondLabel, columns };
 })();
