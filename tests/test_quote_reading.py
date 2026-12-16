@@ -904,7 +904,7 @@ def test_confirming_a_reply_with_these_terms_keeps_them_on_the_quote(shop: Sessi
 
 # ---- a reply of one line to an RFQ of one line --------------------------------------------------
 
-ONE = [RfqLine(1, "B", "Pump shaft SS316 (custom)", D(12), D(18), D(600))]
+ONE = [RfqLine(1, "B", "Pump shaft SS316 (custom)", D(12), D(18), D(600), "nos")]
 
 
 @pytest.mark.parametrize(
@@ -928,10 +928,102 @@ def test_a_reply_that_names_another_item_or_code_is_not_matched_to_the_only_line
 
 
 def test_the_one_line_match_needs_exactly_one_asked_and_one_offered_line() -> None:
-    two_asked = [*ONE, RfqLine(2, "C", "Gasket", D(5), D(18), D(50))]
+    two_asked = [*ONE, RfqLine(2, "C", "Gasket", D(5), D(18), D(50), "nos")]
     assert not build_proposal(reading(line("We can offer", "610", gst_rate=D(18))), two_asked).lines
     two_offered = reading(line("We can offer", "610", gst_rate=D(18)), line("also", "20", gst_rate=D(18)))
     assert not build_proposal(two_offered, ONE).lines
+
+
+# ---- a price for a quantity ("per 10 kg") -------------------------------------------------------
+
+KG = [RfqLine(1, "W", "Copper winding wire", D(22), D(18), D(200), "kg")]
+
+
+def _per(price: str, qty: str | None, unit: str | None, lines: list[RfqLine] = KG) -> Any:
+    each = line(
+        "Copper winding wire",
+        price,
+        gst_rate=D(18),
+        price_per_qty=D(qty) if qty is not None else None,
+        price_per_unit=unit,
+    )
+    return build_proposal(reading(each), lines)
+
+
+def test_a_price_per_ten_kg_is_divided_in_code_and_said_in_words() -> None:
+    proposal = _per("1820", "10", "kg")
+
+    assert proposal.lines[0].unit_price == D("182.0000") and not proposal.problems and not proposal.missing
+    assert "₹ 1,820.00 per 10 kg = ₹ 182.00 per kg" in " ".join(proposal.assumptions)
+
+
+@pytest.mark.parametrize(("qty", "unit"), [("1", "kg"), (None, None), (None, "kgs"), ("1", "KG")])
+def test_a_price_for_one_unit_or_with_no_basis_is_taken_as_printed(qty: str | None, unit: str | None) -> None:
+    proposal = _per("182", qty, unit)
+
+    assert proposal.lines[0].unit_price == D(182) and not proposal.missing
+    assert not any("per" in note and "=" in note for note in proposal.assumptions)
+
+
+def test_a_basis_in_another_spelling_of_the_same_unit_is_divided() -> None:
+    assert _per("1820", "10", "Kgs").lines[0].unit_price == D("182.0000")
+    assert _per("5000", "100", "pcs", [RfqLine(1, "W", "Copper winding wire", D(22), D(18), D(80), "nos")]).lines[
+        0
+    ].unit_price == D("50.0000")
+
+
+@pytest.mark.parametrize(
+    ("qty", "unit", "why"),
+    [("0", "kg", "is 0"), ("10", "box", "not per kg"), ("10", None, "not per kg"), ("10", "nos", "not per kg")],
+)
+def test_a_basis_that_cannot_be_divided_leaves_the_price_empty_and_named(qty: str, unit: str | None, why: str) -> None:
+    proposal = _per("1820", qty, unit)
+
+    first = proposal.lines[0]
+    assert first.unit_price is None and first.to_enter == ["unit_price"]
+    assert any("Price of Copper winding wire is left empty" in m and why in m for m in proposal.missing)
+
+
+def test_a_basis_with_no_unit_on_the_rfq_line_leaves_the_price_empty() -> None:
+    nameless = [RfqLine(1, "W", "Copper winding wire", D(22), D(18), D(200))]
+
+    assert _per("1820", "10", "kg", nameless).lines[0].unit_price is None
+
+
+def test_a_division_that_does_not_come_out_even_is_rounded_to_four_places_and_said() -> None:
+    proposal = _per("1000", "3", "kg")
+
+    assert proposal.lines[0].unit_price == D("333.3333")
+    assert "(rounded to 333.3333)" in " ".join(proposal.assumptions)
+
+
+@pytest.mark.parametrize(
+    ("price", "qty", "expected"),
+    [
+        ("1820", "10", "182.0000"),
+        ("1", "3", "0.3333"),
+        ("2", "3", "0.6667"),
+        ("5", "1", "5.0000"),
+        ("5", "0", None),
+        ("5", "-2", None),
+    ],
+)
+def test_the_price_of_one_unit_is_a_decimal_division(price: str, qty: str, expected: str | None) -> None:
+    from p2p.formulas.unit_price import divide_price
+
+    assert divide_price(D(price), D(qty)) == (D(expected) if expected else None)
+
+
+def test_a_basis_the_reply_does_not_state_empties_the_price_too() -> None:
+    from p2p.ai_steps.quote_reading import salvage
+
+    source = "Copper winding wire: Rs 1,820 per 10 kg, delivery in 4 days"
+    right = reading(line("Copper winding wire", "1820", price_per_qty=D(10), price_per_unit="kg"))
+    assert salvage(right, source) is None  # the price and its basis are both in the text
+    wrong = reading(line("Copper winding wire", "1820", price_per_qty=D(12), price_per_unit="kg"))
+    kept = salvage(wrong, source)
+    assert kept is not None and kept.reading.lines[0].unit_price is None and kept.to_enter == {0: ["unit_price"]}
+    assert kept.reading.lines[0].price_per_qty is None  # never Rs 1,820 a kg
 
 
 # ---- reading a reply again ----------------------------------------------------------------------
@@ -1036,3 +1128,14 @@ def test_a_one_line_mail_with_no_item_name_becomes_a_draft_for_the_only_line(sho
     assert any("names no other item" in a for a in draft["assumptions"])
 
 
+def test_a_price_per_ten_in_a_mail_becomes_the_price_of_one_in_the_draft(shop: Session, outbox: Outbox) -> None:  # noqa: F811
+    _, rfq = _sent_rfq(shop, outbox)
+    unit = shop.execute(text("select uom from rfq_line where rfq_no = :r"), {"r": rfq}).scalar_one() or "nos"
+    body = f"Seal: Rs 1,880 per 10 {unit}, GST 18% extra. Delivery in 4 days."
+    offer = reading(line("Seal", "1880", gst_rate=D(18), delivery_days=4, price_per_qty=D(10), price_per_unit=unit))
+
+    draft = _draft(shop, _read(shop, _inbox(shop, rfq, SELLER, body), _gateway(_as_json(offer))[0]))  # type: ignore[arg-type]
+
+    assert draft["status"] == "pending", draft["problems"]
+    assert [ln["unit_price"] for ln in draft["proposal"]["lines"]] == ["188.0000"]
+    assert any(f"per 10 {unit} =" in a for a in draft["assumptions"])

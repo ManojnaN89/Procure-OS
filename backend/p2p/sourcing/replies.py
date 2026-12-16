@@ -343,14 +343,14 @@ def _rfq_lines(db: Session, rfq_no: str, as_of: date, supplier: str) -> list[Rfq
     rows = db.execute(
         text(
             "select l.line_no, l.item_code, l.description, l.qty, i.gst_rate_before, i.gst_rate_after, i.gst_rate_change_date, "
-            "rl.est_price from rfq_line l left join item i on i.code = l.item_code "
+            "rl.est_price, l.uom from rfq_line l left join item i on i.code = l.item_code "
             "left join request_line rl on rl.request_no = l.request_no and rl.line_no = l.request_line_no "
             "where l.rfq_no = :n order by l.line_no"
         ),
         {"n": rfq_no},
     ).all()
     return [
-        RfqLine(r[0], r[1], r[2], r[3], current_gst_rate(r[4], r[5], r[6], as_of), r[7])
+        RfqLine(r[0], r[1], r[2], r[3], current_gst_rate(r[4], r[5], r[6], as_of), r[7], r[8])
         for r in rows
         if asked is None or r[0] in asked
     ]
@@ -500,8 +500,11 @@ def _fill_from_reply(
         values = line.model_dump(exclude={"item"}, exclude_none=True)
         if existing.delivery_on is not None or existing.delivery_days is not None:
             values = {field: value for field, value in values.items() if field not in delivery}
-        if existing.unit_price is not None:
-            values.pop("price_includes_gst", None)
+        if (
+            existing.unit_price is not None
+        ):  # a price on the form is for one unit: a basis the model read is not its own
+            for name in ("price_includes_gst", "price_per_qty", "price_per_unit"):
+                values.pop(name, None)
         cells.lines[number] = existing.model_copy(
             update={field: value for field, value in values.items() if getattr(existing, field) is None}
         )
