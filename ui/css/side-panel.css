@@ -55,6 +55,10 @@
 
 /* the toolbar of a list inside a configuration page: on the canvas, one row, no inset */
 .suite-list-toolbar.is-flat { flex-wrap: nowrap; padding: 0; margin-block-end: var(--space-3); }
+@media (max-width: 650px) {
+  .suite-list-toolbar.is-flat, .suite-list-toolbar.is-flat .suite-list-tools-end { flex-wrap: wrap; min-width: 0; }
+  .suite-list-toolbar.is-flat .suite-list-tools-end { flex: 1 1 100%; }
+}
 .sp-foot-extra { margin-inline-end: auto; }
 .sp-foot-extra + .sp-foot-note { margin-inline-end: 0; }
 
