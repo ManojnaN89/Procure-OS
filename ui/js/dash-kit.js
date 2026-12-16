@@ -600,6 +600,11 @@ const DashKit = (() => {
         showError(queue.error ? "Available decisions could not load." : "This decision is no longer waiting for you.");
       }
       if (!/^(?:MO|MR|REQ|RFQ|PO|GRN|SRN|PI|INV|PR|PAY)-/.test(no) || !Auth.can("track.view")) return;
+      // a material request is read only by the planners and store (or its own requester): ask for no one else's
+      if (/^MR-/.test(no) && !Auth.can("material.manage", "mrp.run", "mrp.release", "request.view_own")) {
+        showError("You cannot open this document.");
+        return;
+      }
       const data = await TrackView.previewData(no);
       if (!panel.isConnected) return;
       UI.refreshPanel(panel, { ...base, ...data, items: data.items || base.items, activity: data.activity.length ? data.activity : base.activity,

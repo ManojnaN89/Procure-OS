@@ -92,6 +92,13 @@ test("Needs you now: amounts keep their paise; counts and other text are left as
   assert.match(DashKit.workRow(row({ amount: "₹5,040", action: "Review" })), /data-money-paise/);
 });
 
+test("a record preview does not ask for a material request its reader may not open, and the batch list is asked only by the Stock screen's readers", () => {
+  const kit = source("js/dash-kit.js");
+  assert.match(kit, /\^MR-\/\.test\(no\) && !Auth\.can\("material\.manage", "mrp\.run", "mrp\.release", "request\.view_own"\)[^]*?You cannot open this document/);
+  assert.ok(kit.indexOf("You cannot open this document") < kit.indexOf("TrackView.previewData(no)"), "refused before the request");
+  assert.match(source("js/views/material-requests.js"), /\[data-mr-batches\]"\) && Auth\.can\("stock\.view", "replenishment\.run"\)/);
+});
+
 test("Finance dashboard rows carry paise from the server, not whole rupees", () => {
   const money = source("js/views/dash-money.js");
   assert.doesNotMatch(money, /amount: UI\.money\(/, "a row amount is never rounded to whole rupees");

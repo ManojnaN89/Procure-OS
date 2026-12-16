@@ -289,7 +289,8 @@ const MaterialRequestsView = {
     root.querySelectorAll("[data-safety]").forEach((button) => {
       button.onclick = () => this.useSafety(row, Number(button.dataset.safety.split(":")[1]), button);
     });
-    if (root.querySelector("[data-mr-batches]")) this.loadBatches(root, row);
+    // the batch list is the Stock screen's: asked only by who may open that screen
+    if (root.querySelector("[data-mr-batches]") && Auth.can("stock.view", "replenishment.run")) this.loadBatches(root, row);
   },
 
   async issueSelected(button, keys) {
