@@ -254,6 +254,10 @@ def case_record(r: dict[str, Any]) -> str:
         return " · ".join(part for part in parts if part)
     if r["kind"] == "statement_difference":
         return f"Statement · {plain_supplier(r['short_title'])}" if r.get("short_title") else "Statement"
+    if r["kind"] == "autopilot_stop" and r.get(
+        "record_no"
+    ):  # the document a demand came from, not the platform's line id
+        return str(r["record_no"])
     return str((r.get("subject") if r["kind"] == "proposal" else r.get("ref")) or "")
 
 
