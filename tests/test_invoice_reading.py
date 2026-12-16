@@ -686,7 +686,7 @@ def test_mail_from_someone_who_is_not_a_known_supplier_is_never_shown_to_a_model
 
     assert provider.calls == []
     assert draft["status"] == "needs_person" and draft["supplier_code"] is None
-    assert "no model read it" in draft["problems"][0]
+    assert "not read automatically" in draft["problems"][0]
 
 
 def test_an_unknown_sender_is_still_placed_when_the_document_carries_a_gstin_on_file(

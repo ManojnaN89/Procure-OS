@@ -1,4 +1,12 @@
 const PortalUI = {
+  /** A quantity box: filled without commas (a number the form accepts); commas typed by the supplier are taken too. */
+  qtyInput(name, value, uom, label = "") {
+    return `<input name="${escapeHtml(name)}" inputmode="decimal" pattern="(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{2})*,[0-9]{3})(?:[.][0-9]{1,4})?"
+      title="Enter a number, for example 2000 or 12.5" value="${escapeHtml(this.plainQty(value, uom))}"${label ? ` aria-label="${escapeHtml(label)}"` : ""}>`;
+  },
+
+  plainQty(value, uom) { return formatQty(value, uom).replaceAll(",", ""); },
+
   moneyPattern: "(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{2})*,[0-9]{3})(?:[.][0-9]{1,2})?",
   labels: {
     open: ["Open", "info"], closed: ["Closed", "muted"], sent: ["Sent", "info"], cancelled: ["Cancelled", "muted"],

@@ -115,7 +115,7 @@ const UI = {
     const lastMinute = atMidnight ? new Date(instant.getTime() - 1) : instant;
     const time = this.dateTimeFormatter.formatToParts(lastMinute);
     const part = (type) => time.find((entry) => entry.type === type)?.value;
-    return `Quotes due by ${this.date(lastMinute)}, ${part("hour")}:${part("minute")} ${part("dayPeriod")}`;
+    return `Quotes due by ${this.date(lastMinute)}, ${part("hour")}:${part("minute")} ${part("dayPeriod")} IST`;
   },
 
   month(value) {
@@ -1826,7 +1826,7 @@ const UI = {
     }
     const onHand = new RegExp(`^(.+?) has (${quantity}) free at the selected location[.!?]?$`, "i").exec(line);
     if (onHand) {
-      rows.push([`On hand · ${onHand[1]}`, onHand[2]]);
+      rows.push([`Free stock · ${onHand[1]}`, onHand[2]]);
       return line;
     }
     const named = new RegExp(`^(price(?: per unit)?|unit price|market price|estimated saving|saving|days|lead time)(?:\\s*:\\s*|\\s+)(${this.INSIGHT_MONEY}|${this.INSIGHT_DAYS}|${this.INSIGHT_NUMBER})[.!?]?$`, "i").exec(line);

@@ -1009,7 +1009,7 @@ test("buyer and supplier show the same cutoff wording and receipts show IST post
   const rupeeDigits = load("badges.js", "rupeeDigits");
   const UI = load("ui-kit.js", "UI", { escapeHtml, rupeeDigits, document: { readyState: "loading", addEventListener() {} } });
   const cutoff = "2026-12-11T18:30:00Z";
-  const due = /Quotes due by 11 Dec 2026, 11:59 pm/;
+  const due = /Quotes due by 11 Dec 2026, 11:59 pm IST/;
   const buyer = load("views/rfqs.js", "RfqsView", { UI, Auth: { can: () => false } },
     (source) => source.split("const rfqComparisonReady")[0]);
   assert.match(buyer.extendCard({ due_date: "2026-12-11", quote_cutoff_at: cutoff }), due);

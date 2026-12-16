@@ -563,7 +563,7 @@ def test_once_a_buyer_confirms_the_emails_go_out_at_once_and_say_what_is_wanted(
     assert "Dear Contact S1," in body and "CBC invites you to quote" in body
     assert (
         "Reference: RFQ-2627-00001" in body
-        and "Quote by: 13 Nov 2026, 17:00 IST" in body
+        and "Quote by: 13 Nov 2026, 11:59 pm IST" in body
         and "Delivery address: Bengaluru store" in body
     )
     assert "Reply to this email with the filled quote sheet and keep the subject line" in body

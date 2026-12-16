@@ -1001,7 +1001,8 @@ def read_document(
     if supplier is None:
         return finish(
             supplier=None, status="needs_person", path="none", qr=qr,
-            problems=["the sender is not a known supplier and the GSTIN on the document is not one on file, so no model read it"],
+            problems=["not read automatically: neither the sender nor the GSTIN on the document belongs to a supplier on file. "
+                "Enter the details by hand, or add the supplier first"],
         )  # fmt: skip
     if qr and qr.seller_gstin and supplier_by_gstin(db, qr.seller_gstin) not in (None, supplier):
         return finish(

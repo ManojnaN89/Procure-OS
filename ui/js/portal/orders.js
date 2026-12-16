@@ -97,8 +97,8 @@ const PortalOrders = {
     const paid = invoices.some((invoice) => invoice.status === "paid");
     const steps = [
       { name: "PO", done: true, lines: [PortalUI.short(order.sent_at)] },
-      { name: "Confirmed", done: accepted, lines: order.answered_at ? [PortalUI.short(order.answered_at)] : [] },
-      { name: "Shipped", done: order.dispatched, lines: order.dispatched_on ? [PortalUI.short(order.dispatched_on)] : [] },
+      { name: accepted ? "Confirmed" : "Confirm", done: accepted, lines: order.answered_at ? [PortalUI.short(order.answered_at)] : [] },
+      { name: order.dispatched ? "Shipped" : "Ship", done: order.dispatched, lines: order.dispatched_on ? [PortalUI.short(order.dispatched_on)] : [] },
       { name: "Goods received", done: order.status === "received", part: order.status === "part_received" },
       { name: "Invoice", done: invoiced, lines: invoiced ? [PortalUI.short(invoices[0].received_at)] : [] },
       { name: "Paid", done: paid },
@@ -333,14 +333,14 @@ const PortalOrders = {
       title: `Ask change on ${order.no}`, sub: this.subtitle(order), submit: "Send",
       body: `${lines.map((line) => `<div class="portal-line-block">${lines.length > 1 ? `<strong>${escapeHtml(PortalUI.itemName(line) || "Item")}</strong>` : ""}
         <div class="portal-fields">${PortalUI.dateField("Delivery date", `delivery_on-${line.line_no}`, line.delivery_on)}
-          <label>Quantity<input name="qty-${line.line_no}" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,4})?" value="${escapeHtml(formatQty(line.qty, line.uom))}"></label>
+          <label>Quantity${PortalUI.qtyInput(`qty-${line.line_no}`, line.qty, line.uom)}</label>
           <label>Unit price<input name="unit_price-${line.line_no}" inputmode="decimal" pattern="${PortalUI.moneyPattern}" value="${escapeHtml(PortalUI.money(line.unit_price, line.currency).replace(/^[^\d]+/, ""))}"></label></div></div>`).join("")}
         <label>Reason<textarea name="reason" rows="3" maxlength="500" required></textarea></label>`,
       onSubmit: async (data) => {
         const same = (field, line, typed) => (field === "delivery_on" ? typed === line.delivery_on : Number(typed.replaceAll(",", "")) === Number(line[field]));
         const changes = lines.flatMap((line) => ["delivery_on", "qty", "unit_price"].flatMap((field) => {
           const typed = (data.get(`${field}-${line.line_no}`) || "").trim();
-          return typed && !same(field, line, typed) ? [{ line_no: line.line_no, field, value: field === "unit_price" ? typed.replaceAll(",", "") : typed }] : [];
+          return typed && !same(field, line, typed) ? [{ line_no: line.line_no, field, value: field === "delivery_on" ? typed : typed.replaceAll(",", "") }] : [];
         }));
         if (!changes.length) throw new Error("Change a date, quantity or price for at least one item.");
         await this.answer(order, { body: { answer: "change", changes, promised_dates: [], acceptance: null, reason: data.get("reason").trim() },
@@ -381,15 +381,14 @@ const PortalOrders = {
       body: `<div class="portal-fields">${lines.map((line) => {
         const item = items.get(line.line_no);
         const name = PortalUI.itemName(item) || "Item";
-        return `<label>${lines.length > 1 ? escapeHtml(name) + " · " : ""}Quantity shipped<input name="qty-${line.line_no}" inputmode="decimal"
-          pattern="[0-9]+([.][0-9]{1,4})?" value="${escapeHtml(formatQty(line.qty, item?.uom))}" aria-label="Quantity shipped for ${escapeHtml(name)}"></label>`;
+        return `<label>${lines.length > 1 ? escapeHtml(name) + " · " : ""}Quantity shipped${PortalUI.qtyInput(`qty-${line.line_no}`, line.qty, item?.uom, `Quantity shipped for ${name}`)}</label>`;
       }).join("")}
-        ${PortalUI.dateField("Dispatch date", "shipped_on", businessToday())}${PortalUI.dateField("Expected arrival", "expected_on")}
-        <label>Vehicle number<input name="vehicle" maxlength="150"></label><label>LR number<input name="lr_no" maxlength="150"></label>
+        ${PortalUI.dateField("Dispatch date", "shipped_on", businessToday())}${PortalUI.dateField("Expected arrival (optional)", "expected_on")}
+        <label>Vehicle number (optional)<input name="vehicle" maxlength="150"></label><label>Lorry receipt (LR) number (optional)<input name="lr_no" maxlength="150"></label>
         <label>Invoice number (optional)<input name="invoice_no" maxlength="150"></label></div>`,
       onSubmit: async (data, form) => {
         const quantities = Object.fromEntries(lines.flatMap((line) => {
-          const qty = data.get(`qty-${line.line_no}`)?.trim();
+          const qty = data.get(`qty-${line.line_no}`)?.trim().replaceAll(",", "");
           return qty && !/^0+(?:[.]0+)?$/.test(qty) ? [[line.line_no, qty]] : [];
         }));
         if (!Object.keys(quantities).length) throw new Error("Enter the quantity shipped for at least one item.");

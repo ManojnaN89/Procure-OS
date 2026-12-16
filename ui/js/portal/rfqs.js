@@ -75,11 +75,11 @@ const PortalRFQs = {
 
   trail(rfq, sent) {
     const received = { name: "RFQ received", done: true, lines: [PortalUI.short(rfq.received_at)] };
-    const quoted = { name: "Quote sent", done: Boolean(sent), lines: sent?.submitted_at ? [PortalUI.short(sent.submitted_at)] : [] };
+    const quoted = { name: sent ? "Quote sent" : "Send quote", done: Boolean(sent), lines: sent?.submitted_at ? [PortalUI.short(sent.submitted_at)] : [] };
     const steps = rfq.state === "declined" ? [received, { name: "Declined", done: true }]
       : rfq.state === "closed" ? [received, { name: "Closed", done: true }]
       : rfq.state === "not_awarded" ? [received, quoted, { name: "Not awarded", done: true }]
-      : [received, quoted, { name: "Awarded", done: rfq.state === "awarded" },
+      : [received, quoted, { name: rfq.state === "awarded" ? "Awarded" : "Award", done: rfq.state === "awarded" },
         { name: "PO", done: Boolean(rfq.po_no), href: rfq.po_no ? `#/orders/${encodeURIComponent(rfq.po_no)}` : undefined }];
     return UI.recordTrail({ label: "Request progress", steps, now: steps.findIndex((step) => !step.done), plain: true });
   },
@@ -247,7 +247,7 @@ const PortalRFQs = {
         <div class="portal-attach"><label for="quote-file"><strong>Attach your own quotation (optional)</strong></label>
           <input id="quote-file" type="file" name="file" accept=".pdf,.xlsx,.xls">
           <div class="btn-row"><button class="btn btn-sm" type="submit" value="upload" formnovalidate>Read file</button>
-            <span class="portal-muted">${Number(rfq.quote_upload_limit_bytes) / 1048576} MB maximum${draft?.has_attachment ? " · A file is attached" : ""}</span></div></div></section>
+            <span class="portal-muted">${formatQty(Math.floor(Number(rfq.quote_upload_limit_bytes) / 100000) / 10)} MB maximum${draft?.has_attachment ? " · A file is attached" : ""}</span></div></div></section>
       ${PortalUI.notice()}</form>`;
     this.bindEditor(host, rfq, draft, refresh, bar);
   },
@@ -260,7 +260,7 @@ const PortalRFQs = {
         <option value="yes"${draft?.freight_included === true ? " selected" : ""}>Included</option>
         <option value="no"${draft?.freight_included === false ? " selected" : ""}>Charged separately</option></select></label>
       <label>Quote valid until${this.dateInput("Valid until", "valid_until", draft?.valid_until)}</label>
-      <label>Warranty (months)<input type="number" name="warranty_months" min="0" step="1" value="${escapeHtml(draft?.warranty_months ?? "")}"></label>
+      <label>Warranty (months, 0 if none)<input type="number" name="warranty_months" min="0" step="1" value="${escapeHtml(draft?.warranty_months ?? "")}"></label>
       <label data-freight-amount>Freight amount (₹)<input name="freight" inputmode="decimal" pattern="${PortalUI.moneyPattern}" value="${money(draft?.freight)}"></label>
     </div>
     <details class="portal-more"><summary>More charges and price basis</summary><div class="portal-term-grid">
@@ -285,7 +285,7 @@ const PortalRFQs = {
   line(line, offer, fresh, mixedUnits, many, rates) {
     const no = escapeHtml(line.line_no);
     const label = PortalUI.itemName(line) || "Item";
-    const amount = offer?.qty != null ? formatQty(offer.qty) : fresh ? formatQty(line.qty) : "";
+    const amount = offer?.qty != null ? PortalUI.plainQty(offer.qty) : fresh ? PortalUI.plainQty(line.qty) : "";
     const rate = offer?.gst_rate == null ? "" : String(Number(offer.gst_rate));
     const delivery = offer?.delivery_on || (fresh ? line.need_by : "");
     return `<tr data-quote-line="${no}">

@@ -237,7 +237,7 @@ def test_the_request_is_a_page_per_supplier_with_everything_a_supplier_quotes_fr
     # the company's letterhead, the title, the number and the two dates
     assert "CBC Private Limited" in page and "Plot 7, MIDC Chakan" in page and f"GSTIN {COMPANY_GSTIN}" in page
     assert f"REQUEST FOR QUOTATION {rfq_no}" in page
-    assert "Revision: 1" in page and "Quote by: 13 Nov 2026, 17:00 IST" in page
+    assert "Revision: 1" in page and "Quote by: 13 Nov 2026, 11:59 pm IST" in page
     made = db.execute(text("select created_at from rfq where no = :n"), {"n": rfq_no}).scalar_one()
     assert f"Date: {made.astimezone(IST):%d %b %Y}" in page  # the day the request was made, in our time
     # the supplier block, the place the goods go to, and our contact
@@ -372,7 +372,7 @@ def test_the_preview_shows_the_mail_before_it_goes_and_writes_nothing(db: Sessio
     body = preview["body"]
     assert preview["subject"] == f"Request for quotation {rfq_no}: Spares"
     assert "Dear Ravi Menon," in body and rfq_no in body
-    assert "Revision: 1" in body and "Quote by: 13 Nov 2026, 17:00 IST" in body
+    assert "Revision: 1" in body and "Quote by: 13 Nov 2026, 11:59 pm IST" in body
     assert "Incoterms 2020: DAP Bengaluru store" in body and "Place of supply: Karnataka (29)" in body
     assert "Buyer GSTIN: 29AABCA1234B1Z1" in body and "12 Industrial Area, Peenya, Bengaluru, 560058" in body
     assert "Payment terms: Net 30 (30 days)" in body and "Quote validity asked: at least 30 days" in body
@@ -423,7 +423,7 @@ def test_the_form_names_the_rfq_the_supplier_and_the_lines_the_page_names(db: Se
     rows = [[c.value for c in row] for row in openpyxl.load_workbook(io.BytesIO(sheet)).active.iter_rows()]
     assert rows[0][0] == f"Quotation for {rfq_no} - CBC"
     assert rows[1][0].startswith("Supplier: S1 Alpha Traders.") and "Please reply by 13 Nov 2026" in rows[1][0]
-    assert "17:00 IST" in rows[1][0] and rows[2][0].startswith("Revision: 1 | Incoterms 2020: DAP")
+    assert "11:59 pm IST" in rows[1][0] and rows[2][0].startswith("Revision: 1 | Incoterms 2020: DAP")
     assert rows[3] == quote_sheet.HEADERS
     assert [r[0] for r in rows[4:7]] == [1, 2, 3]
     assert rows[4][1].startswith("Bearing (RM-06)\nDeep groove ball bearing 6206")  # the page's specification

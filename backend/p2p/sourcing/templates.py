@@ -54,7 +54,9 @@ _FREIGHT_EXCLUDED = re.compile(
     r"|exclud(?:e|es|ing)[\s_-]+freight|buyer[\s_-]+(?:collects|pays[\s_-]+freight))\b",
     re.I,
 )
-DEFAULT_CLOSE_TIME = "17:00"
+CLOSE_TIME = (
+    "11:59 pm"  # quotes are taken until the end of the due date (`autopilot_buying.cutoff_of`), as the portal says
+)
 
 
 @dataclass(frozen=True)
@@ -64,9 +66,7 @@ class QuoteHeader:
     incoterms: str
 
 
-def quote_header(
-    rfq: Mapping[str, Any], *, place: str | None = None, city: str | None = None, close_time: str = DEFAULT_CLOSE_TIME
-) -> QuoteHeader:
+def quote_header(rfq: Mapping[str, Any], *, place: str | None = None, city: str | None = None) -> QuoteHeader:
     terms = str(rfq.get("delivery_terms") or "").strip()
     destination = place or rfq.get("delivery_location") or "delivery location to be confirmed"
     origin = city or "supplier pickup location to be confirmed"
@@ -83,7 +83,7 @@ def quote_header(
     else:
         code, named = "DAP", destination
     return QuoteHeader(
-        int(rfq.get("revision") or 1), f"{rfq['due_date']:%d %b %Y}, {close_time} IST", f"{code} {named}"
+        int(rfq.get("revision") or 1), f"{rfq['due_date']:%d %b %Y}, {CLOSE_TIME} IST", f"{code} {named}"
     )
 
 

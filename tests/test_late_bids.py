@@ -110,13 +110,13 @@ def test_an_extension_moves_the_date_tells_every_supplier_not_declined_and_lets_
         f"Dear Contact S1,\n\nThe closing date of our request for quotation {rfq} has changed."
     )
     assert "A quote you have sent stands unless you revise it." in s1["body"]
-    assert "Revision: 2" in s1["body"] and "Quote by: 20 Nov 2026, 17:00 IST" in s1["body"]
+    assert "Revision: 2" in s1["body"] and "Quote by: 20 Nov 2026, 11:59 pm IST" in s1["body"]
     (_, _, pdf), (_, _, sheet) = s1["attachments"]
-    assert "Revision: 2" in _pdf_text(pdf) and "Quote by: 20 Nov 2026, 17:00 IST" in _pdf_text(pdf)
+    assert "Revision: 2" in _pdf_text(pdf) and "Quote by: 20 Nov 2026, 11:59 pm IST" in _pdf_text(pdf)
     assert rfq_document.document_bytes(shop, rfq, "S1") == pdf
     ws = openpyxl.load_workbook(io.BytesIO(sheet)).active
     assert ws is not None
-    assert "20 Nov 2026, 17:00 IST" in ws["A2"].value and ws["A3"].value.startswith("Revision: 2")
+    assert "20 Nov 2026, 11:59 pm IST" in ws["A2"].value and ws["A3"].value.startswith("Revision: 2")
     assert _due(shop, rfq) == date(2026, 11, 20)
     row = shop.execute(text("select before, after, reason from audit_event where action = 'rfq.extend'")).one()
     assert row[0]["due_date"] == "2026-11-13" and row[1] == {

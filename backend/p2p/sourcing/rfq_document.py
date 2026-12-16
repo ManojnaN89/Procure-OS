@@ -339,7 +339,6 @@ def quote_header(
         {**rfq, "revision": rfq.get("revision") or revision(db, str(rfq["no"]))},
         place=place.name if place.name != "as agreed" else None,
         city=city,
-        close_time=_setting(db, "rfq_close_time", templates.DEFAULT_CLOSE_TIME),
     )
 
 

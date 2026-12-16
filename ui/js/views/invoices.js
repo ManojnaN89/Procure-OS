@@ -626,7 +626,7 @@ const InvoicesView = {
           const invoice = result.ok && result.data.invoice;
           const href = invoice ? `#/invoices/${encodeURIComponent(invoice)}` : result.ok ? this.draftHref(result.data.id) : "";
           if (result.ok && !invoice) first ??= href;
-          const message = invoice ? "Already entered" : result.ok ? "Ready to check" :
+          const message = invoice ? "Already entered" : result.ok ? (result.data.supplier_code || result.data.supplier ? "Ready to check" : "Not read: supplier not on file. Enter it by hand") :
             FinKit.errorText(result, "The invoice could not be uploaded.");
           UI.toast(`${picked.name} · ${message}`, result.ok ? "success" : "warning", href);
           status.textContent = message;

@@ -217,7 +217,7 @@ def test_the_attachment_reader_accepts_legacy_and_optional_columns(
         ws = wb.active
         assert ws is not None
         assert ws["A3"].value == "Revision: 2 | Incoterms 2020: EXW Pune"
-        assert "13 Nov 2026, 17:00 IST" in ws["A2"].value
+        assert "13 Nov 2026, 11:59 pm IST" in ws["A2"].value
         filled = {
             "F5": "1850.5",
             "G5": 2,

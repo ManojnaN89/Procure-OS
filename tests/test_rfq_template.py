@@ -74,7 +74,7 @@ def test_the_supplier_gets_the_companys_own_wording(db: Session, outbox: Outbox)
         "Hello Contact S1,\nCBC wants prices for   1. Seal (B) - 5 NOS - needed by 20 Nov 2026"
     )
     assert "Ref RFQ-2627-00001, by 13 Nov 2026, to Bengaluru store." in first["body"]
-    assert "Quote by: 13 Nov 2026, 17:00 IST" in first["body"]
+    assert "Quote by: 13 Nov 2026, 11:59 pm IST" in first["body"]
     assert "Incoterms 2020: DAP Bengaluru store" in first["body"]
     assert first["subject"] == "Request for quotation RFQ-2627-00001: Spares"  # the subject and reply address stay ours
 
@@ -160,7 +160,6 @@ def test_incoterms_use_the_named_place_or_freight_basis(delivery_terms: str | No
         {"due_date": date(2026, 11, 13), "delivery_terms": delivery_terms},
         place="Bengaluru store",
         city="Pune",
-        close_time="15:30",
     )
     assert header.incoterms == expected
-    assert header.closing == "13 Nov 2026, 15:30 IST"
+    assert header.closing == "13 Nov 2026, 11:59 pm IST"
