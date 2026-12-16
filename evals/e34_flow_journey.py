@@ -2219,6 +2219,11 @@ def guide_visits(d: Journey, c: Any) -> None:
     c.same("looking at these screens saved nothing (rows of the main tables before and after)", counts(), before)
 
 
+# Names a guide gives for a state this journey never reaches: a contract price that needs a review (E124 proves the review
+# itself). They are looked for as a button in the screen's own file instead, and the walk says so.
+NOT_REACHED = {("buyer", "Ask for quotes"): "requisitions.js", ("buyer", "Buy on contract"): "requisitions.js"}
+
+
 def guide_walk(d: Journey, c: Any, out: Outcome) -> None:
     """The first task of each role's guide: every name the guide tells the person to click or read was on a screen of that role
     during the journey, with the same words. The screens the journey does not open itself are opened first (`guide_visits`)."""
@@ -2228,6 +2233,14 @@ def guide_walk(d: Journey, c: Any, out: Outcome) -> None:
         pool = d.seen_words.get(key, set())
         # approvers' first task is in two parts: the manager follows the request steps, the plant head the order steps
         missing = [lb for lb in labels if not any(lb.lower().replace("…", "") in w for w in pool)]
+        for label in [lb for lb in missing if (key, lb) in NOT_REACHED]:
+            source = (lib.ROOT / "ui" / "js" / "views" / NOT_REACHED[key, label]).read_text(encoding="utf-8")
+            c.true(
+                f"{NAMES[key]}: '{label}' is a button of {NOT_REACHED[key, label]} (the journey has no contract price to review, so "
+                "it was not seen on a screen)",
+                f">{label}</button>" in source,
+            )
+            missing.remove(label)
         c.true(
             f"{NAMES[key]} can do '{heading}' exactly as {slug}.md says: every name it uses was on their screens ({len(labels)} names)",
             not missing,
