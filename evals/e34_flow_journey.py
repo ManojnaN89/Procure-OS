@@ -2049,36 +2049,48 @@ BAD_WORDS = re.compile(
 CODE_LIKE = re.compile(r"\b(?:admin|request|po|rfq|invoice|payment|grn|supplier|contract|stock)\.[a-z_]+\b")
 
 
+SCREENS_AT_LEAST = {  # fewer screens than this in a role's side menu means the sweep no longer finds the menu (a sweep that visits nothing must fail)
+    "production": 3, "operations": 15, "planthead": 6, "director": 6, "purchasemanager": 6, "buyer": 7,
+    "store": 12, "quality": 5, "ap": 8, "finance": 7, "admin": 10,
+}  # fmt: skip
+
+
+def menu_routes(page: Any) -> list[tuple[str, str]]:
+    """Every screen the side menu of the signed-in person leads to: the pages folded under an area's heading are links in the
+    menu too (hidden until the heading is opened), so every link is read, shown or not."""
+    links = page.locator("#navList a.nav-item[href^='#/']").evaluate_all(
+        "els => els.map(e => [e.getAttribute('href').slice(2), e.textContent.trim().replace(/\\s+/g, ' ')])"
+    )
+    return list(dict(links).items())
+
+
 def sweep(d: Journey, c: Any, out: Outcome, emails: dict[str, str], expect: Any) -> None:
     """Every screen a role can open: no browser error, no blank panel, no 'couldn't load', no raw JSON or code, no sideways scroll."""
     viewports = (("laptop 1440x900", {"width": 1440, "height": 900}), ("phone 390x844", {"width": 390, "height": 844}))
     visited = 0
+    listed: dict[str, int] = {}
     for key in emails:
         page = d.pages[key]
         d.go(key, "my-work")
-        more = page.locator("#navMoreGroup")
-        if more.count() and more.is_visible():
-            more.evaluate("el => el.open = true")
-        links = page.locator("#navList a.nav-item[data-route]").evaluate_all(
-            "els => els.filter(e => e.offsetParent !== null).map(e => [e.dataset.route, e.textContent.trim()])"
+        routes = menu_routes(page)
+        listed[key] = len(routes)
+        c.true(
+            f"{NAMES[key]}: the side menu leads to {len(routes)} screens (at least {SCREENS_AT_LEAST[key]}, with the Dashboard)",
+            len(routes) >= SCREENS_AT_LEAST[key] and any(r == "dashboard" for r, _ in routes),
+            ", ".join(r for r, _ in routes),
         )
-        routes = [(r, t) for r, t in links]
-        # the pages of Configuration and Audit & jobs sit under their area in the menu, shown or folded away
-        pages = page.locator(
-            "#navList a.nav-item[href^='#/configuration'], #navList a.nav-item[href^='#/audit-jobs']"
-        ).evaluate_all("els => els.map(e => [e.getAttribute('href').slice(2), e.textContent.trim()])")
-        routes += [(r, t) for r, t in dict(pages).items() if r not in dict(routes)]
         for label, size in viewports:
             page.set_viewport_size(size)
             for route, title in routes:
                 d.go(key, route)
                 page.wait_for_timeout(250)
                 technical = route.startswith("audit-jobs")  # the logs name actions by their codes, on purpose
-                judge(d, c, f"{NAMES[key]}: {title} at {label}", page, "#appContent", technical=technical)
+                judge(d, c, f"{NAMES[key]}: {title} ({route}) at {label}", page, "#appContent", technical=technical)
                 d.collect(key)
                 visited += 1
         page.set_viewport_size(demo_ui.LAPTOP)
     out.metrics["screens swept (role x screen x width)"] = visited
+    out.metrics["screens in each role's menu"] = ", ".join(f"{k} {n}" for k, n in listed.items())
 
 
 def judge(d: Journey, c: Any, what: str, page: Any, area: str, *, technical: bool = False) -> None:
