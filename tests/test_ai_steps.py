@@ -36,6 +36,11 @@ def test_dates_are_read_in_the_common_indian_formats() -> None:
     assert found == {date(2026, 11, 30), date(2026, 12, 5), date(2026, 11, 2), date(2027, 1, 1)}  # 31 Feb is not a date
 
 
+def test_a_date_with_a_month_name_and_dashes_dots_or_slashes_is_read() -> None:
+    found = dates_in("Valid to 31-Jan-2027, or 15/Feb/2027, or 28.Mar.2027, but not 31-Feb-2027")
+    assert found == {date(2027, 1, 31), date(2027, 2, 15), date(2027, 3, 28)}
+
+
 def test_text_ignores_case_punctuation_and_spacing() -> None:
     assert normalise_text("  Shree-Steel  Traders, Pvt. Ltd. ") == "shree steel traders pvt ltd"
 
