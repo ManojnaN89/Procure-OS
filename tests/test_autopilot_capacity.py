@@ -57,6 +57,20 @@ def test_pure_either_zero_cap_blocks_even_a_zero_value_po(zero):
     assert capacity._verdict(effective, TODAY, D("0"), (0, D("0")), None).status == "fail"
 
 
+@pytest.mark.parametrize(
+    "count,total,words",
+    [
+        (20, "400000.00", "Today's limit of 20 automatic orders is reached"),
+        (9, "450000.01", "This order would take today's automatic orders above ₹ 5,00,000.00"),
+    ],
+)
+def test_pure_the_stop_says_which_cap_it_is_the_number_of_orders_or_their_value(count, total, words):
+    # Given a day whose count or value cap would be passed by a 50,000 order
+    check = capacity._verdict(policy(), TODAY, D("50000.00"), (count, D(total)), None)
+    # When the buyer reads why it stopped, then the words name that cap
+    assert check.status == "fail" and check.detail == words
+
+
 def test_two_workers_race_for_the_twentieth_slot_at_exactly_five_lakh(company):
     # Given 19 automatic releases and 450,000 taxable already counted
     activate(company)
