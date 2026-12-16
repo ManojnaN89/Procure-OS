@@ -442,24 +442,85 @@ def test_confirming_a_reply_keeps_its_date_payment_warranty_validity_and_include
     assert shop.execute(text("select delivery_days from quote_line")).scalar_one() == 49
 
 
-def test_a_price_the_model_made_up_fails_the_evidence_check_and_goes_to_a_person(shop: Session, outbox: Outbox) -> None:  # noqa: F811
+def test_a_price_the_model_made_up_is_left_empty_and_the_buyer_must_type_it(shop: Session, outbox: Outbox) -> None:  # noqa: F811
     _, rfq = _sent_rfq(shop, outbox)
     gw, provider = _gateway(_as_json(_seal("195")), strong=(_as_json(_seal("195")),))  # 195 is not in the email
 
     draft_id = _read(shop, _inbox(shop, rfq, SELLER, SEAL_EMAIL), gw)
 
     draft = _draft(shop, draft_id)  # type: ignore[arg-type]
-    assert draft["status"] == "needs_person" and provider.calls == [
-        "cheap",
-        "strong",
-    ]  # the stronger model was tried too
-    assert any("number not found in the source" in p for p in draft["problems"])
+    assert provider.calls == ["cheap", "strong"]  # the stronger model was tried too
+    assert draft["status"] == "pending"  # the rest of the reading is kept: the buyer can fill in the price
+    line_no = draft["proposal"]["lines"][0]["rfq_line_no"]
+    assert draft["proposal"]["lines"][0]["unit_price"] is None and draft["proposal"]["lines"][0]["to_enter"] == [
+        "unit_price"
+    ]
+    assert "Price of Seal could not be confirmed in the document: enter it" in draft["problems"]
+    assert draft["proposal"]["lines"][0]["gst_rate"] == "18" or D(draft["proposal"]["lines"][0]["gst_rate"]) == D(18)
+    assert "195" not in str(draft["reading"]) + str(draft["proposal"])  # the made-up value is kept nowhere
     assert shop.execute(text("select count(*) from quote")).scalar_one() == 0
     assert (
         shop.execute(text("select count(*) from task where kind = 'ai_review'")).scalar_one() == 1
-    )  # a person is asked to look
-    with pytest.raises(replies.ReplyError, match="only a pending draft"):
+    )  # a person is still asked to look
+    for edits in (None, {line_no: {"unit_price": ""}}):
+        with pytest.raises(replies.ReplyError, match="Enter the price of Seal"):
+            replies.confirm_draft(shop, shop.info["slug"], draft_id, sod.user(7), as_of=TODAY, edits=edits)  # type: ignore[arg-type]
+    assert shop.execute(text("select count(*) from quote")).scalar_one() == 0
+
+    replies.confirm_draft(
+        shop,
+        shop.info["slug"],
+        draft_id,
+        sod.user(7),
+        as_of=TODAY,
+        edits={line_no: {"unit_price": "188"}},  # type: ignore[arg-type]
+    )
+    assert shop.execute(text("select unit_price from quote_line")).scalar_one() == D("188")
+
+
+def test_a_gst_rate_that_failed_the_check_is_not_replaced_by_the_items_rate(shop: Session, outbox: Outbox) -> None:  # noqa: F811
+    _, rfq = _sent_rfq(shop, outbox)
+    wrong = reading(line("Seal", "190", gst_rate=D(12), delivery_days=4), valid_until=date(2026, 12, 31), freight=D(50))
+    gw, _ = _gateway(_as_json(wrong), strong=(_as_json(wrong),))
+
+    draft_id = _read(shop, _inbox(shop, rfq, SELLER, SEAL_EMAIL), gw)
+
+    draft = _draft(shop, draft_id)  # type: ignore[arg-type]
+    first = draft["proposal"]["lines"][0]
+    assert draft["status"] == "pending" and first["gst_rate"] is None and first["to_enter"] == ["gst_rate"]
+    assert "GST rate of Seal could not be confirmed in the document: enter it" in draft["problems"]
+    with pytest.raises(replies.ReplyError, match="Enter the GST rate of Seal"):
         replies.confirm_draft(shop, shop.info["slug"], draft_id, sod.user(7), as_of=TODAY)  # type: ignore[arg-type]
+
+
+def test_a_reading_with_nothing_confirmed_or_with_a_failed_charge_is_still_not_used(
+    shop: Session, outbox: Outbox
+) -> None:  # noqa: F811
+    _, rfq = _sent_rfq(shop, outbox)
+    nothing = reading(line("Gizmo", "195"))  # not an item of the email: nothing in it can be confirmed
+    charge = reading(line("Seal", "190", gst_rate=D(18)), freight=D(77))  # a charge that failed becomes 0: never kept
+    for body in (nothing, charge):
+        gw, _ = _gateway(_as_json(body), strong=(_as_json(body),))
+        draft = _draft(shop, _read(shop, _inbox(shop, rfq, SELLER, SEAL_EMAIL), gw))  # type: ignore[arg-type,assignment]
+        assert draft["status"] == "needs_person" and not (draft["proposal"] or {}).get("lines")
+        assert any("not found in the source" in p for p in draft["problems"])
+
+
+def test_only_a_reading_that_failed_on_values_of_its_lines_is_kept() -> None:
+    from p2p.ai_steps.quote_reading import salvage
+
+    unsure = reading(line("Seal", "195", gst_rate=D(18)), confidence=0.3)
+    assert salvage(unsure, SEAL_EMAIL) is None  # low confidence stays rejected
+    assert salvage(_seal("190"), SEAL_EMAIL) is None  # nothing failed: nothing to keep
+    kept = salvage(_seal("195"), SEAL_EMAIL)
+    assert kept is not None and kept.reading.lines[0].unit_price is None and kept.to_enter == {0: ["unit_price"]}
+    assert kept.reading.lines[0].gst_rate == D(18) and kept.reading.freight == D(50)  # what was confirmed stays
+    delivery = reading(line("Seal", "190", gst_rate=D(18), delivery_days=9))
+    kept = salvage(delivery, SEAL_EMAIL)
+    assert kept is not None and kept.to_enter == {0: ["delivery"]} and kept.reading.lines[0].delivery_days is None
+    until = reading(line("Seal", "190", gst_rate=D(18)), valid_until=date(2027, 3, 3))
+    kept = salvage(until, SEAL_EMAIL)
+    assert kept is not None and kept.header_empty == ["valid_until"] and kept.reading.valid_until is None
 
 
 def test_a_reading_the_model_is_unsure_of_is_not_used(shop: Session, outbox: Outbox) -> None:  # noqa: F811
@@ -839,3 +900,353 @@ def test_confirming_a_reply_with_these_terms_keeps_them_on_the_quote(shop: Sessi
         )
     ).one()
     assert tuple(quote) == (D(30), D(600), "Tooling", "linked", "copper", D(780), "kg")
+
+
+# ---- a reply of one line to an RFQ of one line --------------------------------------------------
+
+ONE = [RfqLine(1, "B", "Pump shaft SS316 (custom)", D(12), D(18), D(600), "nos")]
+
+
+@pytest.mark.parametrize(
+    "written",
+    ["We can offer", "SS316 pump shaft (12 nos)", "SS316 pump shaft (as per your RFQ-2627-00005, 12 nos)", "the item"],
+)
+def test_the_only_offered_line_is_the_only_asked_line_when_it_names_nothing_else(written: str) -> None:
+    proposal = build_proposal(reading(line(written, "610", gst_rate=D(18))), ONE)
+
+    assert [ln.rfq_line_no for ln in proposal.lines] == [1] and not proposal.problems
+    assert any("names no other item" in note for note in proposal.assumptions)
+
+
+@pytest.mark.parametrize(
+    "written", ["hydraulic hose", "item ITM-00999", "Pump shaft SS304", "SS316 pump shaft heavy duty"]
+)
+def test_a_reply_that_names_another_item_or_code_is_not_matched_to_the_only_line(written: str) -> None:
+    proposal = build_proposal(reading(line(written, "610", gst_rate=D(18))), ONE)
+
+    assert not proposal.lines and any("could not tell which requested item" in p for p in proposal.problems)
+
+
+def test_the_one_line_match_needs_exactly_one_asked_and_one_offered_line() -> None:
+    two_asked = [*ONE, RfqLine(2, "C", "Gasket", D(5), D(18), D(50), "nos")]
+    assert not build_proposal(reading(line("We can offer", "610", gst_rate=D(18))), two_asked).lines
+    two_offered = reading(line("We can offer", "610", gst_rate=D(18)), line("also", "20", gst_rate=D(18)))
+    assert not build_proposal(two_offered, ONE).lines
+
+
+# ---- a price for a quantity ("per 10 kg") -------------------------------------------------------
+
+KG = [RfqLine(1, "W", "Copper winding wire", D(22), D(18), D(200), "kg")]
+
+
+def _per(price: str, qty: str | None, unit: str | None, lines: list[RfqLine] = KG) -> Any:
+    each = line(
+        "Copper winding wire",
+        price,
+        gst_rate=D(18),
+        price_per_qty=D(qty) if qty is not None else None,
+        price_per_unit=unit,
+    )
+    return build_proposal(reading(each), lines)
+
+
+def test_a_price_per_ten_kg_is_divided_in_code_and_said_in_words() -> None:
+    proposal = _per("1820", "10", "kg")
+
+    assert proposal.lines[0].unit_price == D("182.0000") and not proposal.problems and not proposal.missing
+    assert "₹ 1,820.00 per 10 kg = ₹ 182.00 per kg" in " ".join(proposal.assumptions)
+
+
+@pytest.mark.parametrize(("qty", "unit"), [("1", "kg"), (None, None), (None, "kgs"), ("1", "KG")])
+def test_a_price_for_one_unit_or_with_no_basis_is_taken_as_printed(qty: str | None, unit: str | None) -> None:
+    proposal = _per("182", qty, unit)
+
+    assert proposal.lines[0].unit_price == D(182) and not proposal.missing
+    assert not any("per" in note and "=" in note for note in proposal.assumptions)
+
+
+def test_a_basis_in_another_spelling_of_the_same_unit_is_divided() -> None:
+    assert _per("1820", "10", "Kgs").lines[0].unit_price == D("182.0000")
+    assert _per("5000", "100", "pcs", [RfqLine(1, "W", "Copper winding wire", D(22), D(18), D(80), "nos")]).lines[
+        0
+    ].unit_price == D("50.0000")
+
+
+@pytest.mark.parametrize(
+    ("qty", "unit", "why"),
+    [("0", "kg", "is 0"), ("10", "box", "not per kg"), ("10", None, "not per kg"), ("10", "nos", "not per kg")],
+)
+def test_a_basis_that_cannot_be_divided_leaves_the_price_empty_and_named(qty: str, unit: str | None, why: str) -> None:
+    proposal = _per("1820", qty, unit)
+
+    first = proposal.lines[0]
+    assert first.unit_price is None and first.to_enter == ["unit_price"]
+    assert any("Price of Copper winding wire is left empty" in m and why in m for m in proposal.missing)
+
+
+def test_a_basis_with_no_unit_on_the_rfq_line_leaves_the_price_empty() -> None:
+    nameless = [RfqLine(1, "W", "Copper winding wire", D(22), D(18), D(200))]
+
+    assert _per("1820", "10", "kg", nameless).lines[0].unit_price is None
+
+
+def test_a_division_that_does_not_come_out_even_is_rounded_to_four_places_and_said() -> None:
+    proposal = _per("1000", "3", "kg")
+
+    assert proposal.lines[0].unit_price == D("333.3333")
+    assert "(rounded to 333.3333)" in " ".join(proposal.assumptions)
+
+
+@pytest.mark.parametrize(
+    ("price", "qty", "expected"),
+    [
+        ("1820", "10", "182.0000"),
+        ("1", "3", "0.3333"),
+        ("2", "3", "0.6667"),
+        ("5", "1", "5.0000"),
+        ("5", "0", None),
+        ("5", "-2", None),
+    ],
+)
+def test_the_price_of_one_unit_is_a_decimal_division(price: str, qty: str, expected: str | None) -> None:
+    from p2p.formulas.unit_price import divide_price
+
+    assert divide_price(D(price), D(qty)) == (D(expected) if expected else None)
+
+
+def test_a_basis_the_reply_does_not_state_empties_the_price_too() -> None:
+    from p2p.ai_steps.quote_reading import salvage
+
+    source = "Copper winding wire: Rs 1,820 per 10 kg, delivery in 4 days"
+    right = reading(line("Copper winding wire", "1820", price_per_qty=D(10), price_per_unit="kg"))
+    assert salvage(right, source) is None  # the price and its basis are both in the text
+    wrong = reading(line("Copper winding wire", "1820", price_per_qty=D(12), price_per_unit="kg"))
+    kept = salvage(wrong, source)
+    assert kept is not None and kept.reading.lines[0].unit_price is None and kept.to_enter == {0: ["unit_price"]}
+    assert kept.reading.lines[0].price_per_qty is None  # never Rs 1,820 a kg
+
+
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        ("Copper winding wire: Rs 1,820 per 10 kg", False),
+        ("Copper winding wire: Rs 1820/- + GST per 10 kgs", False),
+        ("Copper winding wire: Rs 1820 / 10 kg", False),
+        ("Copper winding wire: Rs 1820 per kg", True),
+        ("Copper winding wire: Rs 1820 per 1 kg", True),
+        ("Copper winding wire: Rs 1820, 22 kg ready", True),
+    ],
+)
+def test_a_printed_basis_the_model_did_not_copy_never_becomes_the_price_of_one(text: str, kept: bool) -> None:
+    asked = [RfqLine(1, "W", "Copper winding wire", D(22), D(18), None, "kg")]  # no estimate to catch a tenfold price
+    got = build_proposal(
+        reading(line("Copper winding wire", "1820")), asked, received_on=date(2026, 11, 6), source=text
+    )
+
+    assert got.lines[0].unit_price == (D(1820) if kept else None)
+    assert bool(got.missing) is not kept
+
+
+# ---- reading a reply again ----------------------------------------------------------------------
+
+
+def _unread(shop: Session, rfq: str) -> tuple[int, int]:
+    """A reply whose reading failed (the model named an item that is not in the mail)."""
+    email_id = _inbox(shop, rfq, SELLER, SEAL_EMAIL)
+    bad = _as_json(reading(line("Gizmo", "195")))
+    return email_id, _read(shop, email_id, _gateway(bad, strong=(bad,))[0])  # type: ignore[return-value]
+
+
+def test_a_reply_that_was_not_read_is_read_again_into_one_new_draft_and_the_old_one_is_closed(
+    shop: Session, outbox: Outbox
+) -> None:  # noqa: F811
+    _, rfq = _sent_rfq(shop, outbox)
+    email_id, first = _unread(shop, rfq)
+    assert _draft(shop, first)["status"] == "needs_person"
+
+    new = replies.read_again(shop, shop.info["slug"], first, sod.user(7), _gateway(_as_json(_seal()))[0], as_of=TODAY)
+
+    assert new is not None and new != first
+    assert shop.execute(
+        text("select count(*), min(status) from quote_draft where email_id = :e"), {"e": email_id}
+    ).one() == (1, "pending")
+    assert (
+        shop.execute(
+            text("select count(*) from audit_event where action = 'quote_draft.reread' and entity_id = :d"),
+            {"d": str(first)},
+        ).scalar_one()
+        == 1
+    )
+
+
+def test_a_draft_still_waiting_is_replaced_never_doubled(shop: Session, outbox: Outbox) -> None:  # noqa: F811
+    _, rfq = _sent_rfq(shop, outbox)
+    email_id = _inbox(shop, rfq, SELLER, SEAL_EMAIL)
+    first = _read(shop, email_id, _gateway(_as_json(_seal()))[0])
+    assert first is not None and _draft(shop, first)["status"] == "pending"
+
+    gw, provider = _gateway(_as_json(_seal()))
+    new = replies.read_again(shop, shop.info["slug"], first, sod.user(7), gw, as_of=TODAY)
+
+    assert provider.calls == ["cheap"]  # the model was asked again, not answered from what it said before
+    assert shop.execute(text("select count(*) from quote_draft where email_id = :e"), {"e": email_id}).scalar_one() == 1
+    assert new is not None and _draft(shop, new)["status"] == "pending"
+
+
+def test_a_confirmed_reply_is_never_read_again(shop: Session, outbox: Outbox) -> None:  # noqa: F811
+    _, rfq = _sent_rfq(shop, outbox)
+    draft = _read(shop, _inbox(shop, rfq, SELLER, SEAL_EMAIL), _gateway(_as_json(_seal()))[0])
+    assert draft is not None
+    replies.confirm_draft(shop, shop.info["slug"], draft, sod.user(7), as_of=TODAY)
+
+    with pytest.raises(replies.ReplyError, match="is applied"):
+        replies.read_again(shop, shop.info["slug"], draft, sod.user(7), _gateway(_as_json(_seal()))[0], as_of=TODAY)
+    assert shop.execute(text("select count(*) from quote_draft")).scalar_one() == 1
+
+
+def test_with_no_model_the_reply_is_not_read_again_and_the_buyer_is_told(shop: Session, outbox: Outbox) -> None:  # noqa: F811
+    _, rfq = _sent_rfq(shop, outbox)
+    _, first = _unread(shop, rfq)
+    nobody = Gateway({}, {"quote_reading": [("fake", "cheap")], "default": [("fake", "cheap")]}, sleep=lambda s: None)
+
+    for gateway in (None, nobody):
+        with pytest.raises(replies.ReplyError, match="No model is available"):
+            replies.read_again(shop, shop.info["slug"], first, sod.user(7), gateway, as_of=TODAY)
+    assert _draft(shop, first)["status"] == "needs_person"  # the old draft is still there
+
+
+def test_the_read_again_button_is_the_buyers_and_asks_the_model_once_more(shop: Session, outbox: Outbox) -> None:  # noqa: F811
+    from p2p.platform import ui_api
+
+    logins = _logins(shop)
+    slug = shop.info["slug"]
+    _, rfq = _sent_rfq(shop, outbox)
+    _, first = _unread(shop, rfq)
+    buyer, other = _headers(slug, logins["buyer"], "Buyer"), _headers(slug, logins["keeper"], "Requester")
+    url = f"/api/quote-drafts/{first}/read-again"
+    ui_api.use_gateway(_gateway(_as_json(_seal()))[0])
+    try:
+        assert client.post(url).status_code == 401
+        assert client.post(url, headers=other).status_code == 403
+        done = client.post(url, headers=buyer)
+    finally:
+        ui_api.use_gateway(None)
+
+    assert done.status_code == 200 and done.json()["draft_id"] != first
+    (shown,) = client.get(f"/api/rfqs/{rfq}", headers=buyer).json()["drafts"]
+    assert shown["status"] == "pending" and shown["lines"][0]["unit_price"] == "190"
+    assert client.post(url, headers=buyer).status_code == 409  # the old draft is gone: nothing to read again
+
+
+def test_a_one_line_mail_with_no_item_name_becomes_a_draft_for_the_only_line(shop: Session, outbox: Outbox) -> None:  # noqa: F811
+    _, rfq = _sent_rfq(shop, outbox)
+    body = "We can offer at Rs 182 each, delivery 10 days. GST 18% extra."
+    offer = reading(line("We can offer", "182", gst_rate=D(18), delivery_days=10))
+
+    draft = _draft(shop, _read(shop, _inbox(shop, rfq, SELLER, body), _gateway(_as_json(offer))[0]))  # type: ignore[arg-type]
+
+    assert draft["status"] == "pending" and [ln["unit_price"] for ln in draft["proposal"]["lines"]] == ["182"]
+    assert any("names no other item" in a for a in draft["assumptions"])
+
+
+def test_a_price_per_ten_in_a_mail_becomes_the_price_of_one_in_the_draft(shop: Session, outbox: Outbox) -> None:  # noqa: F811
+    _, rfq = _sent_rfq(shop, outbox)
+    unit = shop.execute(text("select uom from rfq_line where rfq_no = :r"), {"r": rfq}).scalar_one() or "nos"
+    body = f"Seal: Rs 1,880 per 10 {unit}, GST 18% extra. Delivery in 4 days."
+    offer = reading(line("Seal", "1880", gst_rate=D(18), delivery_days=4, price_per_qty=D(10), price_per_unit=unit))
+
+    draft = _draft(shop, _read(shop, _inbox(shop, rfq, SELLER, body), _gateway(_as_json(offer))[0]))  # type: ignore[arg-type]
+
+    assert draft["status"] == "pending", draft["problems"]
+    assert [ln["unit_price"] for ln in draft["proposal"]["lines"]] == ["188.0000"]
+    assert any(f"per 10 {unit} =" in a for a in draft["assumptions"])
+
+
+# ---- reading again: the old draft goes only when the new one is stored ---------------------------
+
+
+def _other_session(shop: Session) -> Session:
+    from p2p.platform import routing
+
+    return Session(routing.engine_for(shop.info["slug"]))
+
+
+def _same_draft_still_there(shop: Session, first: int, status: str) -> None:
+    with _other_session(shop) as other:  # what is stored, not what this session sees
+        rows = other.execute(text("select id, status from quote_draft")).all()
+        assert [tuple(r) for r in rows] == [(first, status)]
+        assert (
+            other.execute(text("select count(*) from audit_event where action = 'quote_draft.reread'")).scalar_one()
+            == 0
+        )
+
+
+def test_an_error_after_the_model_answered_leaves_the_old_draft_as_it_was(
+    shop: Session,
+    outbox: Outbox,
+    monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+) -> None:
+    _, rfq = _sent_rfq(shop, outbox)
+    _, first = _unread(shop, rfq)
+    real = replies._store
+
+    def store_then_fail(*args: Any, **kwargs: Any) -> int:
+        real(*args, **kwargs)  # the swap and the new draft are made, not yet saved
+        raise RuntimeError("the database went away")
+
+    monkeypatch.setattr(replies, "_store", store_then_fail)
+    with pytest.raises(RuntimeError):
+        replies.read_again(shop, shop.info["slug"], first, sod.user(7), _gateway(_as_json(_seal()))[0], as_of=TODAY)
+
+    _same_draft_still_there(shop, first, "needs_person")
+
+
+def test_when_no_model_answers_a_waiting_draft_stays_waiting_and_nobody_gets_a_task(
+    shop: Session, outbox: Outbox
+) -> None:  # noqa: F811
+    from p2p.ai_steps.adapters import ServerError
+
+    class Down:
+        def chat(self, model: str, messages: Any, **kwargs: Any) -> Any:
+            raise ServerError("the provider is down")
+
+    _, rfq = _sent_rfq(shop, outbox)
+    first = _read(shop, _inbox(shop, rfq, SELLER, SEAL_EMAIL), _gateway(_as_json(_seal()))[0])
+    assert first is not None
+    tasks_before = shop.execute(text("select count(*) from task")).scalar_one()
+    down = Gateway(
+        {"fake": Down()},
+        {"quote_reading": [("fake", "cheap")], "quote_reading.strong": [("fake", "strong")]},
+        sleep=lambda s: None,
+        max_retries=0,
+    )
+
+    with pytest.raises(replies.ReplyError, match="could not be read again now. The earlier reading is still here"):
+        replies.read_again(shop, shop.info["slug"], first, sod.user(7), down, as_of=TODAY)
+
+    _same_draft_still_there(shop, first, "pending")
+    assert shop.execute(text("select count(*) from task")).scalar_one() == tasks_before
+
+
+def test_a_draft_confirmed_while_the_model_was_reading_is_not_replaced(
+    shop: Session,
+    outbox: Outbox,
+    monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+) -> None:
+    _, rfq = _sent_rfq(shop, outbox)
+    first = _read(shop, _inbox(shop, rfq, SELLER, SEAL_EMAIL), _gateway(_as_json(_seal()))[0])
+    assert first is not None
+    real = replies.run_step
+
+    def confirmed_meanwhile(*args: Any, **kwargs: Any) -> Any:
+        done = real(*args, **kwargs)
+        with _other_session(shop) as other:  # another click gets there first
+            other.execute(text("update quote_draft set status = 'applied' where id = :i"), {"i": first})
+            other.commit()
+        return done
+
+    monkeypatch.setattr(replies, "run_step", confirmed_meanwhile)
+    with pytest.raises(replies.ReplyError, match="dealt with while it was being read again"):
+        replies.read_again(shop, shop.info["slug"], first, sod.user(7), _gateway(_as_json(_seal()))[0], as_of=TODAY)
+
+    _same_draft_still_there(shop, first, "applied")

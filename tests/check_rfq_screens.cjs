@@ -255,6 +255,21 @@ test("an emailed reply: every value sits under its own heading, quantity is the 
   assert.doesNotMatch(view.draftsPanel(rfqRecord({ drafts: [draft({ sender_warning: null })] })), /rfq-sender-warn/, "no warning when the sender passed");
 });
 
+test("an emailed reply with a value not confirmed in the document: the value is empty and must be typed, and the reply can be read again", () => {
+  const { view } = quoteScreens();
+  const unsure = draft({ problems: ["Price of Copper wire could not be confirmed in the document: enter it"],
+    lines: [{ rfq_line_no: 1, name: "Copper wire", unit_price: null, gst_rate: "18", discount_pct: "0", delivery_days: null, delivery_on: null, to_enter: ["unit_price"], notes: [] }] });
+  const r = rfqRecord({ drafts: [unsure], lines: [{ name: "Copper wire", line_no: 1, qty: "200", uom: "kg" }] });
+  const html = view.draftsPanel(r);
+  const cells = html.split('<tr data-line="1"')[1].split("</tr>")[0].split(/<t[hd][ >]/).slice(1);
+  assert.match(cells[2], /class="dPrice"[^>]*value=""[^>]*required/, "the price is empty and required");
+  assert.doesNotMatch(cells[4], /required/, "a value that was confirmed is not");
+  assert.match(html, /could not be confirmed in the document: enter it/);
+  assert.match(html, /class="btn btn-sm draftReread"[^>]*>Read again</);
+  assert.match(view.draftsPanel(rfqRecord({ drafts: [draft({ status: "needs_person", lines: [] })] })), /draftReread/, "also when the reading failed");
+  assert.doesNotMatch(view.draftsPanel(rfqRecord({ drafts: [draft()], comparison: { can_quote: false } })), /draftReread/, "only for a buyer who can enter quotes");
+});
+
 test("entering a quote: plain columns with units, quantity offered starts at the quantity asked, totals come from the server", () => {
   const { view } = quoteScreens();
   const line = { rfq_line_no: 1, name: "Copper wire", qty: "200", uom: "kg", offers: [] };

@@ -10,7 +10,7 @@ import json
 import re
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from email.utils import parseaddr
 from pathlib import Path
 from typing import Any, Literal
@@ -343,14 +343,14 @@ def _rfq_lines(db: Session, rfq_no: str, as_of: date, supplier: str) -> list[Rfq
     rows = db.execute(
         text(
             "select l.line_no, l.item_code, l.description, l.qty, i.gst_rate_before, i.gst_rate_after, i.gst_rate_change_date, "
-            "rl.est_price from rfq_line l left join item i on i.code = l.item_code "
+            "rl.est_price, l.uom from rfq_line l left join item i on i.code = l.item_code "
             "left join request_line rl on rl.request_no = l.request_no and rl.line_no = l.request_line_no "
             "where l.rfq_no = :n order by l.line_no"
         ),
         {"n": rfq_no},
     ).all()
     return [
-        RfqLine(r[0], r[1], r[2], r[3], current_gst_rate(r[4], r[5], r[6], as_of), r[7])
+        RfqLine(r[0], r[1], r[2], r[3], current_gst_rate(r[4], r[5], r[6], as_of), r[7], r[8])
         for r in rows
         if asked is None or r[0] in asked
     ]
@@ -434,6 +434,21 @@ def read_portal_tokens(
     return result
 
 
+def _swap_out(db: Session, draft_id: int, actor: Actor) -> None:
+    """The draft a person asked to read again goes (audited, its task closed), in the caller's transaction. It is
+    locked and looked at again here: one that was confirmed or replaced meanwhile is not touched."""
+    draft = db.execute(text("select * from quote_draft where id = :i for update"), {"i": draft_id}).mappings().first()
+    if draft is None or draft["status"] not in ("pending", "needs_person"):
+        raise ReplyError("This reply was dealt with while it was being read again. The earlier reading is kept.")
+    db.execute(text("delete from quote_draft where id = :i"), {"i": draft_id})
+    before = {k: draft[k] for k in ("status", "email_id", "supplier_code", "intent", "problems", "reading", "proposal")}
+    audit.record(
+        db, actor, "quote_draft.reread", "quote_draft", draft_id, before=before,
+        reason="a person asked for the reply to be read again",
+    )  # fmt: skip
+    tasks.close(db, SENDER_TASK, {"draft": draft_id}, actor, "the reply is read again")
+
+
 def _store(
     db: Session,
     rfq_no: str,
@@ -448,7 +463,10 @@ def _store(
     model: str | None = None,
     attachment_text: dict[int, str] | None = None,
     quote_sheet_fields: dict[int, QuoteSheetFields] | None = None,
+    replace: tuple[int, Actor] | None = None,
 ) -> int:
+    if replace is not None:
+        _swap_out(db, *replace)  # in the transaction that stores the new draft
     evidence = {**reading.model_dump(mode="json"), "attachment_text": attachment_text or {}} if reading else {}
     if quote_sheet_fields:
         evidence["quote_sheet_fields"] = quote_sheet_fields
@@ -467,7 +485,13 @@ def _store(
                 "st": status,
                 "rd": _json(evidence) if evidence else None,
                 "pr": _json(asdict(proposal)) if proposal else None,
-                "pb": _json([*(problems or []), *(proposal.problems if proposal else [])]),
+                "pb": _json(
+                    [
+                        *(problems or []),
+                        *(proposal.problems if proposal else []),
+                        *(proposal.missing if proposal else []),
+                    ]
+                ),
                 "a": _json(proposal.assumptions if proposal else []),
                 "c": reading.confidence if reading else None,
                 "m": model,
@@ -494,8 +518,11 @@ def _fill_from_reply(
         values = line.model_dump(exclude={"item"}, exclude_none=True)
         if existing.delivery_on is not None or existing.delivery_days is not None:
             values = {field: value for field, value in values.items() if field not in delivery}
-        if existing.unit_price is not None:
-            values.pop("price_includes_gst", None)
+        if (
+            existing.unit_price is not None
+        ):  # a price on the form is for one unit: a basis the model read is not its own
+            for name in ("price_includes_gst", "price_per_qty", "price_per_unit"):
+                values.pop(name, None)
         cells.lines[number] = existing.model_copy(
             update={field: value for field, value in values.items() if getattr(existing, field) is None}
         )
@@ -536,8 +563,18 @@ def release_late(db: Session, rfq_no: str, new_due: date, actor: Actor) -> list[
     return [int(r[1]) for r in rows]
 
 
-def read_reply(db: Session, tenant: str, email_id: int, gateway: Gateway | None, *, as_of: date) -> int | None:
-    """Read one incoming email about an RFQ into a draft. Returns the draft's id, or None if there is nothing to do."""
+def read_reply(
+    db: Session,
+    tenant: str,
+    email_id: int,
+    gateway: Gateway | None,
+    *,
+    as_of: date,
+    replace: tuple[int, Actor] | None = None,
+) -> int | None:
+    """Read one incoming email about an RFQ into a draft. Returns the draft's id, or None if there is nothing to do.
+    `replace` (the draft a person asked to read again, and who) is taken out only when the new draft is stored, and
+    the model is asked afresh; when no model answers, nothing changes and a `ReplyError` says so."""
     mail = (
         db.execute(
             text(
@@ -551,7 +588,10 @@ def read_reply(db: Session, tenant: str, email_id: int, gateway: Gateway | None,
     )
     if mail is None or mail["linked_type"] != "rfq":
         return None
-    if db.execute(text("select 1 from quote_draft where email_id = :i"), {"i": email_id}).first():
+    if db.execute(
+        text("select 1 from quote_draft where email_id = :i and id <> :r"),
+        {"i": email_id, "r": replace[0] if replace else 0},
+    ).first():
         return None  # already read
     rfq_no = str(mail["linked_id"])
     rfq = db.execute(text("select status, due_date, delivery_location from rfq where no = :n"), {"n": rfq_no}).first()
@@ -566,20 +606,22 @@ def read_reply(db: Session, tenant: str, email_id: int, gateway: Gateway | None,
             "the email was not read"
         )
     if problem is not None:  # D53: an unknown or failed sender is a case for the buyer, never read by a model
-        return _not_read(db, tenant, rfq_no, email_id, sender.supplier, problem, sender_task=True)
+        return _not_read(db, tenant, rfq_no, email_id, sender.supplier, problem, sender_task=True, replace=replace)
     supplier = str(sender.supplier)
     round_match = negotiations.ROUND_SUBJECT.search(mail["subject"] or "")
     if round_match:
         return _counter_offer_reply(db, tenant, rfq_no, mail, sender, auth, int(round_match[1]))
     if rfq[0] != "sent":
         return _not_read(
-            db, tenant, rfq_no, email_id, supplier, f"{rfq_no} is {rfq[0]}; it is no longer collecting quotes"
-        )
+            db, tenant, rfq_no, email_id, supplier, f"{rfq_no} is {rfq[0]}; it is no longer collecting quotes",
+            replace=replace,
+        )  # fmt: skip
     received_on = mail["received_on"] or business_today()  # stored by the mailbox; a mail put in by hand: today
     if is_late(received_on, rfq[1]) and not quotes.quoted_on_time(db, rfq_no, supplier, rfq[1]):
         return _not_read(
             db, tenant, rfq_no, email_id, supplier,
             f"arrived on {received_on:%d %b %Y}, after {rfq_no} closed on {rfq[1]:%d %b %Y}: {LATE_NOT_READ}",
+            replace=replace,
         )  # fmt: skip
 
     notes: list[str] = []
@@ -610,6 +652,8 @@ def read_reply(db: Session, tenant: str, email_id: int, gateway: Gateway | None,
         return None
     reading = None
     model = None
+    to_enter: dict[int, list[str]] = {}
+    header_empty: list[str] = []
     if complete or (cells is not None and gateway is None):
         for unread, partial in context.excerpts.values():
             for problem in partial:
@@ -622,13 +666,24 @@ def read_reply(db: Session, tenant: str, email_id: int, gateway: Gateway | None,
             for ln in lines
         )
         outcome = run_step(
-            db, tenant, reading_step.STEP, source, gateway=gateway, review_assignee=_buyer_user(db),
-            entity="rfq", entity_id=rfq_no, inputs={"items": items},
+            db, tenant, reading_step.STEP, source, gateway=gateway,
+            review_assignee=None if replace else _buyer_user(db),  # read again: nobody is asked if no model answers
+            entity="rfq", entity_id=rfq_no, inputs={"items": items}, fresh=replace is not None,
         )  # fmt: skip
+        if replace and outcome.value is None:
+            raise ReplyError("The reply could not be read again now. The earlier reading is still here.")
         if outcome.completion:
             model = f"{outcome.completion.provider}/{outcome.completion.model}"
+        kept = (
+            reading_step.salvage(outcome.value, source)
+            if outcome.status != "ok" and isinstance(outcome.value, QuoteReading)
+            else None
+        )
         if outcome.status == "ok" and isinstance(outcome.value, QuoteReading):
             reading = outcome.value
+            notes.extend(reading_step.evidence_problems(reading, source))
+        elif kept is not None:  # only some values failed: the rest is kept, the failed ones are left empty
+            reading, to_enter, header_empty = kept.reading, kept.to_enter, kept.header_empty
             notes.extend(reading_step.evidence_problems(reading, source))
         else:
             notes.extend(outcome.failures)
@@ -664,7 +719,7 @@ def read_reply(db: Session, tenant: str, email_id: int, gateway: Gateway | None,
     if reading is None:
         draft = _store(
             db, rfq_no, email_id, supplier, "needs_person", problems=notes, model=model,
-            quote_sheet_fields=quote_sheet_fields,
+            quote_sheet_fields=quote_sheet_fields, replace=replace,
         )  # fmt: skip
         audit.record(
             db,
@@ -684,8 +739,9 @@ def read_reply(db: Session, tenant: str, email_id: int, gateway: Gateway | None,
         else None
     )
     proposal = reading_step.build_proposal(
-        reading, lines, received_on=received_on, calendar=calendar, line_numbers=line_numbers, source=source
-    )
+        reading, lines, received_on=received_on, calendar=calendar, line_numbers=line_numbers, source=source,
+        to_enter=to_enter, header_empty=header_empty,
+    )  # fmt: skip
     proposal.problems.extend(notes)
     if left_blank:
         proposal.assumptions.append(
@@ -730,6 +786,7 @@ def read_reply(db: Session, tenant: str, email_id: int, gateway: Gateway | None,
         model=model,
         attachment_text=attachment_text,
         quote_sheet_fields=quote_sheet_fields,
+        replace=replace,
     )
     audit.record(
         db,
@@ -744,6 +801,7 @@ def read_reply(db: Session, tenant: str, email_id: int, gateway: Gateway | None,
             "status": status,
             "lines": len(proposal.lines),
             "problems": proposal.problems,
+            "left_empty": proposal.missing,
         },
         reason=" ".join(proposal.problems) or None,
         model=model,
@@ -853,9 +911,10 @@ def _not_read(
     problem: str,
     *,
     sender_task: bool = False,
+    replace: tuple[int, Actor] | None = None,
 ) -> int:
     """A draft for a person, with why the email was not read (no model call); a sender problem is also a task."""
-    draft = _store(db, rfq_no, email_id, supplier, "needs_person", problems=[problem])
+    draft = _store(db, rfq_no, email_id, supplier, "needs_person", problems=[problem], replace=replace)
     audit.record(
         db, SERVICE, "quote_draft.create", "quote_draft", draft,
         after={"status": "needs_person", "rfq": rfq_no, "supplier": supplier, "problem": problem},
@@ -907,6 +966,31 @@ def _delivery_days(line: dict[str, Any], change: dict[str, Any], received_on: da
     return int(value) if value is not None else None
 
 
+_TYPED = {"unit_price": "price", "gst_rate": "GST rate", "discount_pct": "discount"}
+
+
+def _require_typed(line: dict[str, Any], change: dict[str, Any]) -> None:
+    """A value that could not be confirmed in the document is left empty: the buyer has to type it."""
+    for what in line.get("to_enter") or []:
+        typed = change.get("delivery_on") or change.get("delivery_days") if what == "delivery" else change.get(what)
+        if typed in (None, ""):
+            words = "estimated delivery date" if what == "delivery" else _TYPED[what]
+            raise ReplyError(f"Enter the {words} of {line['name']}: it could not be confirmed in the document.")
+
+
+def _number(line: dict[str, Any], change: dict[str, Any], key: str) -> Decimal:
+    """What the buyer typed for a value, else what was read; never an empty value."""
+    value = change.get(key)
+    if value in (None, ""):
+        value = line.get(key)
+    if value is None:
+        value = 0 if key == "discount_pct" and key not in (line.get("to_enter") or []) else None
+    try:
+        return Decimal(str(value))
+    except InvalidOperation:
+        raise ReplyError(f"Enter a number for the {_TYPED[key]} of {line['name']}.") from None
+
+
 def confirm_draft(
     db: Session,
     tenant: str,
@@ -946,6 +1030,7 @@ def confirm_draft(
         lines = []
         for ln in proposal.get("lines", []):
             change = (edits or {}).get(int(ln["rfq_line_no"]), {})
+            _require_typed(ln, change)
             if not ln.get("delivery_on") and ln.get("delivery_days") is not None:
                 if not change.get("delivery_on") and change.get("delivery_days") in (None, ""):
                     raise ReplyError(
@@ -954,9 +1039,9 @@ def confirm_draft(
             lines.append(
                 quotes.QuoteLineInput(
                     rfq_line_no=int(ln["rfq_line_no"]),
-                    unit_price=Decimal(str(change.get("unit_price", ln["unit_price"]))),
-                    gst_rate=Decimal(str(change.get("gst_rate", ln["gst_rate"]))),
-                    discount_pct=Decimal(str(change.get("discount_pct", ln["discount_pct"] or 0))),
+                    unit_price=_number(ln, change, "unit_price"),
+                    gst_rate=_number(ln, change, "gst_rate"),
+                    discount_pct=_number(ln, change, "discount_pct"),
                     delivery_days=_delivery_days(ln, change, received_on),
                 )
             )
@@ -1039,6 +1124,32 @@ def dismiss_draft(db: Session, draft_id: int, actor: Actor, note: str | None = N
     )
     audit.record(db, actor, "quote_draft.dismiss", "quote_draft", draft_id, reason=note)
     db.commit()
+
+
+def read_again(
+    db: Session, tenant: str, draft_id: int, actor: Actor, gateway: Gateway | None, *, as_of: date
+) -> int | None:
+    """Read the email of a reply again, asking the model afresh. Its draft, when it is waiting or the reading failed, is
+    replaced (audited) by the new one in the transaction that stores it; if no model answers, it stays as it was. A
+    confirmed reply is never read again."""
+    draft = _locked(db, draft_id)
+    if draft["status"] not in ("pending", "needs_person"):
+        raise ReplyError(
+            f"draft {draft_id} is {draft['status']}; only a reply that is waiting or was not read can be read again"
+        )
+    if not capabilities.is_on(db, "sourcing"):
+        raise ReplyError("Reading replies is switched off. Enter the quote yourself, or ask an administrator.")
+    if gateway is None or not gateway.configured(reading_step.STEP.name, db):
+        raise ReplyError("No model is available to read this reply. Enter the quote yourself, or ask an administrator.")
+    try:
+        new = read_reply(db, tenant, int(draft["email_id"]), gateway, as_of=as_of, replace=(draft_id, actor))
+    except Exception:
+        db.rollback()  # the old draft stays whatever went wrong
+        raise
+    if new is None:
+        db.rollback()
+        raise ReplyError("The reply could not be read again now. The earlier reading is still here.")
+    return new
 
 
 def drafts_of(db: Session, rfq_no: str) -> list[dict[str, Any]]:

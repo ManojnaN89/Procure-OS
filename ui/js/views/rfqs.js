@@ -1571,7 +1571,8 @@ const RfqsView = {
       const id = btn.dataset.id;
       const edits = {};
       const rows = [...document.querySelectorAll(`tr[data-draft="${id}"]`)];
-      if (rows.some((tr) => !tr.querySelector(".dDays").reportValidity())) return;
+      if (rows.some((tr) => !tr.querySelector(".dDays").reportValidity()
+        || [...tr.querySelectorAll("input[required]")].some((input) => !input.reportValidity()))) return;
       rows.forEach((tr) => {
         edits[tr.dataset.line] = {
           unit_price: tr.querySelector(".dPrice").value,
@@ -1586,6 +1587,19 @@ const RfqsView = {
         const res = await API.postJSON(`/api/quote-drafts/${id}/confirm`, { edits });
         if (res.ok) { this.notify(r, "reply confirmed", "Quote comparison updated"); return rerender(); }
         if (note) note.textContent = this.failWords(res, "That did not work.");
+      } catch {
+        if (note) note.textContent = "That did not work: the server could not be reached. Try again.";
+      } finally {
+        if (btn.isConnected) btn.disabled = false;
+      }
+    }));
+    document.querySelectorAll(".draftReread").forEach((btn) => btn.addEventListener("click", async () => {
+      const note = document.querySelector(`.draftNote[data-id="${btn.dataset.id}"]`);
+      btn.disabled = true;
+      try {
+        const res = await API.postJSON(`/api/quote-drafts/${btn.dataset.id}/read-again`, {});
+        if (res.ok) { this.notify(r, "reply read again", "Check the new reading"); return rerender(); }
+        if (note) note.textContent = this.failWords(res, "The reply could not be read again.");
       } catch {
         if (note) note.textContent = "That did not work: the server could not be reached. Try again.";
       } finally {

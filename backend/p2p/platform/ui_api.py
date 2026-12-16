@@ -2442,6 +2442,11 @@ def _decimal(value: Any, field: str, default: Decimal | None = None) -> Decimal:
         raise HTTPException(422, str(exc)) from None
 
 
+def _shown(value: Any) -> str | None:
+    """A value of a draft line as text; one left empty (not confirmed in the document) stays empty."""
+    return None if value is None else str(value)
+
+
 def _draft_json(d: dict[str, Any]) -> dict[str, Any]:
     reading = d["reading"] or {}
     proposal = d["proposal"] or {}
@@ -2469,9 +2474,10 @@ def _draft_json(d: dict[str, Any]) -> dict[str, Any]:
             {
                 "rfq_line_no": ln["rfq_line_no"],
                 "name": ln["name"],
-                "unit_price": str(ln["unit_price"]),
-                "gst_rate": str(ln["gst_rate"]),
-                "discount_pct": str(ln["discount_pct"]),
+                "unit_price": _shown(ln["unit_price"]),
+                "gst_rate": _shown(ln["gst_rate"]),
+                "discount_pct": _shown(ln["discount_pct"]),
+                "to_enter": ln.get("to_enter") or [],
                 "delivery_days": ln["delivery_days"],
                 "delivery_on": ln.get("delivery_on"),
                 "notes": ln["notes"],
@@ -2512,6 +2518,20 @@ def dismiss_quote_draft(
     except replies.ReplyError as exc:
         raise HTTPException(409, str(exc)) from None
     return {"status": "dismissed"}
+
+
+@router.post("/quote-drafts/{draft_id}/read-again", dependencies=[ratelimit.limited("model")])
+def read_quote_draft_again(
+    draft_id: int, db: Db, ctx: Annotated[routing.TenantContext, Depends(require("rfq.create"))]
+) -> dict[str, Any]:
+    """A buyer has a supplier's reply read again: the old draft is closed and the mail becomes one new draft."""
+    try:
+        new = replies.read_again(
+            db, ctx.slug, draft_id, sod.user(ctx.user_id), assistant_gateway(), as_of=business_today()
+        )
+    except replies.ReplyError as exc:
+        raise HTTPException(409, str(exc)) from None
+    return {"draft_id": new}
 
 
 @router.post("/rfqs/{no}/quotes")

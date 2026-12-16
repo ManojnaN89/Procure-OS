@@ -24,13 +24,14 @@ export function deliveryInput(cls, name, value = "", { min = "", required = fals
 /**
  * The quote grid. `mode` "entry" (a buyer types a quote: every value can be changed) or "draft" (values read from an
  * email: quantity is the quantity asked, as the reply is for the whole of it). `rows` are
- * { no, name, code, qty, uom, whole, max, price, discount, gst, delivery, deliveryRequired, hint, attrs }.
+ * { no, name, code, qty, uom, whole, max, price, discount, gst, delivery, deliveryRequired, hint, enter, attrs }.
  */
 export function quoteGrid({ mode, rows, gstList = "" }) {
   const draft = mode === "draft";
   const k = draft ? { price: "dPrice", disc: "dDisc", gst: "dGst", days: "dDays" } : { price: "qPrice", disc: "qDisc", gst: "qGst", days: "qDays" };
   const read = (value) => (draft ? ` data-read="${esc(value)}"` : "");
   const body = rows.map((row) => {
+    const typed = (what) => ((row.enter || []).includes(what) ? " required" : ""); // not confirmed in the document: type it
     const unit = UI.unit(row.uom);
     const asked = UI.quantity(row.qty, row.uom);
     const quantity = draft ? `<span class="rfq-qty-fixed">${esc(asked)}</span>`
@@ -39,9 +40,9 @@ export function quoteGrid({ mode, rows, gstList = "" }) {
     return `<tr data-line="${esc(row.no)}"${row.attrs || ""}>
       <th scope="row" class="rfq-grid-item"><span>${esc(row.name)}</span>${draft ? "" : `<small>Asked ${esc(asked)}</small>`}</th>
       <td class="rfq-grid-qty">${quantity}</td>
-      <td class="num">${number(k.price, { value: row.price ?? "", step: "0.0001", label: `Price for ${row.name}`, attrs: read(row.price ?? "") })}</td>
-      <td class="num">${number(k.disc, { value: row.discount ?? "0", max: "100", label: `Discount for ${row.name}`, attrs: read(row.discount ?? "0") })}</td>
-      <td class="num">${number(k.gst, { value: row.gst ?? "", max: "100", label: `GST rate for ${row.name}`, attrs: (gstList ? ` list="${esc(gstList)}"` : "") + read(row.gst ?? "") })}</td>
+      <td class="num">${number(k.price, { value: row.price ?? "", step: "0.0001", label: `Price for ${row.name}`, attrs: read(row.price ?? "") + typed("unit_price") })}</td>
+      <td class="num">${number(k.disc, { value: row.discount ?? "0", max: "100", label: `Discount for ${row.name}`, attrs: read(row.discount ?? "0") + typed("discount_pct") })}</td>
+      <td class="num">${number(k.gst, { value: row.gst ?? "", max: "100", label: `GST rate for ${row.name}`, attrs: (gstList ? ` list="${esc(gstList)}"` : "") + read(row.gst ?? "") + typed("gst_rate") })}</td>
       <td class="rfq-grid-date"${draft ? ` data-read="${esc(row.delivery || "")}"` : ""}>${deliveryInput(k.days, row.name, row.delivery || "", { min: draft ? "" : businessToday(), required: row.deliveryRequired })}${
         row.hint ? `<small class="cell-muted">${esc(row.hint)}</small>` : ""}</td>
       <td class="num rfq-grid-total"><output data-line-total>—</output></td>
