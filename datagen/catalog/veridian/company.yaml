@@ -202,7 +202,7 @@ tolerances:
       - [receipt_over_pct, "0.50", Receipt above ordered quantity by this percent is accepted (weighing tolerance)]
       - [supplier_change_pct, "5.00", Supplier quantity change noted by the agent up to this percent]
       - [supplier_price_pct, "2.00", Supplier price rise a buyer may accept up to this percent]
-      - [supplier_date_days, "3", Supplier delivery date slip accepted by the agent up to this many days]
+      - [supplier_date_days, "3", Supplier delivery date slip accepted by the agent up to this many working days]
       - [gstr2b_diff_abs, "1.00", GSTR-2B and our books agree when each tax head and taxable value differ by at most this]
 
 price_thresholds:

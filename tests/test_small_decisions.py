@@ -309,6 +309,19 @@ def test_the_change_list_carries_the_panels_figures(shop: Session, outbox: Outbo
     assert seen["order_pct"] == "1.50" and seen["decider"] == "buyer"
 
 
+def test_the_change_list_has_one_answer_on_whether_a_rise_is_within_the_limit(shop: Session, outbox: Outbox) -> None:
+    # given a 1.5% rise (inside the percent limits) whose rupees on the line are over the order's amount limit
+    _rules(shop, price_rise={"max_line": D("1")})
+    over, logins = _ask(shop, outbox, "101.50")
+    po_no = shop.execute(text("select po_no from po_change where id = :i"), {"i": over}).scalar_one()
+
+    # when the change list is read
+    (row,) = confirmation.list_changes(shop, str(po_no), logins["buyer"])
+
+    # then the flag and the assessment agree: both say it is not within the limit, not one yes and one no
+    assert row["assessment"]["within"] is False and row["within_tolerance"] is False
+
+
 # ---- the split check -----------------------------------------------------------------------------------------------
 
 
