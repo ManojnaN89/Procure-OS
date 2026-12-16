@@ -1757,15 +1757,24 @@ MO3 = (
 )  # loaded by the store on screen; far from PRO-CKN-2627-00002, so never combined with it
 
 
+def shows_order(page: Any, expect: Any, q: Any, order: str) -> None:
+    """The list names a request by its own number, so the store looks a production order up in the search box: one row, its request."""
+    page.locator('#mrList [data-filter-key="all"]').click()  # the list opens on what the store can act on
+    page.locator("#mrSearch").fill(order)
+    rows = page.locator("#mrList tr[data-row-key]")
+    expect(rows).to_have_count(1)
+    expect(rows.first).to_have_attribute("data-row-key", q("select no from material_request where order_no = :o", o=order)[0][0])
+
+
 def production_orders(
     d: Journey, c: Any, q: Any, work: Any, mails_to: Any, folder: Path, dataset: Path,
     on_hand: dict[str, Decimal], bought: dict[str, tuple[str, Decimal, Decimal]], expect: Any,
 ) -> None:  # fmt: skip
     """The store loads one more production order from the ERP, runs the store check (PRO-CKN-2627-00001 and PRO-CKN-2627-00002 came with the company),
-    issues what PRO-CKN-2627-00001 holds; the plant head or director approves PRO-CKN-2627-00001's shortfall request by the emailed link; the buyer
+    issues what PRO-CKN-2627-00001 holds; PRO-CKN-2627-00001's shortfall request, made by the system, needs no approval; the buyer
     sees each line's buying route. The oracle: the stock the journey left (the books plus what it received), each
     order's bill of materials, earliest need-by first; prices from the contract, else the journey's own last price
-    paid, else the standard price; the approver from the rule table."""
+    paid, else the standard price in force."""
     items = {r["code"]: r for r in lib.rows("master", "item", dataset)}
     bom: dict[str, list[dict[str, str]]] = {}
     for r in lib.rows("inputs", "bom", dataset):
@@ -1785,7 +1794,13 @@ def production_orders(
     contract = {
         p["item_code"]: Decimal(p["price"])
         for p in lib.rows("master", "price_record", dataset)
-        if p["contract_code"] and p["valid_from"] <= TODAY.isoformat() <= (p["valid_to"] or "9999")
+        if p["contract_code"] and p["valid_from"] <= PAY_DAY.isoformat() <= (p["valid_to"] or "9999")
+    }
+    # the standard price is the version in force on the business day (copper wire's price list rose on 1 December)
+    standard = {
+        r["item_code"]: Decimal(r["price"])
+        for r in lib.rows("master", "item_standard_price", dataset)
+        if r["status"] == "active" and r["effective_from"] <= PAY_DAY.isoformat() <= (r["effective_to"] or "9999")
     }
     last_paid = {item: price for item, _, price in bought.values()}
     stock = dict(on_hand)
@@ -1809,7 +1824,7 @@ def production_orders(
             stock[item] = stock.get(item, Decimal(0)) - take
             held[no][item] = take
             if need > take:
-                price = contract.get(item) or last_paid.get(item) or Decimal(items[item]["standard_price"])
+                price = contract.get(item) or last_paid.get(item) or standard[item]
                 buy[no][item] = (max(need - take, Decimal(items[item]["moq"] or 0)), price)
 
     # step 1: the ERP's production order and its component lines, loaded on the Material requests screen
@@ -1826,9 +1841,10 @@ def production_orders(
     ) as page:
         d.go("store", "material-requests")
         for no in ("PRO-CKN-2627-00001", "PRO-CKN-2627-00002"):
-            expect(page.locator("#mrList")).to_contain_text(no)
+            shows_order(page, expect, q, no)
     # the ERP's file arrives by the nightly load (the system), not from the storekeeper: the person who raised a
     # material need cannot confirm its stock check (G13), and the storekeeper is the only one who confirms
+    from e30_demo_runs import click_post
     from p2p.platform import audit, tenants  # noqa: PLC0415
     from p2p.requests import demand  # noqa: PLC0415
 
@@ -1842,7 +1858,7 @@ def production_orders(
         c.true(f"the ERP load of {path.name} loaded its rows", report.rows_loaded > 0, demand.summary(report))
     with d.step("store", f"opens Material requests: {MO3[0]} has come in from the ERP") as page:
         d.go("store", "material-requests")
-        expect(page.locator("#mrList")).to_contain_text(MO3[0])
+        shows_order(page, expect, q, MO3[0])
     d.mark(1)
     d.sync()
     by_order = {
@@ -1893,9 +1909,13 @@ def production_orders(
         "from stock_check c join stock_check_line l on l.check_id = c.id where c.mr_no = any(:n) order by c.no, l.item_code"
     )
     c.facts.append("stock checks as proposed: " + str(q(lines_sql, n=list(by_order.values()))))
-    pending_sql = "select no from stock_check where status = 'proposed' and mr_no = any(:n) order by no"
-    # Each confirmation moves stock, so every other open check is replaced by a fresh one the next time it is confirmed
+    # The storekeeper confirms the check of the earliest need-by first, so it gets the shelf stock (the oracle below). Each
+    # confirmation moves stock, so every other open check is replaced by a fresh one the next time it is confirmed
     # (stock_check.py: two confirmations never set the same stock aside twice): about n(n+1)/2 presses for n orders.
+    pending_sql = (
+        "select c.no from stock_check c join material_request m on m.no = c.mr_no "
+        "where c.status = 'proposed' and c.mr_no = any(:n) order by m.need_by, m.no, c.no"
+    )
     for _ in range(40):
         pending = [r[0] for r in q(pending_sql, n=list(by_order.values()))]
         if not pending:
@@ -1904,7 +1924,7 @@ def production_orders(
         try:
             demo_ui.confirm_stock_check(d, "store", pending[0])
         except AssertionError as exc:
-            if "the stock changed since" not in str(exc):
+            if "Stock changed for" not in str(exc):
                 raise
             # the refusal is the designed answer, and the browser logs it as a 409 console error: not a finding
             d.problems[before:] = [x for x in d.problems[before:] if "409" not in x]
@@ -1950,30 +1970,39 @@ def production_orders(
             want,
         )
 
-    # step 3: the requisition as its approver sees it
+    # step 3: the requisition the system made from the store check (owner rule 9 Dec: a request the system makes is
+    # approved when it is made, at any value, so nobody is asked to approve it)
     first = min((o for o in orders if buy[o[0]]), key=lambda o: o[3])[0]
     r_no = requests[first]
     value = money(sum((qty * price for qty, price in buy[first].values()), Decimal(0)))
-    approver = "director" if value > 100000 else "planthead"
-    with d.step(approver, f"opens {r_no} for {first}: the shortfall lines, the estimate and the budget check") as page:
-        d.go(approver, f"requisitions/{r_no}")
+    with d.step("buyer", f"opens {r_no} for {first}: the shortfall lines, the estimate, and in History that it needs no approval") as page:
+        d.go("buyer", f"requisitions/{r_no}")
         expect(page.locator("#appContent")).to_contain_text(f"Short for {first}")
-        expect(page.locator("#appContent")).to_contain_text("Budget account")
+        expect(page.locator("#appContent")).to_contain_text("Store check")
         expect(page.locator("#appContent")).to_contain_text(rupees(value)[:-3])
+        page.get_by_role("tab", name="History").click()
+        expect(page.locator("#appContent")).to_contain_text("No approval needed: made by the system from a stock check")
     d.mark(3)
+    # the request page does not show the budget check, so the check made when the request was submitted is read from the record
     c.same(
-        f"{r_no} waits for the {NAMES[approver]} (Rs {value})",
+        f"{r_no} was checked against the budget and is within it",
+        sorted({str(r[0]) for r in q("select jsonb_array_elements(budget_check)->>'status' from request where no = :n", n=r_no)}),
+        ["ok"],
+    )
+    c.same(
+        f"{r_no} (Rs {value}) is approved when it is made: the system made it from a stock check",
         q("select status, total_value from request where no = :n", n=r_no)[0],
-        ("submitted", value),
+        ("approved", value),
     )
 
     # the store issues what PRO-CKN-2627-00001 holds at production start
     before = {r[0]: Decimal(r[1]) for r in q("select item_code, on_hand from stock_level")}
     with d.step("store", "clicks Issue for production on PRO-CKN-2627-00001, then Issue what is set aside") as page:
-        d.go("store", "material-requests")
-        page.locator("#mrList .panel", has_text=by_order["PRO-CKN-2627-00001"]).first.locator("[data-mr=issue]").click()
-        page.once("dialog", lambda d: d.accept())
+        d.go("store", f"material-requests/{by_order['PRO-CKN-2627-00001']}")
+        page.get_by_role("button", name="Issue for production", exact=True).click()
         page.locator("#mrSave").click()
+        dialog = page.get_by_role("dialog").filter(has_text="Issue stock to PRO-CKN-2627-00001?")  # the app's own confirmation
+        dialog.get_by_role("button", name="Issue stock", exact=True).click()
         expect(page.locator("#mrNote")).to_contain_text("Issued")
     d.sync()
     after = {r[0]: Decimal(r[1]) for r in q("select item_code, on_hand from stock_level")}
@@ -1983,28 +2012,36 @@ def production_orders(
         {i: x for i, x in held["PRO-CKN-2627-00001"].items() if x},
     )
 
-    # step 4: approval by the emailed link
-    mail = next(
-        (m for m in reversed(mails_to(approver)) if "/approve/" in m["body"] and r_no in m["body"] + m["subject"]), None
+    # step 4: no approval, so no link: nobody is emailed one, and the audit log says the system's own request approved itself
+    # (the emailed link and its code are walked through above, for the copper wire request a person raised)
+    asked = [
+        key
+        for key in ("planthead", "director", "purchasemanager")
+        if any("/approve/" in m["body"] and r_no in m["body"] + m["subject"] for m in mails_to(key))
+    ]
+    c.same(f"nobody is emailed an approval link for {r_no}", asked, [])
+    c.same(
+        f"the audit log says {r_no} approved itself, made by the system from a stock check",
+        sorted(  # the request may hold the ERP's MRP lines as well
+            "a stock check" in str(r[0]).split(", ")
+            for r in q(
+                "select after->>'system_request' from audit_event where entity = 'request' and entity_id = :n "
+                "and action = 'request.auto_approve'",
+                n=r_no,
+            )
+        ),
+        [True],
     )
-    c.true(f"the {NAMES[approver]} was emailed a link for {r_no}", mail is not None)
-    if mail:
-        url = re.search(r"https?://\S+/approve/[\w.\-]+", mail["body"]).group(0)  # type: ignore[union-attr]
-        with d.step(
-            approver, f"opens the link in the email for {r_no}, asks for a code, types it, clicks Approve"
-        ) as page:
-            page.goto(url)
-            page.get_by_role("button", name="Email me a code").click()  # D-07 (block 4): a code on every link
-            expect(page.locator("body")).to_contain_text("A code was sent to")
-            coded = [m for m in mails_to(approver) if "code is " in m["body"]]
-            page.locator("input[name=code]").fill(coded[-1]["body"].split("code is ")[1][:6] if coded else "")
-            page.get_by_role("button", name="Approve").click()
-            expect(page.locator("body")).to_contain_text("Approved")
-        d.mark(4)
-        d.sync()
-        c.same(f"{r_no} approved by the link", q("select status from request where no = :n", n=r_no)[0][0], "approved")
+    d.mark(4)
 
-    # step 5: the buying route of each line
+    # step 5: the buying route of each line: the buyer chooses how to buy the approved request (auto_source_requests is off
+    # and the worker only sources a company that has it on)
+    with d.step("buyer", f"opens the approved request {r_no} and chooses how to buy it") as page:
+        d.go("buyer", f"requisitions/{r_no}")
+        page.locator("#appContent [data-line-step=source]").first.click()  # the buying rules decide each line's route
+        dialog = page.get_by_role("dialog", name=f"Choose how to buy {r_no}?")
+        click_post(page, dialog.locator(".btn-primary"), f"/api/requisitions/{r_no}/source")
+    d.sync()
     work()
     routes = {r[0]: (r[1], r[2]) for r in q(
         "select l.item_code, s.route, s.route_rule from sourcing_decision s join request_line l "
@@ -2020,12 +2057,10 @@ def production_orders(
         sorted(i for i, (r, _) in routes.items() if r == "contract"),
         on_contract,
     )
+    c.facts.append(f"buying routes of {r_no}: {routes}")
     with d.step("buyer", f"opens {r_no}: each line shows its buying route and why") as page:
         d.go("buyer", f"requisitions/{r_no}")
-        for summary in page.locator("#appContent details summary").all():
-            if any(w in summary.inner_text() for w in ("contract", "quotes", "safe reorder", "single source")):
-                summary.click()
-        expect(page.locator("#appContent")).to_contain_text("contract")
+        expect(page.locator("#appContent")).to_contain_text("Contract")
     d.mark(5)
     contract_po = q("select status, touchless from po where request_no = :n and contract_code is not null", n=r_no)
     c.true(f"the contract lines of {r_no} became an order at once", bool(contract_po), str(contract_po))
