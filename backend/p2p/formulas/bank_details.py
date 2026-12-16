@@ -225,6 +225,18 @@ def name_verdict(found: str | None, known_names: list[str]) -> dict[str, object]
     return {"verdict": verdict, "score": round(score, 2), "against": against}
 
 
+def ifsc_bank_note(bank_name: str | None, ifsc: str | None, banks: list[tuple[str, str]]) -> str | None:
+    """A doubt when the IFSC belongs to another bank than the one named. `banks` is (name, IFSC prefix) from the bank
+    list; a bank that is not on the list is not judged."""
+    if not bank_name or not ifsc:
+        return None
+    named = next((b for b in banks if b[1] and _words(b[0]) == _words(bank_name)), None)
+    if named is None or ifsc.upper().startswith(named[1].upper()):
+        return None
+    owner = next((name for name, prefix in banks if prefix and ifsc.upper().startswith(prefix.upper())), "another bank")
+    return f"the IFSC {ifsc.upper()} is of {owner}, not {named[0]}: check it"
+
+
 # ---- is the candidate's account on the document ----------------------------------------------------------------
 
 

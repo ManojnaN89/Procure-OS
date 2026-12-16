@@ -43,12 +43,14 @@ def _draft(db: Session, code: str, lines: list[str], typed: dict[str, str]) -> d
         pick["ifsc"] = typed["ifsc"].strip().upper()
     problems = supplier_master.check_bank({"account_no": pick["account_no"], "ifsc": pick["ifsc"]})
     name = rules.name_verdict(pick["holder_name"], _names(db, code))
+    banks = [(str(n), str(p or "")) for n, p in db.execute(text("select name, ifsc_prefix from bank"))]
+    wrong_bank = rules.ifsc_bank_note(pick["bank_name"], pick["ifsc"], banks)
     return {
         **pick,
         "micr": found.micr,
         "account_candidates": [mask(a) for a in found.account_candidates],
         "problems": problems,
-        "notes": found.notes,
+        "notes": [*found.notes, *([wrong_bank] if wrong_bank else [])],
         "name_check": name,
         "from_document": bool(lines),
         "ready": not problems and name["verdict"] in ("match", "partial"),

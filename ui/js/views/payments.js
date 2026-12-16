@@ -1226,7 +1226,7 @@ const PaymentsView = {
       if (preview) add('<button type="button" class="btn" id="showFile">Show bank file</button>');
       add('<button type="button" class="btn" id="downloadFile">Download bank file</button>', { download: true, id: "downloadFile", label: "Download bank file", icon: "file-download" });
     }
-    if (run.status === "file_generated" && this.canPropose()) {
+    if (run.status === "file_generated" && !run.file_take_back && this.canPropose()) {
       add('<button type="button" class="btn" id="cancelFile">Take back bank file</button>', { id: "cancelFile", label: "Take back bank file", icon: "arrow-back-up" });
     }
     if (run.can_cancel && this.canPropose()) {
@@ -1464,6 +1464,7 @@ const PaymentsView = {
       const element = field(elementId);
       if (element) element.addEventListener("click", () => this.guarded(element, note, handler));
     };
+    if (run.file_take_back) this.showFileTakeBack(container, note, id, run.file_take_back);
     on("submitRunReview", async () => {
       if (!await UI.confirmAction({ title: "Send this run for approval?", confirmLabel: "Send for approval" })) return;
       const res = await API.postJSON(`/api/payment-runs/${encodeURIComponent(id)}/submit`, {});

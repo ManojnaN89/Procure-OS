@@ -29,7 +29,7 @@ const ConfigurationPeople = (() => {
     Buyer: "Gets quotes, chooses suppliers, issues orders", Operations: "Store, receiving, quality checks and stock",
     Store: "Receives and issues stock", Quality: "Inspects goods and decides holds", Planner: "Production orders and material planning",
     AP: "Enters and matches supplier invoices", Finance: "Approves invoices and payment runs",
-    "Payment Preparer": "Prepares payment runs for Finance", Manager: "Approves by the rules and sees every area", Admin: "Sets the company up; another administrator approves",
+    "Payment Preparer": "Prepares payment runs for Finance", Manager: "Approves by the rules and sees every area", Admin: "Sets the company up",
   };
   const JOB_ORDER = ["Requester", "Approver", "Buyer", "Operations", "Store", "Quality", "Planner", "AP", "Finance", "Payment Preparer", "Manager", "Admin"];
   const rank = (role) => JOB_ORDER.includes(role) ? JOB_ORDER.indexOf(role) : JOB_ORDER.length;

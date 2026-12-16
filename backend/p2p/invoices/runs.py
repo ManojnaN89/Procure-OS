@@ -1774,6 +1774,16 @@ def _file_cancel_problem(db: Session, run: dict[str, Any]) -> str | None:
     return None
 
 
+def file_take_back_waiting(db: Session, run_no: str) -> str | None:
+    """The reason of the take-back of this run's bank file that still waits for a second person, or None."""
+    return db.execute(
+        text(
+            "select payload->>'reason' from proposal where action = :a and status = 'pending' and payload->>'run_no' = :r"
+        ),
+        {"a": CANCEL_FILE, "r": run_no},
+    ).scalar()
+
+
 def request_cancel_file(db: Session, run_no: str, reason: str, user_id: int, *, tenant: str | None = None) -> int:
     """Ask for a bank file to be taken back (it was wrong, never sent or refused by the bank). The file may already have
     reached the bank, so a second person decides (rule 5); the payments then wait in the approved run again."""
@@ -1784,10 +1794,7 @@ def request_cancel_file(db: Session, run_no: str, reason: str, user_id: int, *, 
         raise InvoiceError(f"{run_no} does not exist")
     if problem := _file_cancel_problem(db, dict(run)):
         raise InvoiceError(problem)
-    if db.execute(
-        text("select 1 from proposal where action = :a and status = 'pending' and payload->>'run_no' = :r"),
-        {"a": CANCEL_FILE, "r": run_no},
-    ).first():
+    if file_take_back_waiting(db, run_no) is not None:
         raise InvoiceError(f"taking back the file of {run_no} is already waiting for approval")
     late = (
         " After the run date it can no longer be filed again and will lapse."

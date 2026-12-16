@@ -87,6 +87,8 @@ def test_a_request_to_take_back_a_bank_file_is_in_the_inbox_of_the_second_person
         return [i for i in items if i.get("proposal_id") == pid]
 
     # then the second person sees it, named in words, and the asker does not
+    run = client.get(f"/api/payment-runs/{run_no}", headers=_headers(slug, finance, "Finance")).json()
+    assert run["file_take_back"] == "the IFSC was wrong"  # the run page says so after a reload too
     (item,) = waiting(approver, "Approver")
     assert (item["kind"], item["kind_label"]) == ("payment_run.cancel_file", "Take back a bank file")
     assert waiting(finance, "Finance") == []

@@ -241,6 +241,30 @@ def test_a_typed_form_is_checked_the_same_way_and_a_wrong_name_is_a_mismatch(peo
     assert draft["name_check"]["verdict"] == "mismatch" and draft["ready"] is False
 
 
+def test_an_ifsc_of_another_bank_than_the_one_named_is_a_doubt_and_an_unlisted_bank_is_not_judged() -> None:
+    banks = [("HDFC Bank", "HDFC0"), ("Axis Bank", "UTIB0"), ("Union Bank of India", "UBIN0"), ("Old Bank", "")]
+
+    assert rules.ifsc_bank_note("HDFC BANK LTD.", "utib0001234", banks) == (
+        "the IFSC UTIB0001234 is of Axis Bank, not HDFC Bank: check it"
+    )
+    assert "of another bank, not Axis Bank" in str(rules.ifsc_bank_note("Axis Bank", "SYNB0000123", banks))
+    assert rules.ifsc_bank_note("HDFC Bank Limited", "HDFC0001234", banks) is None
+    assert rules.ifsc_bank_note("Bank of India", "BKID0001234", banks) is None  # not on the list
+    assert rules.ifsc_bank_note("Old Bank", "BKID0001234", banks) is None  # on the list with no prefix
+    assert rules.ifsc_bank_note(None, "HDFC0001234", banks) is None
+
+
+def test_a_typed_bank_that_does_not_fit_its_ifsc_is_named_in_the_draft(people: "People") -> None:  # noqa: F811
+    # given the bank list of the company
+    people.db.execute(text("insert into bank (code, name, ifsc_prefix) values ('SYNX', 'Synthetic Bank', 'SYNX0')"))
+    people.db.commit()
+    # when the buyer types that bank with an IFSC of another
+    typed = {"bank_name": "Synthetic Bank", "ifsc": "SYNB0000123", "account_no": "400012345678"}
+    draft = _draft(people, data=typed).json()  # type: ignore[attr-defined]
+    # then the draft says so
+    assert any("not Synthetic Bank" in note for note in draft["notes"])
+
+
 def test_nothing_to_read_and_a_person_who_may_not_enter_bank_details_are_refused(people: "People") -> None:  # noqa: F811
     p = people
 

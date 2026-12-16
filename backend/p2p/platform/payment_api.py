@@ -442,6 +442,7 @@ def get_run(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         "rule": f"{r['rule_code']} v{r['rule_version']}" if r["rule_code"] else None,
         "cancel_reason": r["cancel_reason"],
         "has_file": bool(r["file_text"]),
+        "file_take_back": runs.file_take_back_waiting(db, no),
         "payments": payments,
         "steps": page["steps"],
         "can_approve": can_approve,

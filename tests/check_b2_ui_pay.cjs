@@ -132,6 +132,16 @@ test("take back the bank file: the reason is posted, then the page says it waits
   assert.equal(warn.textContent, "taking back the file of RUN-1 is already waiting for approval");
 });
 
+test("take back the bank file: a request still waiting is shown when the page opens again, without the button", () => {
+  const { Payments } = screens();
+  const run = { id: "RUN-1", status: "file_generated", has_file: true, pending_tds_invoices: [], payments: [], file_take_back: "the IFSC was wrong" };
+  assert.doesNotMatch(Payments.runHeaderActions(Payments.runControls(run, { preview: false }), run).more.join(""), /cancelFile/);
+  const container = stub();
+  const slot = container.querySelector("[data-run-notice]");
+  Payments.wireRun(container, run, container.querySelector("#runNote"), () => {});
+  assert.match(slot.innerHTML, /Waiting for a second person's approval[\s\S]*the IFSC was wrong/);
+});
+
 // ---- 3. cooling-off of a changed bank account ------------------------------------------------------------------------
 
 const flagged = (extra = {}) => ({ account: "****6789", checked: false, checked_by: null, checked_by_name: null, reason: null, wait_days: 3,
