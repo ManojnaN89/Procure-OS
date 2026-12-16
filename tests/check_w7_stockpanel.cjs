@@ -28,3 +28,15 @@ test("the toast lists only what happened", () => {
   assert.equal(v.replenishWords([made("PR-1", "approved"), made("PR-2", "submitted"), made("PR-3", null, "why")], false),
     "1 approved automatically · 1 waiting for approval · 1 request left as drafts");
 });
+
+test("a typed request held as a possible repeat says who decides it, and a declined one says so", () => {
+  const { world } = require("./ops_support.cjs");
+  const v = load("views/requisitions.js", "RequisitionsView", { Notifications: { subscribe() {} }, UI: world().UI, formatQty: String });
+  const row = (review) => v.materialRow({ no: "MR-1", status: "open", lines: [], review });
+  const held = row({ state: "held", decider: "Vikram Joshi" });
+  assert.deepEqual([held.stage, held.status_word], ["need_review", "Waiting for approval"]);
+  assert.match(held.next, /Vikram Joshi.* to check it is not a repeat/);
+  const declined = row({ state: "declined", decider: null });
+  assert.deepEqual([declined.stage, declined.status_word, declined.next], ["declined", "Declined", "View activity"]);
+  assert.equal(row(null).stage, "store_check");
+});

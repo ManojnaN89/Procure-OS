@@ -731,6 +731,46 @@ def held_reason(db: Session, rows: list[dict[str, Any]]) -> str:
     return " ".join(notes) or "It needs a person to review it."
 
 
+# once the need has its purchase request, that request (submitted by its requester) is what waits, not the need
+UNBOUGHT = "not exists (select 1 from autopilot_demand_link k where k.demand_id = d.id and k.document_type = 'request')"
+
+
+def person_reviews(db: Session) -> list[dict[str, Any]]:
+    """The typed needs a person must allow or decline (`decide`), one per request: its open task, why, what it repeats."""
+    groups: dict[str, dict[str, Any]] = {}
+    for raw in db.execute(
+        text(f"""
+            select d.id, d.source_ref, d.source_revision, d.intake_group_id, t.id as task_id, t.assignee, t.created_at,
+                t.case_key, r.engine_figures from autopilot_demand_line d
+            join task t on t.id = d.task_id and t.status in ('open', 'overdue')
+            left join recommendation r on r.id = d.recommendation_id
+            where d.status = 'held' and d.source_kind = any(:personal) and {UNBOUGHT} order by d.id
+        """),  # noqa: S608 - fixed clause
+        {"personal": list(PERSONAL)},
+    ).mappings():
+        figures = raw["engine_figures"] or {}
+        group = groups.setdefault(str(raw["intake_group_id"] or raw["id"]), {**raw, "flags": [], "repeats": []})
+        group["flags"] += [f for f in figures.get("flags", []) if f not in group["flags"]]
+        found = [m["request_no"] for m in (figures.get("figures") or {}).get("duplicates", [])]
+        group["repeats"] += [no for no in dict.fromkeys(found) if no not in group["repeats"]]
+    return list(groups.values())
+
+
+def review_state(db: Session, mr_nos: list[str]) -> dict[str, dict[str, str | None]]:
+    """For material needs held for a person or declined by one: which, and who decides."""
+    rows = db.execute(
+        text(f"""
+            select distinct on (d.source_ref) d.source_ref, d.status, t.assignee from autopilot_demand_line d
+            left join task t on t.id = d.task_id
+            where d.source_ref = any(:nos) and d.source_kind = any(:personal) and d.status in ('held', 'declined')
+                and {UNBOUGHT}
+            order by d.source_ref, d.id
+        """),  # noqa: S608 - fixed clause
+        {"nos": mr_nos, "personal": list(PERSONAL)},
+    ).mappings()
+    return {r["source_ref"]: {"state": r["status"], "decider": _person_name(db, r["assignee"])} for r in rows}
+
+
 def request_hold(db: Session, request_no: str) -> str | None:
     """The reason a draft request's demand is held for a person, or None when nothing holds it."""
     held = [

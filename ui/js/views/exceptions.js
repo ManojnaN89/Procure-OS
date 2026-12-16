@@ -537,7 +537,10 @@ const ExceptionsView = {
     const canAct = row.mine && task && !result && !stop;
     const rerun = row.kind === "proposal" && row.mine && !result && /^Fix the cause, then retry/.test(row.next_step);
     const retryStop = stop && row.mine && !result && c.retry_log_id != null;
-    const actions = canAct || rerun || retryStop ? [
+    const review = stop && row.mine && !result && c.need_id != null; // a typed request held as a possible repeat
+    const actions = canAct || rerun || retryStop || review ? [
+      review && button("allow", "Allow request", true),
+      review && button("decline", "Decline"),
       rerun && button("rerun", "Retry", true),
       retryStop && button("retry", "Retry the stop", true),
       canAct && retry && button("requeue", "Run again", true),
@@ -592,7 +595,7 @@ const ExceptionsView = {
       const button = event.target.closest("[data-case-action]");
       if (!button) return;
       const action = button.dataset.caseAction;
-      if (["reassign", "close", "email", "retry"].includes(action)) {
+      if (["reassign", "close", "email", "retry", "allow", "decline"].includes(action)) {
         await this.caseForm(button, row);
         return;
       }
@@ -682,6 +685,7 @@ const ExceptionsView = {
     const reassign = action === "reassign";
     const email = action === "email";
     const retry = action === "retry";
+    const review = { allow: "Allow request", decline: "Decline" }[action];
     let candidates = [];
     if (reassign) {
       button.disabled = true;
@@ -708,15 +712,15 @@ const ExceptionsView = {
       expedited: "Supplier asked to deliver earlier", not_possible: "Earlier delivery unavailable", returned_to_stock: "Returned to stock",
       kept_for_production: "Kept for production", accepted_late: "Accepted late", bought_elsewhere: "Bought elsewhere",
     };
-    const label = reassign ? "Reassign" : retry ? "Retry the stop" : "Close case";
+    const label = review || (reassign ? "Reassign" : retry ? "Retry the stop" : "Close case");
     const options = (row.case.note_needed || []).map((key) => words[key] || key.replaceAll("_", " ").toLowerCase());
     const fields = reassign ? `<label>Person<select name="person" id="excTo">${candidates.map((person) =>
-      `<option value="${this.esc(person.user_id)}">${this.esc(person.name)}</option>`).join("")}</select></label>` : email || retry ? "" :
+      `<option value="${this.esc(person.user_id)}">${this.esc(person.name)}</option>`).join("")}</select></label>` : email || retry || review ? "" :
       `<label><span id="excOutcomeLabel">Outcome</span><select name="outcome" id="excOutcome" aria-labelledby="excOutcomeLabel">${row.case.outcomes.map((key) =>
         `<option value="${this.esc(key)}">${this.esc(words[key] || key.replaceAll("_", " "))}</option>`).join("")}</select></label>`;
     host.innerHTML = UI.formSection(label, `<form id="excActionForm" class="form-grid">
-      ${fields}<label>${reassign ? "Reason" : email ? "How was the email handled?" : retry ? "Reason for the retry" : "Note"}
-        <input name="note" id="excNote"${reassign || email || retry ? " required" : ""}></label>
+      ${fields}<label>${reassign || review ? "Reason" : email ? "How was the email handled?" : retry ? "Reason for the retry" : "Note"}
+        <input name="note" id="excNote"${reassign || email || retry || review ? " required" : ""}></label>
       ${options.length ? `<small>Note required for ${this.esc(options.join(", "))}.</small>` : ""}
       <div class="u-danger u-text-sm" role="status"></div></form>`);
     original.hidden = true;
@@ -737,24 +741,27 @@ const ExceptionsView = {
       event.preventDefault();
       const note = form.elements.note.value.trim();
       const outcome = email ? "handled_otherwise" : form.elements.outcome?.value;
-      const required = reassign || email || retry || (row.case.note_needed || []).includes(outcome);
+      const required = reassign || email || retry || review || (row.case.note_needed || []).includes(outcome);
       UI.fieldError(form.elements.note, required && !note ? "Add a short explanation." : "");
       if (required && !note) {
         form.elements.note.focus();
         return;
       }
-      const url = retry ? `/api/autopilot/stops/${task}/retry` : reassign ? `/api/cases/${task}/reassign` :
+      const url = review ? `/api/demand-lines/${encodeURIComponent(row.case.need_id)}/need-decision` : retry ? `/api/autopilot/stops/${task}/retry` : reassign ? `/api/cases/${task}/reassign` :
         email ? `/api/cases/${task}/close` : row.case.close_url || `/api/demand/cases/${task}/close`;
       const to = form.elements.person;
       const done = await this.send(controls.querySelector('[type="submit"]'), url,
-        retry ? { log_id: row.case.retry_log_id, reason: note } :
+        review ? { revision: row.case.revision, decision: action === "allow" ? "confirm" : "decline", reason: note } :
+          retry ? { log_id: row.case.retry_log_id, reason: note } :
           reassign ? { to: to.value, reason: note } : { outcome, note });
       if (!done.ok) {
         form.querySelector("[role=status]").textContent = done.detail || "The case could not be updated. Try again.";
         return;
       }
       const owner = to?.selectedOptions[0]?.textContent;
-      await this.finish(controls, row, retry ? {
+      await this.finish(controls, row, review ? {
+        status: "Resolved", message: action === "allow" ? "The request goes on to the store's stock check." : "The request is declined.",
+      } : retry ? {
         status: "Queued", message: "The Autopilot will try this step again.",
       } : reassign ? {
         status: "Reassigned", owner, due: done.data?.due_at, message: `Assigned to ${owner}.`,

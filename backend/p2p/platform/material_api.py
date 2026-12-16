@@ -12,7 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.agents import planning
-from p2p.approvals.workflow import org_code_of
+from p2p.approvals.workflow import name_of, org_code_of
 from p2p.formulas import quantities as input_rules
 from p2p.formulas.calendar import business_today
 from p2p.formulas.money import format_inr, format_qty
@@ -140,8 +140,9 @@ def my_material_requests(db: Db, ctx: Requester, worklist: bool = False) -> dict
             )
     if worklist:
         summaries = _purchase_work(db, ctx.user_id, list(requests))
+        reviews = demand_list.review_state(db, list(requests))
         for no, entry in requests.items():
-            entry.update(summaries[no])
+            entry.update(summaries[no], review=reviews.get(no), requester_name=name_of(db, me))
     return {"requests": list(requests.values())}
 
 
@@ -235,7 +236,8 @@ def my_material_request(no: str, db: Db, ctx: Requester) -> dict[str, Any]:
     for line in shown["lines"]:
         for part in line["supply"]:
             part.pop("supplier", None)
-    return {**shown, **dict(mine), **_purchase_work(db, ctx.user_id, [no])[no]}
+    review = demand_list.review_state(db, [no]).get(no)
+    return {**shown, **dict(mine), **_purchase_work(db, ctx.user_id, [no])[no], "review": review}
 
 
 @router.post("/make")

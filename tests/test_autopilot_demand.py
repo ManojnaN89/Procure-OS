@@ -14,7 +14,7 @@ from test_sourcing import _headers, _request, db  # noqa: F401 - fixture
 
 from p2p.agents import autopilot, recommendations
 from p2p.main import app as main_app
-from p2p.platform import audit, autopilot_demand_api, routing, ui_api, users
+from p2p.platform import audit, autopilot_demand_api, exceptions, routing, ui_api, users
 from p2p.requests import demand_list
 
 D = Decimal
@@ -291,3 +291,17 @@ def test_material_only_form_records_demand_and_waits_for_the_manager(
     )
     assert forbidden.status_code == 403
     assert forbidden.json()["detail"] == "This demand decision belongs to Priya Manager."  # names the reviewer
+
+    # And the manager's Exceptions screen carries it as a request to decide, with what the decision needs
+    (case,) = exceptions._need_reviews(shop)
+    (mr_no,) = draft.json()["material_request_nos"]
+    assert (case.title, case.action_label, case.ref) == ("Request to check", "Decide", mr_no)
+    assert case.case == {"need_id": demand["id"], "revision": demand["revision"]}
+    assert demand_list.review_state(shop, [mr_no]) == {mr_no: {"state": "held", "decider": "Priya Manager"}}
+    # When the manager declines it, then it leaves the list and its requester reads that it was declined
+    manager = shop.execute(text("select assignee from task where id = :i"), {"i": submitted.json()["task_id"]}).scalar_one()
+    app.dependency_overrides[routing.tenant_context] = lambda: routing.TenantContext(slug, manager, "Manager")
+    declined = client.post(f"{target}/need-decision", json={**case.case, "decision": "decline", "reason": "Repeat"})
+    assert declined.status_code == 200, declined.text
+    assert list(exceptions._need_reviews(shop)) == []
+    assert demand_list.review_state(shop, [mr_no])[mr_no]["state"] == "declined"

@@ -19,6 +19,7 @@ from urllib.parse import quote, urlencode
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from p2p.ai_steps import need_check_note
 from p2p.approvals import budget_periods
 from p2p.approvals.workflow import name_of, org_code_of
 from p2p.formulas import matching
@@ -35,7 +36,7 @@ from p2p.orders.workflow import NO_APPROVER
 from p2p.platform import alerts, permissions, settings
 from p2p.platform.rows import rows as _rows
 from p2p.receiving import goods, services, unordered
-from p2p.requests import demand_cases, shortage_cases, supply_cases
+from p2p.requests import demand_cases, demand_list, shortage_cases, supply_cases
 
 KINDS: dict[str, str] = {
     "invoice": "Invoices blocked",
@@ -789,6 +790,29 @@ def _stop_fix(code: str | None) -> tuple[str | None, str | None, str | None]:
     return ADD_BUDGET if code == "no_budget" else (None, None, None)
 
 
+def _need_reviews(db: Session) -> Iterator[Stuck]:
+    """A typed request the need check or the Autopilot holds (it may repeat an open one): the requester's manager
+    allows it or declines it, with a reason."""
+    for r in demand_list.person_reviews(db):
+        who = int(r["assignee"])
+        code = org_code_of(db, who)
+        repeats, more = r["repeats"][:3], len(r["repeats"]) - 3
+        said = f"May repeat {', '.join(repeats)}" + (f" and {more} more" if more > 0 else "") if repeats else ""
+        others = (
+            need_check_note.template([f for f in r["flags"] if f != "duplicate"])
+            if set(r["flags"]) - {"duplicate"}
+            else ""
+        )
+        yield Stuck(
+            "autopilot_stop", str(r["source_ref"]), "#/exceptions", ". ".join(filter(None, [said, others])) or "Needs a person",
+            f"Manager: {name_of(db, code)}" if code else "Manager", "Allow the request or decline it",
+            _day(r["created_at"]), act="request.approve", people=frozenset({code}) if code else frozenset(),
+            see=("request.approve",), task_id=r["task_id"], case_key=str(r["case_key"] or ""), check=partial(_is, who),
+            case={"need_id": r["id"], "revision": r["source_revision"]}, title="Request to check",
+            record_no=str(r["source_ref"]), action_label="Decide",
+        )  # fmt: skip
+
+
 def _is(owner: int, user_id: int) -> bool:
     return user_id == owner
 
@@ -808,7 +832,10 @@ def _autopilot_stops(db: Session) -> Iterator[Stuck]:
         "and decision = 'stop' order by id desc limit 1) l on true "
         "where t.kind = 'autopilot_stop' and t.status in ('open', 'overdue') order by t.id",
     )
+    reviews = {r["task_id"] for r in demand_list.person_reviews(db)}  # decided as a request to check
     for r in rows:
+        if r["id"] in reviews:
+            continue
         p, who = r["payload"] or {}, int(r["assignee"])
         code, subject = org_code_of(db, who), p.get("subject") or {}
         action, ref = str(p.get("action") or ""), str(subject.get("ref") or r["id"])
@@ -1154,6 +1181,7 @@ def collect(db: Session, today: date, calendar: BusinessCalendar) -> list[Stuck]
         *_late_supply(db),
         *_ai_handover(db),
         *_autopilot_stops(db),
+        *_need_reviews(db),
         *_email_failed(db),
         *_held_stock(db),
         *_job_failed(db),

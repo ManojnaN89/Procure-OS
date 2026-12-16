@@ -182,18 +182,20 @@ const RequisitionsView = {
     const ready = r.ready_to_issue ?? r.lines?.some((line) => line.reserved_qty && line.reserved_qty !== "0");
     const buying = r.order_status ? { stage: "order", status: r.order_status, order_due: r.order_due } : purchase;
     const checkOutcome = { sent_back: "Planner to review the stock check", rejected: "Stock check rejected" }[r.store_check_status];
-    const stage = terminal ? r.status : checkOutcome ? "store_check" : buying ? this.stageOf(buying) :
+    const held = !terminal && r.review?.state === "held", declined = !terminal && r.review?.state === "declined";
+    const stage = terminal ? r.status : held ? "need_review" : declined ? "declined" : checkOutcome ? "store_check" : buying ? this.stageOf(buying) :
       ready ? "store_issue" : checked ? "stock_review" : "store_check";
     const storeNext = { store_issue: "Store team to issue stock", stock_review: "Store team to review uncovered items",
       store_check: "Store team to check stock" };
-    const next = ready && ["received", "closed"].includes(r.order_status) ? storeNext.store_issue
+    const next = held ? `${r.review.decider ? UI.you(r.review.decider) : "Manager"} to check it is not a repeat` : ready && ["received", "closed"].includes(r.order_status) ? storeNext.store_issue
       : buying ? this.nextStep(buying) : storeNext[stage];
     return {
       ...r, id, mine: true, material: true,
       title: (r.lines || []).map((l) => `${l.item_name} · ${this.quantity(l.qty ?? l.entered_qty ?? l.need_qty, l.entered_uom || l.uom)}`).join(", "),
       stage,
       purchase_status: terminal ? "" : buying?.status,
-      next: terminal ? "View activity" : checkOutcome || next,
+      ...(held || declined ? { status_word: held ? "Waiting for approval" : "Declined" } : {}),
+      next: terminal || declined ? "View activity" : checkOutcome || next,
     };
   },
 
@@ -599,6 +601,7 @@ const RequisitionsView = {
     request: "Request", approval: "Approval", sourcing: "Sourcing", quotation: "Quotations",
     order: "Purchase order", ended: "Closed", store_check: "Stock check", store_issue: "Stock issue",
     stock_review: "Stock review", issued: "Stock issued", cancelled: "Cancelled",
+    need_review: "Waiting for approval", declined: "Declined",
   },
 
   stageOf(r) {
@@ -2579,7 +2582,7 @@ const RequisitionsView = {
 
   materialFacets(r) {
     const row = this.materialRow(r);
-    const owner = r.purchases?.find((p) => p.status === "submitted")?.waiting_for || ({
+    const owner = (row.stage === "need_review" && r.review.decider) || r.purchases?.find((p) => p.status === "submitted")?.waiting_for || ({
       store_issue: "Store team", store_check: "Store team", stock_review: "Store team",
       sourcing: "Buyer", quotation: "Buyer", order: "Buyer", approval: "Approver", request: "Purchase request owner",
     })[row.stage] || r.requester_name;
