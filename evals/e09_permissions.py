@@ -11,11 +11,11 @@ REQUIREMENT = "Rule 7 and the plan: requester, buyer, approver and administrator
 ROLES = ["Admin", "Requester", "Buyer", "Approver", "Store", "Quality", "AP", "Finance"]
 
 # The company is Apex, whose profile (`role_permissions`, `role_templates` in company.yaml; the four-role roster) gives the
-# Buyer the request and order approvals of its own band and Finance the AP desk, goods receipt and the supplier document check.
+# Buyer the request and order approvals of its own band and Finance the AP desk and the supplier document check (it receives no goods: owner, 16 Dec).
 BUYER_ASKS = {"Requester", "Buyer"}  # request.create
 BUYER_DECIDES = {"Approver", "Buyer"}  # request.approve and po.approve
 AP_DESK = {"AP", "Finance"}  # Finance holds the AP duties (role template AP)
-GOODS_DESK = {"Store", "Finance"}  # grn.create is Finance's too
+GOODS_DESK = {"Store"}  # grn.create: Finance holds none (owner, 16 Dec)
 # A request's submit is gated by the requests screen; "the owner or a buyer" is checked on the record, so an unknown number
 # answers 404 to every role that sees requests.
 SEES_REQUESTS = {"Admin", "Requester", "Buyer", "Approver", "Store", "Quality"}
@@ -141,14 +141,14 @@ READERS = {
     # the screen is refused, not served the company's data.
     "/api/rfqs": {"Admin", "Buyer", "Approver"},
     "/api/purchase-orders": {"Admin", "Buyer", "Approver", "Store", "AP", "Finance"},
-    "/api/receipts": {"Admin", "Buyer", "Store", "Quality", "Finance"},  # Finance books goods too (grn.create)
+    "/api/receipts": {"Admin", "Buyer", "Store", "Quality"},
     "/api/control-tower": {"Admin", "Buyer", "Approver", "Finance"},
     "/api/kpis": {"Admin", "Buyer", "Approver", "Finance"},
-    "/api/receiving/waiting": {"Admin", "Buyer", "Store", "Quality", "Finance"},
+    "/api/receiving/waiting": {"Admin", "Buyer", "Store", "Quality"},
     "/api/vendors": {"Admin", "Buyer", "Approver", "AP", "Finance"},
     "/api/trail": {"Admin", "Approver", "Finance", "Buyer"},  # the trail card is on the Buyer's request, RFQ and order pages
     "/api/requisitions": {"Admin", "Requester", "Buyer", "Approver", "Store", "Quality"},
-    "/api/inventory": {"Admin", "Requester", "Buyer", "Approver", "Store", "Quality", "Finance"},
+    "/api/inventory": {"Admin", "Requester", "Buyer", "Approver", "Store", "Quality"},  # Finance read it only through grn.create
     "/api/export/requests": {"Admin", "Requester", "Buyer", "Approver", "Store", "Quality"},
 }
 

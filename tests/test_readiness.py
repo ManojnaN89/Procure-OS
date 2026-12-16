@@ -13,7 +13,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.main import app
-from p2p.platform import demo, readiness, routing, tenants, users
+from p2p.platform import demo, permissions, readiness, routing, tenants, users
 from p2p.platform.tokens import create_access_token
 
 client = TestClient(app)
@@ -124,6 +124,24 @@ def test_operations_alone_may_inspect_what_it_receives_only_with_the_receiver_ma
         db.rollback()
     assert not any("(SEP-16)" in p for p in on), on
     assert any("could not get an inspection decided done (SEP-16)" in p for p in off), off
+
+
+def test_the_apex_finance_login_cannot_receive_goods_by_any_role(apex: str) -> None:
+    """Owner, 16 Dec: Finance pays and checks suppliers; it holds no `grn.create` by a role, a template or a grant."""
+    with Session(routing.engine_for(apex)) as db:
+        finance = users.user_id_by_email(apex, "finance@apexpumps.example")
+        operations = users.user_id_by_email(apex, "operations@apexpumps.example")
+        assert finance and operations
+        held = db.execute(
+            text(
+                "select distinct ur.role from user_role ur join role_permission rp on rp.role = ur.role "
+                "where ur.user_id = :u and rp.action = 'grn.create'"
+            ),
+            {"u": finance},
+        ).all()
+        assert held == []
+        assert not permissions.can_anywhere(db, finance, "grn.create")
+        assert permissions.can_anywhere(db, operations, "grn.create")  # the store still receives
 
 
 def test_a_maker_who_is_their_own_only_checker_fails_separation(apex: str) -> None:
