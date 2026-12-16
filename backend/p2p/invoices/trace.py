@@ -19,6 +19,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.formulas.words import count
+from p2p.invoices import runs as payment_runs
 
 D = Decimal
 # what a number can be, and where to look for it (the first table that has it wins)
@@ -191,13 +192,22 @@ def chain(db: Session, no: str) -> dict[str, Any] | None:
     runs = {r["run_no"] for r in items["payment"]}
     if kind == "payment_run":
         runs.add(no)
+    run_rows = _rows(
+        db,
+        "select no, run_date, status, total, approved_by, proposed_by from payment_run where no = any(:r) order by no",
+        r=list(runs),
+    )
+    shown = payment_runs.shown_status(db, {r["no"]: r["status"] for r in run_rows})
     items["payment_run"] = [
-        _item(r["no"], r["run_date"], r["status"], amount=r["total"], who=who(r["approved_by"] or r["proposed_by"]))
-        for r in _rows(
-            db,
-            "select no, run_date, status, total, approved_by, proposed_by from payment_run where no = any(:r) order by no",
-            r=list(runs),
-        )
+        _item(
+            r["no"],
+            r["run_date"],
+            shown.get(r["no"], {}).get("status", r["status"]),
+            amount=r["total"],
+            who=who(r["approved_by"] or r["proposed_by"]),
+            detail=shown.get(r["no"], {}).get("note", ""),
+        )  # fmt: skip
+        for r in run_rows
     ]
     return {
         "document": no,

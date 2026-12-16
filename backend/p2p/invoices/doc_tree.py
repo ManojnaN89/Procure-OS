@@ -51,7 +51,7 @@ PAYMENT_WORDS = {
     "proposed": "Waiting for approval", "approved": "Approved", "file_generated": "Bank file made", "paid": "Paid",
     "cancelled": "Cancelled", "planned": "Planned", "ready_for_file": "Awaiting bank file", "in_file": "In the bank file",
     "recorded": "Recorded, waiting for the bank", "settled": "Paid", "failed": "Returned by the bank",
-    "reversed": "Reversed", "rejected": "Rejected",
+    "reversed": "Reversed", "rejected": "Rejected", "part_paid": "Part paid", "returned": "Payment returned",
 }  # fmt: skip
 
 

@@ -287,3 +287,19 @@ def bank_return_reason(reason: str) -> str:
     if label is None or detail.casefold().endswith(label.casefold()):
         return f"{detail.rstrip('.')}{trailing[2]}"
     return f"{detail.rstrip('.')}. {label}{trailing[2]}"
+
+
+def run_shown(status: str, tally: dict[str, int]) -> tuple[str, str] | None:
+    """What a payment run reads as when some of its payments came back: (word key, counts in words), else None.
+    The stored status stays what it is; this is derived from the run's payments wherever the run is read."""
+    total = sum(tally.values())
+    reversed_, returned, settled = tally.get("reversed", 0), tally.get("failed", 0), tally.get("settled", 0)
+    if status not in ("paid", "file_generated") or not (reversed_ or returned):
+        return None
+    back = [f"{n} {word}" for n, word in ((reversed_, "reversed"), (returned, "returned")) if n]
+    if status == "file_generated":
+        waiting = total - settled - reversed_ - returned
+        return "returned", ", ".join([*back, f"{waiting} waiting for the bank"] if waiting else back)
+    if not settled:
+        return "reversed", ", ".join(back)
+    return "part_paid", ", ".join([f"{settled} of {total} paid", *back])

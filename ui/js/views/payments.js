@@ -20,13 +20,13 @@ const PaymentsView = {
     proposed: "Waiting for approval", approved: "Approved", file_generated: "In the bank file", paid: "Paid",
     cancelled: "Cancelled", planned: "Planned", ready_for_file: "Awaiting bank file",
     in_file: "In the bank file", recorded: "Sent to bank",
-    settled: "Paid", failed: "Returned by the bank", reversed: "Reversed",
+    settled: "Paid", failed: "Returned by the bank", reversed: "Reversed", part_paid: "Part paid", returned: "Payment returned",
     requested: "Requested", in_run: "In a payment run", recovering: "Recovering", recovered: "Recovered",
     used: "Used", rejected: "Rejected",
   },
   TONE: {
     proposed: "waiting", approved: "done", file_generated: "info", paid: "done", cancelled: "draft",
-    planned: "waiting", ready_for_file: "waiting", in_file: "info", recorded: "waiting", settled: "done", failed: "blocked", reversed: "draft",
+    planned: "waiting", ready_for_file: "waiting", in_file: "info", recorded: "waiting", settled: "done", failed: "blocked", reversed: "draft", part_paid: "waiting", returned: "blocked",
     requested: "waiting", in_run: "info", recovering: "waiting", recovered: "done", used: "done", rejected: "blocked",
   },
 
@@ -444,10 +444,16 @@ const PaymentsView = {
     return run.returned ?? (run.payments || []).filter((payment) => ["failed", "reversed"].includes(payment.status)).length;
   },
 
+  /** The word comes from the API (`shown`: derived from the run's payments); the counts go under it. */
   runStatus(run) {
     if (run.awaiting_review) return UI.pill("Waiting for Finance review", "waiting");
+    if (run.shown) return this.status(run.shown.status);
     return this.returnedCount(run) && ["file_generated", "paid"].includes(run.status)
       ? UI.pill("Payment returned", "blocked") : this.status(run.status);
+  },
+
+  runStatusNote(run) {
+    return run.shown?.note ? `<div class="cell-muted">${this.esc(run.shown.note)}</div>` : "";
   },
 
   async listRuns(filter = "") {
@@ -503,7 +509,7 @@ const PaymentsView = {
             cells: { run: UI.recordButton(row.id) + `<div class="cell-muted">${row.approved_at ? "Approved " + UI.date(row.approved_at)
                 : row.created_at ? (row.automatic ? "Proposed automatically " : "Proposed ") + UI.date(row.created_at) : ""}</div>`,
               date: UI.date(row.run_date), payments: this.esc(row.payments ?? "—"),
-              total: UI.wholeMoney(row.total), status: this.runStatus(row) + (["proposed", "approved", "file_generated"].includes(row.status)
+              total: UI.wholeMoney(row.total), status: this.runStatus(row) + this.runStatusNote(row) + (["proposed", "approved", "file_generated"].includes(row.status)
                 ? `<div class="cell-muted">${this.esc(this.runNext(row.status, row.next_approver || owners.get(row.id), row.awaiting_review, this.returnedCount(row)))}</div>` : "")
                 + (row.status === "file_generated" ? `<div class="cell-muted">${row.bank_matched} of ${row.payments} in the bank statement</div>` : ""),
               actions: this.canPropose() && row.status === "approved"
@@ -1409,7 +1415,7 @@ const PaymentsView = {
       ${UI.objectHeader({
         title: "Payment run", number: id, status: this.runStatus(run), actions: controls.actions,
         amount: UI.wholeMoney(run.total), owner: this.runOwner(run), nextStep: this.runNext(run.status, this.pendingApprover(run), run.awaiting_review, this.returnedCount(run)),
-        facets: [["Run date", UI.date(run.run_date)]],
+        facets: [["Run date", UI.date(run.run_date)], ...(run.shown?.note ? [["Payments", run.shown.note]] : [])],
       })}
       ${this.runStage(run)}
       ${this.runTaxHold(run)}
