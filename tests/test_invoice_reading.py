@@ -26,6 +26,7 @@ from p2p.ai_steps.evidence import numbers_in
 from p2p.ai_steps.gateway import Gateway
 from p2p.ai_steps.invoice_reading import InvoiceReading, ReadLine
 from p2p.formulas import charge_rows
+from p2p.formulas.gstin import gstin_check_char
 from p2p.invoices import einvoice, notes, reading
 from p2p.invoices import service as invoices
 from p2p.main import app
@@ -764,6 +765,114 @@ def test_a_duplicate_of_an_invoice_on_file_is_caught_when_the_second_draft_is_co
     two = reading.confirm_draft(ledger, again, 1, as_of=TODAY)
 
     assert one.status == "approved" and two.status == "cancelled" and two.duplicate_of == one.no
+
+
+def test_a_draft_says_before_confirm_that_its_number_is_already_on_file(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
+    po_no, _ = _goods(ledger)
+    spec = _spec(po_no)
+    first = _read(ledger, docs.make(spec, qr=True), _gateway("{}")[0])
+    again = _read(
+        ledger,
+        docs.pdf([*docs.text_lines(spec), "DUPLICATE COPY"], docs.qr_array(docs.qr_text(spec))),
+        _gateway("{}")[0],
+    )
+    assert reading.draft_warnings(ledger, _draft(ledger, again)) == []
+
+    one = reading.confirm_draft(ledger, first, 1, as_of=TODAY)
+
+    assert reading.draft_warnings(ledger, _draft(ledger, again)) == [
+        f"The same invoice number is already on file as {one.no}"
+    ]
+    assert reading.draft_warnings(ledger, _draft(ledger, first)) == []  # applied: nothing left to warn about
+
+
+def _buyer_gstin_of(db: Session, draft_id: int, gstin: str) -> dict[str, Any]:
+    db.execute(
+        text(
+            "update invoice_draft set proposal = jsonb_set(proposal, '{buyer_gstin}', to_jsonb(cast(:g as text))) where id = :i"
+        ),
+        {"g": gstin, "i": draft_id},
+    )
+    return _draft(db, draft_id)
+
+
+def test_a_draft_says_before_confirm_that_the_buyer_gstin_is_malformed_or_not_the_orders(
+    ledger: Session,
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    po_no, _ = _goods(ledger)
+    draft_id = _read(ledger, docs.make(_spec(po_no)), _gateway(_says(_spec(po_no)))[0])
+    assert reading.draft_warnings(ledger, _draft(ledger, draft_id)) == []
+
+    bad = _buyer_gstin_of(ledger, draft_id, "27APXCA0000P1ZZ")  # the check character is wrong
+    assert reading.draft_warnings(ledger, bad) == ["27APXCA0000P1ZZ is not a valid GSTIN"]
+    with pytest.raises(invoices.InvoiceInputError, match="27APXCA0000P1ZZ is not a valid GSTIN"):
+        reading.confirm_draft(ledger, draft_id, 1, as_of=TODAY)  # the words are Confirm's own
+
+    other = "24" + S1_GSTIN[2:14]
+    other += gstin_check_char(other)
+    elsewhere = _buyer_gstin_of(ledger, draft_id, other)
+    [words] = reading.draft_warnings(ledger, elsewhere)
+    assert other in words and "the order was placed with" in words
+
+
+def test_a_draft_dismissed_or_applied_has_no_warnings_and_the_api_sends_them_with_the_draft(
+    ledger: Session,
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    po_no, logins = _goods(ledger)
+    draft_id = _read(ledger, docs.make(_spec(po_no)), _gateway(_says(_spec(po_no)))[0])
+    _buyer_gstin_of(ledger, draft_id, "27APXCA0000P1ZZ")
+    ledger.commit()
+    slug, sfx = ledger.info["slug"], ledger.info["sfx"]
+    ap = users.create_user(slug, f"apw{sfx}@x.example", PASSWORD, "An AP", "AP")
+
+    body = client.get(f"/api/invoice-drafts/{draft_id}", headers=_headers(slug, ap, "AP")).json()
+
+    assert body["warnings"] == ["27APXCA0000P1ZZ is not a valid GSTIN"]
+    reading.dismiss_draft(ledger, draft_id, 1)
+    assert reading.draft_warnings(ledger, _draft(ledger, draft_id)) == []
+
+
+def test_an_order_printed_that_is_not_an_open_order_of_the_supplier_is_noted_with_the_order_used(
+    ledger: Session,
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    po_no, _ = _goods(ledger)
+    spec = _spec("PO-ZZ-1")
+
+    draft = _draft(ledger, _read(ledger, docs.make(spec), _gateway(_says(spec))[0]))
+
+    assert draft["proposal"]["lines"][0]["po_no"] == po_no  # matched by item, as before
+    assert draft["assumptions"] == [
+        f"The invoice prints order PO-ZZ-1, not an order that is open for S1; its lines were matched to {po_no} by item"
+    ]
+
+
+def test_an_order_printed_that_belongs_to_another_supplier_is_named_as_that(
+    ledger: Session,
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    po_no, _ = _goods(ledger)
+    ledger.execute(text("create temp table other_po as select * from po where no = :n"), {"n": po_no})
+    ledger.execute(text("update other_po set no = 'PO-ZZ-2', supplier_code = 'S2', portal_id = 987654321"))
+    ledger.execute(text("insert into po overriding system value select * from other_po"))
+    spec = _spec("PO-ZZ-2")
+
+    draft = _draft(ledger, _read(ledger, docs.make(spec), _gateway(_says(spec))[0]))
+
+    assert draft["assumptions"] == [
+        f"The invoice prints order PO-ZZ-2, an order of S2, not of S1; its lines were matched to {po_no} by item"
+    ]
+
+
+def test_an_order_printed_that_is_the_suppliers_own_adds_no_note(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
+    po_no, _ = _goods(ledger)
+    spec = _spec(po_no)
+
+    draft = _draft(ledger, _read(ledger, docs.make(spec), _gateway(_says(spec))[0]))
+
+    assert draft["assumptions"] == []
 
 
 def test_a_dismissed_draft_cannot_be_confirmed_and_both_decisions_are_audited(ledger: Session, outbox: Outbox) -> None:  # noqa: F811

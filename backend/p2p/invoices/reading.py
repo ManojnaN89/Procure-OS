@@ -32,6 +32,7 @@ from p2p.ai_steps.quote_reading import RfqLine, match_line
 from p2p.ai_steps.runner import run_step
 from p2p.formulas import charge_rows, matching
 from p2p.formulas.calendar import IST
+from p2p.formulas.fy import financial_year
 from p2p.formulas.gst import Registration
 from p2p.formulas.money import format_inr
 from p2p.formulas.orders import charge_rate, line_amounts
@@ -748,6 +749,27 @@ def _without_charge_rows(d: Draft, lines: list[ReadLine], pool: list[Candidate],
     return keep
 
 
+def _re_pointed_orders(
+    db: Session, supplier: str, reading: InvoiceReading, pool: list[Candidate], d: Draft
+) -> list[str]:
+    """A note for each order the invoice prints that is not an open order of the supplier: its lines were matched to
+    other orders by item, and AP should see that the page and the draft say different things."""
+    used = list(dict.fromkeys(ln.po_no for ln in d.lines if ln.po_no))
+    printed = dict.fromkeys([*reading.po_numbers, *(ln.po_no for ln in reading.lines if ln.po_no)])
+    notes = []
+    for no in printed:
+        if not used or any(c.po_no == no for c in pool):
+            continue
+        owner = db.execute(text("select supplier_code from po where no = :n"), {"n": no}).scalar()
+        what = (
+            f"an order of {owner}, not of {supplier}"
+            if owner and owner != supplier
+            else "not an order that is open for " + supplier
+        )
+        notes.append(f"The invoice prints order {no}, {what}; its lines were matched to {' and '.join(used)} by item")
+    return notes
+
+
 def draft_from_reading(
     db: Session,
     supplier: str,
@@ -827,6 +849,7 @@ def draft_from_reading(
             bill_possible=d.doc_type == "invoice"
             and bool(reading.invoice_date and non_po.approved_categories(db, supplier, reading.invoice_date)),
         )  # fmt: skip
+    d.assumptions += _re_pointed_orders(db, supplier, reading, pool, d)
     if reading.ref_invoice_no and d.doc_type in ("credit_note", "debit_note"):
         d.ref_invoice_no = _ref_invoice(db, supplier, reading.ref_invoice_no)
         if d.ref_invoice_no is None:
@@ -1122,6 +1145,34 @@ def _read_charge_rate(d: dict[str, Any]) -> Decimal:
 
 
 # ---- the person's decision --------------------------------------------------------------------
+
+
+def draft_warnings(db: Session, row: dict[str, Any]) -> list[str]:
+    """What Confirm would refuse or cancel, shown on an open draft before it comes to that: a number or IRN already on
+    file, and a GSTIN that is malformed or not the one the order was placed with. Read when the draft is opened."""
+    proposal = row["proposal"] or {}
+    if row["status"] not in ("pending", "needs_person") or not proposal:
+        return []
+    out: list[str] = []
+    supplier, number, written = (
+        proposal.get("supplier_code"),
+        proposal.get("invoice_number"),
+        proposal.get("invoice_date"),
+    )
+    if supplier and number and written:
+        on = date.fromisoformat(str(written))
+        key = matching.normalize_invoice_no(str(number))
+        twin, irn_twin = invoices.twin_of(
+            db, supplier, financial_year(on), proposal.get("doc_type") or "invoice", key, proposal.get("irn")
+        )
+        if twin:
+            out.append(invoices.copy_words(twin, "number"))
+        elif irn_twin:
+            out.append(invoices.copy_words(irn_twin[0], "irn"))
+    orders = [ln["po_no"] for ln in proposal.get("lines") or [] if ln.get("po_no")]
+    if words := invoices.buyer_gstin_words(db, proposal.get("buyer_gstin"), orders):
+        out.append(words)
+    return out
 
 
 def _locked(db: Session, draft_id: int) -> dict[str, Any]:

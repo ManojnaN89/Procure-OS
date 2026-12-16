@@ -676,6 +676,18 @@ const InvoicesView = {
     return Boolean(line.po_no) && number(line.po_line_no) && number(line.qty) && number(line.unit_price);
   },
 
+  // The percentage is the assistant's own sureness: it says nothing when no line matched or the totals are missing.
+  readingNote(draft) {
+    const lines = draft.lines || [];
+    const missing = [];
+    if (!lines.length || lines.every((line) => line.unmatched)) missing.push("no line was matched to an order line");
+    const taxRead = ["taxable", "cgst", "sgst", "igst"].some((key) => draft[key] != null);
+    if (draft.total == null || (!taxRead && draft.path !== "qr")) missing.push("the totals were not all read");
+    if (missing.length) return `Check the lines and totals against the document: ${missing.join("; ")}`;
+    return draft.confidence == null ? "Reading confidence unavailable"
+      : `Reading confidence ${new Intl.NumberFormat("en-IN", { style: "percent" }).format(draft.confidence)}`;
+  },
+
   async reviewDraft(id, box, preview, { current, onDismiss }) {
     box.innerHTML = UI.skeletonRows(4, "Loading invoice fields");
     preview.innerHTML = UI.skeletonRows(4, "Loading the source document");
@@ -700,8 +712,7 @@ const InvoicesView = {
     }) : UI.card({ title: "Supplier document", body: UI.recordEmpty("No source file is attached to this draft.") });
     const readSource = draft.path === "qr" ? "Read from QR" : draft.read_by === "text" ? "Read from document text"
       : draft.path === "model" ? "Read by the assistant" : "Manual check";
-    const confidence = draft.confidence == null ? "Reading confidence unavailable"
-      : `Reading confidence ${new Intl.NumberFormat("en-IN", { style: "percent" }).format(draft.confidence)}`;
+    const confidence = this.readingNote(draft);
     const checks = draft.checks || {};
     const problems = [...new Set([...(draft.problems || []), ...Object.values(checks)])];
     const chip = (value, key, fallback) => {
@@ -755,11 +766,15 @@ const InvoicesView = {
     const taxFields = [["Taxable", "taxable", "taxable_total"], ["CGST", "cgst"], ["SGST", "sgst"], ["IGST", "igst"], ["Total", "total"]];
     const tax = UI.facts(taxFields.map(([label, key, source]) => [label,
       `${UI.money(draft[key], true)} ${chip(draft[key], source || key)}`]));
-    const warnings = problems.length ? UI.callout("warning", "Check against the document",
-      `<ul class="u-list">${problems.map((problem) => `<li>${this.esc(problem)}</li>`).join("")}</ul>`) : "";
+    const shown = [...new Set([...problems, ...(draft.warnings || [])])]; // warnings are what Enter invoice would refuse or cancel
+    const warnings = shown.length ? UI.callout("warning", "Check against the document",
+      `<ul class="u-list">${shown.map((problem) => `<li>${this.esc(problem)}</li>`).join("")}</ul>`) : "";
+    const noted = (draft.assumptions || []).length ? UI.callout("info", "Noted while reading",
+      `<ul class="u-list">${draft.assumptions.map((note) => `<li>${this.esc(note)}</li>`).join("")}</ul>`) : "";
     const checkForm = `<form id="draftReviewForm" class="u-stack">
       <p class="cell-muted u-m-0">${readSource} · ${confidence}</p>
       ${warnings}
+      ${noted}
       ${UI.tabs("draftTabs", [
         { key: "header", label: "Header", html: header },
         { key: "lines", label: "Lines", count: draft.lines?.length, html: lines },

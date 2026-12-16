@@ -294,6 +294,75 @@ def _twin_irn(db: Session, irn: str | None, excluding: str) -> tuple[str, str, d
     return (str(row[0]), str(row[1]), row[2], D(row[3])) if row else None
 
 
+def referred_invoice(db: Session, supplier: str, written: str) -> str:
+    """Our number of the invoice a note refers to, given our number or the number the supplier printed on it (when exactly
+    one live invoice of the supplier has that number)."""
+    ours = db.execute(
+        text("select no from invoice where no = :n and supplier_code = :s and type = 'invoice'"),
+        {"n": written, "s": supplier},
+    ).scalar()
+    if ours:
+        return str(ours)
+    printed = [
+        str(r[0])
+        for r in db.execute(
+            text(
+                "select no from invoice where supplier_code = :s and dedupe_key = :k and type = 'invoice' "
+                "and status <> 'cancelled' order by no"
+            ),
+            {"s": supplier, "k": rules.normalize_invoice_no(written)},
+        )
+    ]
+    if len(printed) == 1:
+        return printed[0]
+    if printed:
+        raise InvoiceError(
+            f"{written} is the number of {len(printed)} invoices of {supplier} ({', '.join(printed)}): "
+            "give our number of the one meant"
+        )
+    raise InvoiceError(
+        f"{written} is not an invoice of {supplier}: give our invoice number, or the number the supplier printed on it"
+    )
+
+
+def twin_of(
+    db: Session, supplier: str, fy: str, type_: str, key: str, irn: str | None
+) -> tuple[str | None, tuple[str, str, date, Decimal] | None]:
+    """A document already on file with the same number (in this supplier's year) or, failing that, the same IRN."""
+    twin = _live(db, supplier, fy, type_, key)
+    return twin, (_twin_irn(db, irn, "") if not twin else None)
+
+
+def copy_words(no: str, reason: str) -> str:
+    return (
+        f"The same invoice number is already on file as {no}"
+        if reason == "number"
+        else f"The same IRN is already on file as {no}"
+    )
+
+
+def gstin_words(gstin: str | None) -> str | None:
+    return f"{gstin} is not a valid GSTIN" if gstin and not is_valid_gstin(gstin) else None
+
+
+def buyer_gstin_words(db: Session, gstin: str | None, po_nos: Iterable[str]) -> str | None:
+    """What is wrong with the GSTIN an invoice is addressed to: its format, or another registration than the one the
+    orders were placed with (the match blocks that invoice)."""
+    if words := gstin_words(gstin):
+        return words
+    placed = sorted(
+        {
+            str(r[0])
+            for r in db.execute(
+                text("select buyer_gstin from po where no = any(:p) and buyer_gstin is not null"), {"p": list(po_nos)}
+            )
+        }
+    )
+    if gstin and placed and gstin.upper() not in {g.upper() for g in placed}:
+        return f"The invoice is addressed to {gstin.upper()}, but the order was placed with {' and '.join(placed)}"
+    return None
+
+
 def enter_invoice(
     db: Session, data: InvoiceIn, user_id: int, *, as_of: date | None = None, commit: bool = True
 ) -> Entered:
@@ -314,12 +383,7 @@ def enter_invoice(
         raise InvoiceError("the supplier's invoice number is needed")
     # A recovery note can be unlinked, but a supplied reference must name the supplier's invoice, not another note.
     if data.type != "invoice" and data.ref_invoice_no:
-        ref = db.execute(
-            text("select 1 from invoice where no = :n and supplier_code = :s and type = 'invoice'"),
-            {"n": data.ref_invoice_no, "s": data.supplier_code},
-        ).first()
-        if ref is None:
-            raise InvoiceError(f"{data.ref_invoice_no} is not an invoice of {data.supplier_code}")
+        data.ref_invoice_no = referred_invoice(db, data.supplier_code, data.ref_invoice_no)
     if not data.lines:
         if data.type == "invoice":
             raise InvoiceError("an invoice needs at least one line")
@@ -374,13 +438,13 @@ def enter_invoice(
         if data.reverse_charge is not None
         else any(bool(p["order_reverse_charge"]) for p in po_lines if p)
     )
-    if data.supplier_gstin and not is_valid_gstin(data.supplier_gstin):
-        raise InvoiceInputError(f"{data.supplier_gstin} is not a valid GSTIN")
+    if words := gstin_words(data.supplier_gstin):
+        raise InvoiceInputError(words)
     supplier_gstin = (data.supplier_gstin or sup["gstin"]) if (bill or data.type != "invoice") else data.supplier_gstin
-    if supplier_gstin and not is_valid_gstin(str(supplier_gstin)):
-        raise InvoiceInputError(f"{supplier_gstin} is not a valid GSTIN")
-    if data.buyer_gstin and not is_valid_gstin(data.buyer_gstin):
-        raise InvoiceInputError(f"{data.buyer_gstin} is not a valid GSTIN")
+    if words := gstin_words(str(supplier_gstin) if supplier_gstin else None):
+        raise InvoiceInputError(words)
+    if words := gstin_words(data.buyer_gstin):
+        raise InvoiceInputError(words)
 
     fy = financial_year(data.invoice_date)
     key = rules.normalize_invoice_no(data.supplier_invoice_no)
@@ -388,8 +452,7 @@ def enter_invoice(
         text("select pg_advisory_xact_lock(hashtext(:k))"),
         {"k": f"invoice|{data.supplier_code}|{fy}|{data.type}|{key}"},
     )
-    twin = _live(db, data.supplier_code, fy, data.type, key)
-    irn_twin = _twin_irn(db, data.irn, "") if not twin else None
+    twin, irn_twin = twin_of(db, data.supplier_code, fy, data.type, key, data.irn)
 
     buyer = data.buyer_gstin or (context["location_gstin"] if context else order_buyer)
     place = data.place_of_supply or (str(buyer)[:2] if buyer else None)
@@ -497,13 +560,7 @@ def enter_invoice(
         "status": "cancelled" if copy_of else "received",
         "block": "duplicate" if copy_of else "none",
         "dupo": copy_of,
-        "why": (
-            f"The same invoice number is already on file as {copy_of}"
-            if reason == "number"
-            else f"The same IRN is already on file as {copy_of}"
-            if reason == "irn"
-            else None
-        ),
+        "why": copy_words(copy_of, reason) if copy_of and reason else None,
         "suspect": earlier[0] if bill and not copy_of and earlier is not None else None,
         "ndr": data.not_duplicate_reason if bill and earlier is not None and not copy_of else None,
     }  # fmt: skip
