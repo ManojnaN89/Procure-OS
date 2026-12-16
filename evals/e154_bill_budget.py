@@ -71,11 +71,8 @@ def run(ctx) -> Outcome:
         return out
     if not b.block10_data(out, world):
         return out
-    # NPO-02 names the Manager (U07) for a fee above 50,000, and he owns CC-ADM: he would authorise each fee himself and
-    # be left out of its chain. The eval makes Operations' head (U01) the owner of CC-ADM, as the owner (planted, as data).
-    with lib.owner_session(world.slug) as owner:
-        owner.execute(text("update cost_centre set owner_user = 'U01' where code = 'CC-ADM'"))
-        owner.commit()
+    # NPO-02 names the Manager (U07) for a fee above 50,000; CC-ADM's owner is Operations' head (U01) in the Apex data,
+    # so U01 authorises each fee and the Manager approves it
     if not b.table_exists(db, "budget_use"):
         out.find("high", "the budget_use view is missing")
         return out

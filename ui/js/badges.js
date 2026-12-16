@@ -202,11 +202,13 @@ const AppConfig = {
   currencyPreset: "INR",
   launchInFocusMode: false,
   asOf: null,
+  asOfReadAt: 0,
   inputPolicy: {},
   async load() {
     try {
       const settings = await API.getSettings();
       this.asOf = settings.as_of || null;
+      this.asOfReadAt = Date.now();
       this.inputPolicy = settings;
       const preset = settings.currency_preset === "INR" ? CURRENCY_PRESETS.INR : null;
       if (preset) {
@@ -221,7 +223,55 @@ const AppConfig = {
       /* keep the defaults if settings can't be reached yet */
     }
   },
+
+  /**
+   * Read the server's business date again (the same `as_of` as at start-up) when the one held is older than India's
+   * calendar day or was read over 15 minutes ago. True when the date really changed.
+   */
+  async refreshAsOf(now = new Date()) {
+    const held = String(this.asOf || "").slice(0, 10);
+    if (held && held >= indiaDay(now) && now.getTime() - this.asOfReadAt <= AS_OF_MAX_AGE_MS) return false;
+    this.reading = this.reading || API.getSettings().finally(() => { this.reading = null; });
+    try {
+      const settings = await this.reading;
+      this.asOfReadAt = now.getTime();
+      this.inputPolicy = settings;
+      this.asOf = settings.as_of || this.asOf;
+    } catch {
+      return false; // keep the date held; the next return to the page tries again
+    }
+    return held !== String(this.asOf || "").slice(0, 10);
+  },
+
+  /** A form is being filled or a dialog is open: leave the screen alone. */
+  editing(doc) {
+    if (doc.querySelector("dialog[open], [aria-modal=true]")) return true;
+    const field = doc.activeElement;
+    return !!field && (/^(INPUT|TEXTAREA|SELECT)$/.test(field.tagName) || field.isContentEditable === true);
+  },
+
+  /** Keep the date current for a page left open: look again when the page is shown or focused, redraw only on a new day. */
+  keepFresh(redraw, { doc = document, win = window } = {}) {
+    let drawn = this.asOf; // the date the screen was last drawn for
+    const check = async () => {
+      if (doc.visibilityState === "hidden") return;
+      await this.refreshAsOf();
+      if (this.asOf !== drawn && !this.editing(doc)) {
+        drawn = this.asOf;
+        redraw();
+      }
+    };
+    doc.addEventListener("visibilitychange", check);
+    win.addEventListener("focus", check);
+  },
 };
+
+const AS_OF_MAX_AGE_MS = 15 * 60 * 1000;
+
+/** India's calendar day for an instant, as YYYY-MM-DD. */
+function indiaDay(when) {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(when);
+}
 
 const rupeeDigits = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 0 });
 
@@ -258,7 +308,7 @@ function tidyMoney(text) {
  */
 function businessToday() {
   if (AppConfig.asOf) return String(AppConfig.asOf).slice(0, 10);
-  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
+  return indiaDay(new Date());
 }
 
 /** The business date `days` from today (negative for the past), as YYYY-MM-DD, counted on the calendar. */

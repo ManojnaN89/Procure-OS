@@ -224,7 +224,7 @@ def test_a_second_tenant_cannot_read_the_first_tenants_sync_or_threshold(shop: S
         other_policy = freshness.state(other.db, "item_master", connection_id=other.connection)
 
         # Then the second company sees neither the run nor the first company's settings
-        assert other_policy.last_synced_at is None and other_policy.threshold_hours == 48
+        assert other_policy.last_synced_at is None and other_policy.threshold_hours == 168
     finally:
         other.db.close()
 

@@ -582,7 +582,7 @@ class _Chain:
                 out.append(_stage("request", "todo", detail="raised when the store confirms what is short"))
         else:
             status = str(request["status"])
-            owner = self.name(str(request["owner_code"])) or self.name(str(request["requester"]))
+            owner = self.name(request["owner_code"]) or self.name(request["requester"])
             state = (
                 "blocked"
                 if status in {"rejected", "cancelled"}
@@ -622,7 +622,7 @@ class _Chain:
                 out.append(_stage("approval", "todo", detail="after the request is submitted", href="#/requisitions"))
         else:
             status = str(request["status"])
-            approver = self.name(str(request["delegate"] or request["approver"]))
+            approver = self.name(request["delegate"] or request["approver"])
             if status in {"draft", "returned"}:
                 out.append(
                     _stage("approval", "todo", detail="not submitted yet", href=f"#/requisitions/{request['no']}")

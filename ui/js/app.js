@@ -161,6 +161,7 @@ const TopBar = {
   Notifications.init();
   TopBar.load().catch(() => {}); // the company, its places and the data's freshness, in the top bar's one line
   Router.init();
+  AppConfig.keepFresh(() => { TopBar.businessDate(); Router.handle(); }); // a page left open overnight takes the new day
   Nav.refreshServices();
 
   const rawHash = window.location.hash.replace(/^#\//, "");
