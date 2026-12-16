@@ -6,7 +6,7 @@ Start on **Dashboard** for invoice drafts, receipts without invoices and invoice
 
 1. Open **Invoices**. Use **Enter manually** for a new invoice. Check the supplier's invoice number, date, order and lines, then choose **Save and match**.
 2. For PDFs, photos or invoices already read from email, choose **Upload invoices**. Drafts appear in the **New** tab of **Invoices**. Open a draft, check it against the supplier document and choose **Enter invoice** or **Dismiss draft**.
-3. For a bill without a purchase order, choose **Enter manually** and set **Invoice basis** to **No purchase order**. Pick the category, cost centre and ledger account, attach the bill and required evidence, then choose **Enter the bill**. It goes to the cost centre owner and then through approval. Find it under **Without an order**.
+3. For a bill without a purchase order, choose **Enter manually** and set **Invoice basis** to **No purchase order**. Pick the category, cost centre and ledger account, attach the bill and required evidence, then choose **Enter the bill**. It goes to the cost centre owner and then through approval. Find it in **All**, where its order reads Without an order.
 
 ## Work a blocked invoice
 

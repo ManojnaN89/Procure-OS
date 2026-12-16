@@ -7,7 +7,7 @@ Start on **Dashboard** for the work that needs your role. Use **Exceptions** whe
 | Ask for goods or a service | Requester | **Purchase Requisitions** → **New request** |
 | Check whether stock can cover a material need | Store | **Material requests** → **Stock checks** → **Confirm and set aside** |
 | Decide a purchase request | Approver | **Approvals** → **Review**, then **Approve**; **Reject** and **Return** are under **More** |
-| Source the request and compare quotes | Buyer | **Requisitions** → **To source** → **Find suppliers**, then **RFQs & Quotations** |
+| Source the request and compare quotes | Buyer | **Purchasing** → **Requisitions**, then **Sourcing (RFQs)** |
 | Approve and send the order | Approver, buyer | **Approvals**, then **Purchase orders** → **Send** |
 | Receive goods or confirm services | Store, requester | **Expected deliveries** → **Receive goods** or **Service confirmations** → **Confirm service** |
 | Check goods awaiting inspection | Quality | **To inspect** → **Review inspection** |

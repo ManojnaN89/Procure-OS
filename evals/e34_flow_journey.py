@@ -2120,9 +2120,109 @@ def judge(d: Journey, c: Any, what: str, page: Any, area: str, *, technical: boo
 # ---- the guides, followed as a new user -----------------------------------------------------------------------
 
 
+def guide_visits(d: Journey, c: Any) -> None:
+    """The screens the guides send a person to that the journey itself never opens, opened as that person would and closed
+    again: nothing is saved, nothing is loaded (a file is only checked, which writes nothing)."""
+    from playwright.sync_api import expect
+
+    watched = (
+        "audit_event", "production_order", "demand_import", "demand_change", "material_request", "invoice", "org_user", "user_role",
+    )  # fmt: skip
+
+    def counts() -> dict[str, int]:
+        d.db.rollback()
+        found = {t: int(d.db.execute(text(f"select count(*) from {t}")).scalar_one()) for t in watched}
+        d.db.rollback()
+        return found
+
+    before = counts()
+
+    def look(page: Any) -> None:
+        # the recorder reads the screen whenever the page changes; opening a menu only restyles it, so ask it to look again
+        page.evaluate("() => document.body.append(document.createComment(''))")
+
+    with d.step("store", "opens Stock checks, opens a check to confirm and looks at Lower a quantity, then closes it") as page:
+        d.go("store", "store-check")
+        page.locator("#appContent tbody tr").get_by_role("button", name="Confirm", exact=True).first.click()
+        panel = page.locator("dialog[open]")
+        panel.get_by_role("button", name="Lower a quantity").click()
+        expect(panel.get_by_role("button", name="Save correction")).to_be_visible()
+        page.locator("#scCorrectionCancel").click()
+        expect(panel.get_by_role("button", name="Confirm and set aside")).to_be_visible()
+        page.keyboard.press("Escape")
+        expect(page.locator("dialog[open]")).to_have_count(0)
+    with d.step("store", "opens a material request from Issue: the issue form, then Cancel request under More; nothing is saved") as page:
+        d.go("store", "material-requests")
+        expect(page.locator("#appContent tbody tr").first).to_be_visible()  # the list has loaded
+        issue = page.locator("#appContent").get_by_role("link", name="Issue")
+        if issue.count():
+            issue.first.click()  # the list's next step opens the issue form
+            expect(page.locator("#mrSave")).to_have_text("Issue what is set aside")
+            page.locator("#mrBack").click()
+        else:
+            page.locator("#appContent tbody tr").first.click()
+        page.get_by_role("button", name="More").first.click()
+        look(page)
+        page.get_by_role("button", name="Cancel request").click()  # the form asks for a reason; nothing is cancelled
+        expect(page.locator("#mrWhy")).to_be_visible()
+        look(page)
+        page.locator("#mrBack").click()
+    d.db.rollback()
+    product = d.db.execute(text("select parent_item_code from bom where status = 'active' order by parent_item_code limit 1")).scalar_one()
+    d.db.rollback()
+    one_order = f"order_no,product_code,qty,need_by,reason\nPRO-GUIDE-CHECK,{product},1,2027-01-15,Checked only\n"
+    with d.step("store", "opens Demand imports, checks a file (nothing is loaded) and opens Import history") as page:
+        d.go("store", "demand")
+        expect(page.get_by_role("tab", name="Load from the ERP")).to_be_visible()
+        page.get_by_role("button", name="Continue").click()
+        page.locator("#dmFile").set_input_files({"name": "check-only.csv", "mimeType": "text/csv", "buffer": one_order.encode()})
+        page.get_by_role("button", name="Check file").click()
+        expect(page.get_by_role("button", name="Load file")).to_be_visible()  # the check is done; Load file is not pressed
+        page.get_by_role("tab", name="Import history").click()
+        expect(page.locator("#appContent")).to_contain_text("Earlier imports")
+        page.get_by_role("tab", name="Changes and cases").click()
+        expect(page.locator("#appContent")).to_contain_text(re.compile("No open cases|Next step"))
+    with d.step("ap", "opens Enter manually and sets the invoice basis to a bill with no purchase order") as page:
+        d.go("ap", "invoices")
+        page.get_by_role("link", name="Enter manually").click()
+        page.get_by_label("Invoice basis").select_option(value="non_po")
+        expect(page.get_by_role("button", name="Enter the bill")).to_be_visible()  # not pressed
+        d.go("ap", "invoices")
+    with d.step("admin", "opens Users and roles: Add person, a person's Other changes, Role permissions") as page:
+        page.locator("#navGroups").get_by_role("link", name="Users and roles").click()
+        page.get_by_role("button", name="Add person").click()
+        expect(page.locator("dialog[open]").get_by_role("button", name="Send invite")).to_be_visible()
+        page.keyboard.press("Escape")
+        expect(page.locator("dialog[open]")).to_have_count(0)
+        page.get_by_role("button", name="Change").first.click()
+        panel = page.locator("dialog[open]")
+        panel.locator("summary", has_text="Other changes").click()
+        picker = panel.locator("select[name=change]")
+        for option in picker.locator("option").all_inner_texts():  # Set approval limit, Change manager, ...
+            picker.select_option(label=option)
+        page.keyboard.press("Escape")
+        page.locator("dialog.suite-confirm[open]").get_by_role("button", name="Discard").click()  # nothing was saved
+        expect(page.locator("dialog[open]")).to_have_count(0)
+        page.get_by_role("tab", name="Role permissions").click()
+        expect(page.locator("#appContent")).to_contain_text("Search permissions")
+    with d.step("admin", "opens Rules and settings: Approvers, Test approvals, then Buying rules and each of its parts") as page:
+        page.locator("#navGroups").get_by_role("link", name="Rules and settings").click()
+        for tab in ("Approvers", "Test approvals"):
+            page.get_by_role("tab", name=tab).click()
+            expect(page.get_by_role("tab", name=tab)).to_have_attribute("aria-selected", "true")
+        page.get_by_role("link", name="Buying rules").first.click()
+        for part in ("Buying route", "Supplier selection", "Touchless orders", "Price thresholds", "Single-source items", "Bills without a PO"):
+            page.locator("#appContent").get_by_text(part, exact=True).first.click()
+            expect(page.locator("#appContent")).to_contain_text(part)
+            if part != "Bills without a PO":
+                expect(page.get_by_role("button", name=re.compile("New version|Add item"))).to_be_visible()
+    c.same("looking at these screens saved nothing (rows of the main tables before and after)", counts(), before)
+
+
 def guide_walk(d: Journey, c: Any, out: Outcome) -> None:
     """The first task of each role's guide: every name the guide tells the person to click or read was on a screen of that role
-    during the journey, with the same words."""
+    during the journey, with the same words. The screens the journey does not open itself are opened first (`guide_visits`)."""
+    guide_visits(d, c)
     for key, (slug, hint) in GUIDE_OF.items():
         heading, labels = guide_labels(slug, hint)
         pool = d.seen_words.get(key, set())

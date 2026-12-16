@@ -5,7 +5,7 @@ Use your **Dashboard** to see drafts, requests in progress and services waiting 
 ## Ask for something
 
 1. Open **Purchase Requisitions** and choose **New request**. Add each item, its quantity, where it goes and when you need it.
-2. Choose **Submit request** or **Save as draft**. To send a saved draft, open it and choose **Submit for approval**. Give a reason if the app flags a possible repeat. A request you type needs approval only above Rs 50,000: Rs 50,000.00 or less is approved automatically, and above that it waits for the Manager. A request the system makes (a planning run, a store check shortfall, a reorder point or an ERP requisition) needs no approval at any value.
+2. Choose **Submit for approval** or **Save as draft**. To send a saved draft later, open it and choose **Submit for approval**. Give a reason if the app flags a possible repeat. A request you type needs approval only above Rs 50,000: Rs 50,000.00 or less is approved automatically, and above that it waits for the Manager. A request the system makes (a planning run, a store check shortfall, a reorder point or an ERP requisition) needs no approval at any value.
 3. Use **Material needs** to follow requests the store checks first. If the store raises a draft to buy a shortage, check its lines and submit it when it comes to you.
 
 You can also describe what you need in the **Assistant** to draft a request.
