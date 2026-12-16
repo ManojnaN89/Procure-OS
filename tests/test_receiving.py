@@ -236,6 +236,32 @@ def test_the_requester_and_the_buyer_are_told_what_arrived_and_what_was_rejected
     assert "8 accepted, 2 rejected" in body
 
 
+def test_a_gate_return_mails_the_supplier_and_a_wholly_refused_receipt_says_refused(
+    store: Session,
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    slug = store.info["slug"]
+    po_no, _ = _sent(store)
+    store.execute(text("update request set requester = 'U4'"))  # the keeper asked for it
+    store.commit()
+
+    # When every unit is rejected at the gate
+    done = _receive(store, po_no, "10", rejected="10", reason="Wrong grade")
+
+    # Then the supplier gets the same mail as for any other return, naming the return and the receipt
+    assert done.return_no
+    store.expire_all()
+    (mail,) = store.execute(
+        text("select subject, body_text from email_message where linked_type = 'supplier_return' and linked_id = :n"),
+        {"n": done.return_no},
+    ).all()
+    assert done.return_no in mail[0] and done.return_no in mail[1] and done.no in mail[1]
+    assert "Rejected at the gate" in mail[1] and "None" not in mail[1]
+    # And the people who asked are told the goods were refused, not that they arrived
+    assert goods.tell_requesters(store, slug, done.no) >= 1
+    assert {t[1] for t in _told(store)} == {f"Goods refused for {po_no}"}
+
+
 def test_what_is_waiting_for_inspection_is_said_so_and_the_result_is_told_again(store: Session, outbox: Outbox) -> None:  # noqa: F811
     slug = store.info["slug"]
     store.execute(text("update item set inspection_required = true where code = 'A'"))

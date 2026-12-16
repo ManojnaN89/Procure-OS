@@ -23,7 +23,7 @@ from p2p.formulas.words import count
 from p2p.orders import approval_links
 from p2p.platform import ratelimit, routing
 from p2p.platform.link_pages import Refused as _Refused
-from p2p.platform.link_pages import bad_link, guard, open_company, page, refuse
+from p2p.platform.link_pages import about_code, bad_link, guard, open_company, page, refuse
 
 router = APIRouter(tags=["approval links"])
 _page, _refuse = page, refuse
@@ -95,7 +95,9 @@ def _facts(kind: _Kind, token: str, request: Request) -> tuple[Any, dict[str, An
             raise _Refused(409, str(exc)) from None
 
 
-def _form(token: str, data: dict[str, Any], do: str | None, note: str = "", kind: _Kind = REQUEST) -> HTMLResponse:
+def _form(
+    token: str, data: dict[str, Any], do: str | None, note: str = "", kind: _Kind = REQUEST, status: int = 200
+) -> HTMLResponse:
     lines = data["lines"]
     rows = "".join(
         f"<tr><td>{escape(r['item'])}</td><td>{escape(r['qty'])} {escape(r['uom'])}</td>"
@@ -144,7 +146,7 @@ def _form(token: str, data: dict[str, Any], do: str | None, note: str = "", kind
         f"<p class=approval-app>{app}</p>"
     )
     footer = "<footer class=approval-actions>" + "".join(_BUTTONS[a] for a in actions) + "</footer>"
-    return _page(title, body, company=data["company"], approval=True, actions=footer, approver=data["approver"])
+    return _page(title, body, status, company=data["company"], approval=True, actions=footer, approver=data["approver"])
 
 
 def _show(kind: _Kind, token: str, request: Request, do: str | None) -> HTMLResponse:
@@ -179,6 +181,11 @@ def _decide(kind: _Kind, token: str, request: Request, action: str, reason: str,
             except email_links.LinkError as exc:
                 if str(exc).startswith("wrong code"):  # guessing codes counts like a wrong link from this address
                     ratelimit.add(key)
+                if about_code(str(exc)):  # the link is still good: the form again, to ask for a code or type it again
+                    try:
+                        return _form(token, kind.links.summary(db, link), action, str(exc), kind, 409)
+                    except email_links.LinkError as gone:  # decided meanwhile
+                        raise _Refused(409, str(gone)) from None
                 raise _Refused(409, str(exc)) from None
     except _Refused as error:
         return _refuse(error, approval=True)

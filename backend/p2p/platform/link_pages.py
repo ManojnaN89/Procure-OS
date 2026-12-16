@@ -120,6 +120,12 @@ STYLE = (
 HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Robots-Tag": "noindex"}
 
 
+def about_code(message: str) -> bool:
+    """A refusal about the one-time code (missing, wrong, expired): the link itself is still good, so the page shows
+    the form again with the message instead of saying the link cannot be used."""
+    return "code" in message and not message.startswith("this link")
+
+
 class Refused(Exception):
     def __init__(self, status: int, message: str) -> None:
         self.status, self.message = status, message

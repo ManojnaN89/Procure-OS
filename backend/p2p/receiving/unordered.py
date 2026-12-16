@@ -80,6 +80,20 @@ def _item(db: Session, code: str) -> dict[str, Any]:
     return dict(row)
 
 
+def blocked_words(supplier: str, status: str | None) -> str | None:
+    """A warning, not a stop: the goods are taken in either way and the approver decides what happens to them."""
+    if status != "blocked":
+        return None
+    return f"{supplier} is a blocked supplier. The goods can still be recorded; the approver decides whether to accept them or send them back."
+
+
+def supplier_warning(db: Session, supplier_code: str) -> str | None:
+    row = db.execute(
+        text("select coalesce(trade_name, legal_name), status from supplier where code = :c"), {"c": supplier_code}
+    ).first()
+    return blocked_words(row[0], row[1]) if row else None
+
+
 def record(db: Session, data: UnorderedIn, user_id: int, *, as_of: date) -> str:
     """The store takes the goods in as an exception and asks the purchase manager. Returns the receipt number."""
     reason = (data.reason or "").strip()
@@ -143,6 +157,7 @@ def record(db: Session, data: UnorderedIn, user_id: int, *, as_of: date) -> str:
         summary=(
             f"Accept goods received without an order: {format_qty(data.qty)} {item['uom'] or ''} of {item['name']} from "
             f"{supplier} at {data.location_code} ({no}). Reason: {reason}"
+            + (f" Warning: {warning}" if (warning := supplier_warning(db, data.supplier_code)) else "")
         ),
         payload={"receipt": no},
         required_permission=APPROVE,
@@ -367,7 +382,8 @@ def listing(db: Session, *, status: str | None = None, open_only: bool = False) 
         text(
             "select * from (select u.*, case when u.status = 'pending' and p.status in ('rejected', 'expired') "
             "then 'rejected' else u.status end as state, i.name as item_name, "
-            "coalesce(s.trade_name, s.legal_name) as supplier, p.status as proposal_status, o.status as po_status, "
+            "coalesce(s.trade_name, s.legal_name) as supplier, s.status as supplier_status, p.status as proposal_status, "
+            "o.status as po_status, "
             "who.name as received_by_name, ol.unit_price, ol.taxable as value_before_gst, "
             "(ol.received_qty > 0 and ol.invoiced_qty >= ol.received_qty) as invoiced_in_full "
             "from unordered_receipt u join item i on i.code = u.item_code join supplier s on s.code = u.supplier_code "

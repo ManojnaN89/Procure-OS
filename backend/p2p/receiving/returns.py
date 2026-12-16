@@ -421,7 +421,7 @@ def dispatch(db: Session, tenant: str, no: str, user_id: int, challan: str, vehi
         reason=h["reason"],
     )  # fmt: skip
     db.commit()
-    _mail_supplier(db, tenant, no, as_of)
+    mail_supplier(db, tenant, no, as_of)
     from p2p.invoices import price_measures  # noqa: PLC0415 - invoices build on receiving
     from p2p.orders import closure  # noqa: PLC0415 - closure reads receiving
 
@@ -479,7 +479,7 @@ def unordered_return(
     )  # fmt: skip
     audit.record(db, user(user_id), "return.dispatch", "supplier_return", no, after={"status": "dispatched"})
     db.commit()
-    _mail_supplier(db, tenant or "", no, as_of)
+    mail_supplier(db, tenant or "", no, as_of)
     return no
 
 
@@ -517,7 +517,7 @@ def _outcome_task(db: Session, tenant: str, no: str, header: dict[str, Any]) -> 
     )
 
 
-def _mail_supplier(db: Session, tenant: str, no: str, as_of: date) -> bool:
+def mail_supplier(db: Session, tenant: str, no: str, as_of: date) -> bool:
     """One plain mail to the supplier's order contact with the returned lines; no model writes any of it."""
     header = db.execute(text("select * from supplier_return where no = :n"), {"n": no}).mappings().one()
     from p2p.masters import suppliers  # noqa: PLC0415 - supplier records build on masters
@@ -533,7 +533,8 @@ def _mail_supplier(db: Session, tenant: str, no: str, as_of: date) -> bool:
             f"{format_qty(line['qty'])} {line['uom'] or ''} {line['description'] or line['item_code'] or ''}".strip()
         )
         receipt = f", our receipt {line['gr_no']}" if line["gr_no"] else ""
-        one = f"- {words} (your challan {header['challan']}){receipt}"
+        challan = f" (your challan {header['challan']})" if header["challan"] else ""  # a gate return has none
+        one = f"- {words}{challan}{receipt}"
         body_lines.append(one)
     body = (
         f"We have returned the goods below on {as_of:%d %b %Y}, return challan {no}. Reason: {header['reason']}\n"

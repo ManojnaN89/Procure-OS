@@ -300,6 +300,7 @@ def test_a_forwarded_service_link_cannot_confirm_without_the_requesters_code(svc
     # given someone the email was forwarded to, when they confirm without the code or with a guess, then it is refused
     bare = client.post(f"/confirm-service/{token}", data={"basis": "pct", "value": "100"})
     assert bare.status_code == 409 and "needs a one-time code" in bare.text
+    assert "cannot be used" not in bare.text and "Email me a code" in bare.text  # the link is good: the form again
     page = client.post(
         f"/confirm-service/{token}/code"
     )  # whoever holds the link may ask, but the code goes to the login
@@ -309,6 +310,7 @@ def test_a_forwarded_service_link_cannot_confirm_without_the_requesters_code(svc
     wrong = "000000" if code != "000000" else "111111"
     guessed = client.post(f"/confirm-service/{token}", data={"basis": "pct", "value": "100", "code": wrong})
     assert guessed.status_code == 409 and "wrong code" in guessed.text
+    assert "cannot be used" not in guessed.text and "Email me a code" in guessed.text
     svc.expire_all()
     assert svc.execute(text("select count(*) from service_entry")).scalar_one() == 0
 
@@ -393,6 +395,41 @@ def test_given_goods_without_an_order_when_the_store_records_them_then_they_wait
         proposals.approve(svc, pid, logins["keeper"])
     with pytest.raises(unordered.UnorderedError, match="once the approver has agreed"):
         unordered.raise_order(svc, svc.info["slug"], no, logins["buyer"], D("100"), as_of=TODAY)
+
+
+def test_goods_from_a_blocked_supplier_are_recorded_with_a_warning_to_the_store_and_to_the_approver(
+    svc: Session,
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    # Given supplier S1 is blocked
+    _, logins = _sent(svc)
+    svc.execute(text("update supplier set status = 'blocked' where code = 'S1'"))
+    svc.commit()
+    gate = users.create_user(svc.info["slug"], f"gate{svc.info['sfx']}@x.example", PASSWORD, "Gate", "Store")
+    mine = _headers(svc.info["slug"], gate, "Store")
+    body = {
+        "supplier_code": "S1",
+        "item_code": "A",
+        "qty": "3",
+        "location_code": "WH-BLR",
+        "reason": "Left at the gate",
+    }
+
+    # When the store records the goods, then they are taken (not blocked) and the answer carries the warning
+    done = client.post("/api/unordered-receipts", json=body, headers=mine)
+    assert done.status_code == 200 and done.json()["status"] == "pending"
+    assert "blocked supplier" in done.json()["warning"]
+    # And the approver sees it on the receipt and in the proposal
+    (row,) = client.get("/api/unordered-receipts", headers=mine).json()
+    assert "blocked supplier" in row["warning"]
+    summary = svc.execute(text("select summary from proposal where action = 'receipt.unordered'")).scalar_one()
+    assert "Warning:" in summary and "blocked supplier" in summary
+
+    # But an active supplier's goods carry no warning
+    svc.execute(text("update supplier set status = 'active' where code = 'S1'"))
+    svc.commit()
+    ok = client.post("/api/unordered-receipts", json=body, headers=mine)
+    assert ok.json()["warning"] is None
 
 
 def test_given_a_receiver_with_no_person_record_when_they_order_the_same_goods_then_it_is_refused(

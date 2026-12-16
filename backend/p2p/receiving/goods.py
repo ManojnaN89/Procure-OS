@@ -725,6 +725,10 @@ def post_receipt(
 
     autopilot_receipts.queue(db, po_no, gr_no, "post", on=as_of)
     db.commit()
+    if return_no:  # the goods leave with the delivery: the supplier is told, as for any other return
+        from p2p.receiving import returns  # noqa: PLC0415 - returns builds on receipts
+
+        returns.mail_supplier(db, tenant or "", return_no, as_of)
     rematched = _rematch_accepted(db, po_no, [line for line, qty in accepted_by_line.items() if qty > 0], gr_no)
     return Posted(
         gr_no, po_no, status, pending, accepted_by_line, excess_by_line, return_no, refused_by_line, rematched
@@ -1024,7 +1028,19 @@ def tell_requesters(db: Session, tenant: str, gr_no: str, *, inspected: bool = F
                     )
             if not lines:
                 continue
-            title = f"Inspection done for {gr['po_no']}" if inspected else f"Goods arrived for {gr['po_no']}"
+            refused = all(  # every line sent back whole
+                e["row"]["qty_accepted"] is not None
+                and Decimal(e["row"]["qty_accepted"]) == 0
+                and Decimal(e["row"]["qty_rejected"] or 0) > 0
+                for e in by_line.values()
+            )
+            title = (
+                f"Inspection done for {gr['po_no']}"
+                if inspected
+                else f"Goods refused for {gr['po_no']}"
+                if refused
+                else f"Goods arrived for {gr['po_no']}"
+            )
             notifications.notify(
                 db,
                 tenant,

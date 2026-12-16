@@ -248,7 +248,8 @@ const UnorderedView = {
   recordFacts(row) {
     const link = (route, id) => id ? UI.documentNumber(id, { href: route === "purchase-orders" ? ReceivingView.orderHref(id) :
       Auth.can("grn.create", "po.create", "grn.inspect") ? "#/receiving/" + encodeURIComponent(id) : "" }) : "—";
-    return UI.facts([
+    const warning = row.warning ? UI.callout("warning", "Check the supplier", `<div>${this.esc(row.warning)}</div>`) : "";
+    return warning + UI.facts([
       ["Reason", this.esc(row.reason)], ["Delivery challan", this.esc(row.challan || "—")],
       ["Received by", this.esc(row.received_by_name || row.received_by || "")],
       ["Price basis", row.rate == null ? "—" : "Agreed price on the after-the-fact order"],
@@ -505,7 +506,7 @@ const UnorderedView = {
       } else this.note("unoNote", detail);
       return;
     }
-    UI.actionToast({ number: result.data.receipt, outcome: "recorded", next: { message: "Approver to decide" },
+    UI.actionToast({ number: result.data.receipt, outcome: "recorded", next: { message: result.data.warning || "Approver to decide" },
       href: "#/receive-without-order/" + encodeURIComponent(result.data.receipt) });
     window.location.hash = "#/receive-without-order";
   },

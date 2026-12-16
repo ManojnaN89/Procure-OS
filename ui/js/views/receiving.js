@@ -574,7 +574,7 @@ const ReceivingView = {
         <th class="num">Received now</th><th class="num">Rejected</th></tr></thead>
       <tbody>${order.lines.map((line) => this.receiveLine(line)).join("")}</tbody>
     </table></div>${order.receive_needs_reason ? `<div class="form-grid">
-      <label>Reason (you asked for these goods)<input class="recv-sod-reason" autocomplete="off" maxlength="500"
+      <label>${order.receive_asked_by_me ? "Reason (you asked for these goods)" : "Reason (you answer for this request, as its owner)"}<input class="recv-sod-reason" autocomplete="off" maxlength="500"
         required aria-required="true"></label></div>` : ""}`;
     const references = `<div class="form-grid">
       <label>Delivery challan<input class="recv-challan" autocomplete="off" value="${this.esc(dispatch?.challan || "")}"></label>

@@ -179,3 +179,25 @@ def test_a_confirmed_rfq_sent_again_mails_nobody_twice(db: Session, outbox: Outb
 
     assert service.send_rfq(db, result.rfqs[0]) == 0  # confirmed and out: nobody left to invite
     assert len(outbox.sent) == sent_before
+
+
+def test_a_buyer_sends_an_rfq_autopilot_stopped_for_too_few_suppliers(db: Session, outbox: Outbox) -> None:  # noqa: F811
+    from test_autopilot_policy import NOW
+
+    from p2p.sourcing import autopilot_buying
+
+    # Given an RFQ made for Autopilot (nothing proposed to a buyer) that needs more suppliers than are invited
+    buyer = _buyer(db)
+    db.execute(text("update autopilot_policy_version set enabled = true where revision = 1"))
+    rfq_no = _source(db, _request(db, "R-1", [("B", "5", None, "C1")]), dispatch=False).rfqs[0]
+    db.execute(text("update rfq set min_quotes = 9 where no = :n"), {"n": rfq_no})
+    rfq = dict(db.execute(text("select * from rfq where no = :n"), {"n": rfq_no}).mappings().one())
+    # When Autopilot stops at the send for too few suppliers
+    decision = autopilot_buying._send(db, db.info["slug"], rfq, NOW, "stop-1")  # noqa: SLF001
+    assert not decision.allowed
+    assert "too_few_suppliers" in [c.code for c in decision.checks if c.status == "fail"]
+    # Then the buyer can send it from the confirm path, as for a manual RFQ, and it is audited
+    done = service.confirm_many(db, [rfq_no], buyer)[0]
+    assert done.status == "sent" and done.sent == 3, done.reason
+    assert db.execute(text("select confirmed_by from rfq where no = :n"), {"n": rfq_no}).scalar_one() == buyer
+    assert db.execute(text("select count(*) from audit_event where action = 'rfq.confirm'")).scalar_one() == 1

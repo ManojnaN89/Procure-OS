@@ -420,6 +420,40 @@ def test_under_allowed_logged_the_requester_receives_with_a_reason_and_it_is_log
     assert row[2]["pair"] == "requester+receiver" and row[2]["po_no"] == po_no
 
 
+def test_the_receipt_form_names_why_the_reason_box_is_there(own_goods: tuple[Session, str]) -> None:
+    # Given requester and receiver are allowed with a reason, and the keeper is the person who asked for the goods
+    db_, po_no = own_goods
+    db_.execute(text("update sod_rule set effective_to = '2026-10-31' where code = 'SOD-10'"))
+    db_.execute(
+        text(
+            "insert into sod_rule (code, version, duty_a, duty_b, mode, effective_from) values "
+            "('SOD-10', 2, 'requester', 'receiver', 'allowed_logged', '2026-11-01')"
+        )
+    )
+    db_.commit()
+    slug, sfx = db_.info["slug"], db_.info["sfx"]
+    keeper = users.create_user(slug, f"gate{sfx}@x.example", PASSWORD, "Gate Keeper", "Store")
+    me = "U-GATE"
+    db_.execute(
+        text("insert into org_user (code, name, email, active) values (:me, 'Gate Keeper', :e, true)"),
+        {"me": me, "e": f"gate{sfx}@x.example"},
+    )
+    db_.execute(text("update request set requester = :me"), {"me": me})
+    db_.commit()
+    headers = _headers(slug, keeper, "Store")
+
+    def box() -> tuple[bool, bool]:
+        row = next(r for r in client.get("/api/receiving/waiting", headers=headers).json() if r["id"] == po_no)
+        return row["receive_needs_reason"], row["receive_asked_by_me"]
+
+    # When the keeper asked for it, then the box says so
+    assert box() == (True, True)
+    # When the request came from the system and the keeper only owns it, then the box is there but does not say they asked
+    db_.execute(text("update request set requester = null, owner_code = :me"), {"me": me})
+    db_.commit()
+    assert box() == (True, False)
+
+
 def test_a_requester_asking_to_reverse_their_own_receipt_late_is_logged_when_asked(
     own_goods: tuple[Session, str],
 ) -> None:

@@ -17,7 +17,7 @@ from p2p.formulas import quantities as input_rules
 from p2p.formulas.calendar import business_today
 from p2p.formulas.money import format_inr, format_qty
 from p2p.platform import notifications, permissions, proposals, ratelimit, routing
-from p2p.platform.link_pages import Refused, open_company, page
+from p2p.platform.link_pages import Refused, about_code, open_company, page
 from p2p.platform.permissions import can_anywhere, reads, require
 from p2p.receiving import goods, reversal, service_links, services, unordered
 
@@ -173,7 +173,7 @@ def _refused(message: str, status: int = 409) -> HTMLResponse:
     return page("This link cannot be used", f"<p>{escape(message)}</p>", status)
 
 
-def _form(token: str, line: dict[str, Any], company: str, note: str = "") -> HTMLResponse:
+def _form(token: str, line: dict[str, Any], company: str, note: str = "", status: int = 200) -> HTMLResponse:
     code_action = f"/confirm-service/{escape(token)}/code"
     code = (  # the one-time code goes only to the person the link names (a forwarded email cannot confirm)
         "<label for=code>One-time code from your email</label>"
@@ -198,7 +198,7 @@ def _form(token: str, line: dict[str, Any], company: str, note: str = "") -> HTM
         "</textarea>" + code + "<p><button class=ok>Confirm</button></p></form>"
         "<p class=muted>This link works once. Opening it confirms nothing.</p>"
     )
-    return page(f"Confirm a service ({line['po_no']})", body, company=company)
+    return page(f"Confirm a service ({line['po_no']})", body, status, company=company)
 
 
 @router.get("/confirm-service/{token}", response_class=HTMLResponse)
@@ -261,12 +261,23 @@ def confirm_by_link(
     except LinkError as exc:
         if str(exc).startswith("wrong code"):  # guessing codes counts like a wrong link from this address
             ratelimit.add(_address_key(request))
+        if about_code(str(exc)):  # the link is still good: the form again, to ask for a code or type it again
+            return _code_again(token, request, str(exc))
         return _refused(str(exc))
     except Refused as error:
         return _refused(error.message, error.status)
     return page(
         "Service confirmed", f"<p>Recorded as {escape(no)}. Thank you.</p><p class=muted>You can close this page.</p>"
     )
+
+
+def _code_again(token: str, request: Request, message: str) -> HTMLResponse:
+    try:
+        link = _link(token, request)
+        with Session(routing.engine_for(link.tenant)) as db:
+            return _form(token, service_links.summary(db, link), notifications.company_name(db), message, 409)
+    except LinkError as exc:
+        return _refused(str(exc))
 
 
 # ---- goods received without an order (the store, the purchase manager, the buyer) -------------
@@ -286,6 +297,7 @@ def _unordered_json(r: dict[str, Any], db: Session, user_id: int) -> dict[str, A
         "invoice_matched": bool(r["invoiced_in_full"]) and r["status"] == "received",
         "decision_note": r["decision_note"], "po_no": r["po_no"], "po_status": r["po_status"], "gr_no": r["gr_no"],
         "returned_on": r["returned_on"].isoformat() if r["returned_on"] else None, "return_ref": r["return_ref"],
+        "warning": unordered.blocked_words(r["supplier"], r["supplier_status"]) if r["status"] == "pending" else None,
         "can_decide": can_decide,
         "can_order": r["status"] == "approved" and can_anywhere(db, user_id, "po.create"),
         "can_receive": r["status"] == "ordered" and r["po_status"] in goods.RECEIVABLE
@@ -317,7 +329,7 @@ def record_unordered(payload: dict[str, Any], db: Db, ctx: Store) -> dict[str, A
     except (KeyError, TypeError):
         raise HTTPException(422, "supplier_code, item_code, qty, location_code and reason are needed") from None
     no: str = _guard(lambda: unordered.record(db, data, ctx.user_id, as_of=business_today()))
-    return {"receipt": no, "status": "pending"}
+    return {"receipt": no, "status": "pending", "warning": unordered.supplier_warning(db, data.supplier_code)}
 
 
 @router.post("/api/unordered-receipts/{no}/approve")
