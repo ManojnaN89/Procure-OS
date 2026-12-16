@@ -16,16 +16,19 @@ from p2p.platform.rows import rows
 from p2p.receiving.kinds import IS_SERVICE, SERVICE_JOINS
 from p2p.requests.combining import PERSONAL_SHORTFALL
 
+# an invoice is checked against what was received, so the people who work on invoices see the delivery (and never enter one)
+INVOICE_DESK = ("invoice.view", "invoice.book", "invoice.match")
+DELIVERED = (*permissions.RECEIVING, *INVOICE_DESK)
 _READS = {
     "production_order": ("mrp.run", "mrp.release", "demand.import", "material.manage"),
     "material_request": ("material.manage", "mrp.run", "mrp.release"),
     "request": ("request.view",),
     "rfq": permissions.QUOTATIONS,
     "po": tuple(action for action in permissions.ORDERS if action != "po.approve"),
-    "goods_receipt": permissions.RECEIVING,
-    "inspection": permissions.RECEIVING,
-    "supplier_return": permissions.RECEIVING,
-    "service_entry": ("grn.create", "invoice.view", "invoice.book", "invoice.match"),
+    "goods_receipt": DELIVERED,
+    "inspection": DELIVERED,
+    "supplier_return": DELIVERED,
+    "service_entry": ("grn.create", *INVOICE_DESK),
     "invoice": permissions.INVOICES,
     "payment": permissions.PAYMENTS,
     "payment_run": permissions.PAYMENTS,
