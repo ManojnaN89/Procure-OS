@@ -8,7 +8,7 @@ Use **Dashboard** to see the work for your role. Open **Exceptions** when a case
 | Planner | Load ERP demand, run MRP, release shortages to Stores and follow the plan | **Planning**, **Demand Imports**, **Master Data** |
 | Store | Receive goods, confirm stock checks, issue and count stock. Can also load ERP demand | **Goods receipts**, **Inventory**, **Material requests** |
 | Quality | Inspect receipts and decide stock holds | **Quality**, **On hold** |
-| Buyer | Source requests, compare quotes, send orders and manage suppliers | **Purchasing Workbench**, **Supplier Management** |
+| Buyer | Source requests, compare quotes, send orders and manage suppliers | **Purchasing**, **Suppliers** |
 | Approver | Decide requests, orders and other assigned approvals | **Approvals** |
 | AP | Enter invoices, work mismatches and reconcile supplier statements | **Invoices**, **Reconciliation** |
 | Manager | Decide requests above Rs 50,000, orders above Rs 1,00,000, awards, advances and budget changes. Watch exceptions | **Approvals**, **Exceptions**, **Budgets and period close** |

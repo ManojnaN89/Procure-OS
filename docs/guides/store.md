@@ -4,12 +4,12 @@ Start on **Dashboard** for due deliveries, checks to confirm and material reques
 
 ## Check stock for a material request
 
-1. Open **Material requests** → **Stock checks** and choose **Confirm check**. Review what can be covered from stock, what is already on order and what must be bought.
-2. To lower the shelf quantity, choose **Correct**, give a reason and choose **Save correction**. Use a stock count if you find more.
+1. Open **Material requests** → **Stock checks** and open a check that reads **To confirm**. Review what can be covered from stock, what is already on order and what must be bought.
+2. To lower the shelf quantity, choose **Lower a quantity**, give a reason and choose **Save correction**. Use a stock count if you find more.
 3. Choose **Confirm and set aside**. This reserves stock and raises purchase requests for shortages. Review and submit any drafts that come to you. A purchase request the store check makes for a shortage is made by the system, so it needs no approval at any value.
-4. Open **Requests** under **Material requests**. Use **Run stock check** to start a check and **Issue for production** → **Issue what is set aside** to issue the reserved stock. If the need is cancelled, choose **Cancel request** with a reason.
+4. Open **Material requests**. Use **Run stock check** to start a check. To issue the reserved stock, open the request, choose **Issue** and then **Issue what is set aside**. If the need is cancelled, open **More** on the request, choose **Cancel request** and give a reason.
 
-Planning owns ERP demand. Stores can also load a demand file in **Demand Imports** → **Load from the ERP**. Choose **Check file**, fix any refused rows, then **Load file**. **Import history** shows what changed. Check **Exceptions** if stock was already issued against a reduced or cancelled need.
+Planning owns ERP demand. Stores can also load a demand file in **Demand imports** → **Load from the ERP**. Choose **Check file**, fix any refused rows, then **Load file**. **Import history** shows what changed. Check **Exceptions** if stock was already issued against a reduced or cancelled need.
 
 A store check for a manual request uses free stock at its location after existing reservations and safety stock. It protects stock already set aside for production. Running MRP counts stock for planning only. Releasing MRP sends the net shortages to Stores, and those lines can take stock from deliveries bought for them. Use a net ERP requisition for a requirement the ERP has already checked against stock.
 

@@ -4,9 +4,12 @@ Start on **Dashboard** for buying work that needs you. Use **Exceptions** for la
 
 ## Source an approved request
 
-1. Open **Purchasing Workbench** → **Purchase requests**, open an approved request and choose **Find suppliers**, then **Choose how to buy**. For reorder stock, use **Check stock levels**, review the drafts and choose **Create and submit**.
-2. If the contract price needs a review, choose **Ask for quotes** or **Buy on contract**. Give a reason when buying on the contract.
-3. In **RFQs & Quotations**, open the **To send** view. Select rows and choose **Send selected** → **Confirm and send**.
+1. Open **Purchasing** → **Requisitions**, open an approved request and choose its next step (for example **Create RFQ**), then confirm **Choose how to buy**. For reorder stock, use **Check stock levels**, review the drafts and choose **Create and submit**.
+2. In **Sourcing (RFQs)**, open the **To send** view. Select rows and choose **Send selected** → **Confirm and send**.
+
+## When the contract price needs a review
+
+If a request line shows a contract price review, choose **Ask for quotes** or **Buy on contract**. Give a reason when buying on the contract.
 
 ## Check quotes and select suppliers
 
