@@ -736,8 +736,8 @@ company's own threshold. The sync records one row per entity it took in whole. A
 not tracked (so a company without an ERP connection is never held up); a tracked one past its threshold is stale and
 `erp/freshness.py:paused()` says so in one sentence with the age and the threshold. The automatic steps that read it pause:
 a touchless order's own gate test (`orders/touchless.py`, checks `item_master`, `stock` and `open_po`) fails with that
-sentence, so the order goes to a buyer. Defaults: stock and open orders 24 h, the production plan 48 h, the item master and
-the bills 168 h. Thresholds change from the ERP screen (`PUT /api/erp/freshness/{entity}`, audit `erp.freshness`).
+sentence, so the order goes to a buyer. Defaults: the item master and the bills 168 h, the production plan 48 h, every other feed 26 h (one
+nightly sync plus two hours); a company that never saved its own limit moves to these when its ERP connection is next saved or any limit is changed (`freshness.seed`, audit `erp.freshness_defaults`). Thresholds change from the ERP screen (`PUT /api/erp/freshness/{entity}`, audit `erp.freshness`).
 
 `item_uom_conversion` (item_code, from_uom, to_uom, factor, note) is how many of our unit one of the ERP's makes, per item.
 `erp/uom.py` converts to four places with the row or its inverse, and a pair with no factor is a refusal naming both units

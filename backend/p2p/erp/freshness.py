@@ -21,7 +21,12 @@ from p2p.formulas.calendar import business_now, business_today
 from p2p.platform import audit
 from p2p.platform.sod import Actor
 
-DEFAULT_HOURS = 48
+# How old a feed may be before it is stale (WP12): the item master and bills change rarely, the production plan moves
+# daily, everything else comes with one nightly sync plus two hours. A company's own saved limit wins.
+DEFAULT_HOURS = {"item_master": 168, "bom": 168, "production_plan": 48}
+OTHER_HOURS = 26
+INITIAL_REASON = "Initial ERP freshness policy"
+NEW_DEFAULT_REASON = "New default for this kind of feed"
 LABELS = {
     "item_master": "the item master",
     "bom": "the bills of materials",
@@ -65,26 +70,63 @@ class State:
         )
 
 
+def default_hours(entity: str) -> int:
+    return DEFAULT_HOURS.get(entity, OTHER_HOURS)
+
+
 def seed(db: Session, actor: Actor) -> None:
-    """Install the company's defaults while preserving explicit migrated values."""
-    result = db.execute(
+    """Install the company's defaults while preserving explicit migrated values. A limit still on the untouched first
+    default of an older release moves to today's default for its kind as the next revision (audited); a limit anyone
+    has saved is never changed."""
+    hours = [default_hours(e) for e in ENTITIES]
+    entities = list(ENTITIES)
+    made = (
+        db.execute(
+            text(
+                "insert into erp_freshness_policy_version "
+                "(entity, revision, effective_from, threshold_hours, actor, reason) "
+                "select e, 1, :effective, h, :actor, :reason "
+                "from unnest(cast(:entities as text[]), cast(:hours as numeric[])) as t(e, h) "
+                "on conflict do nothing returning entity"
+            ),
+            {
+                "entities": entities,
+                "hours": hours,
+                "effective": date.min,
+                "actor": actor.identity,
+                "reason": INITIAL_REASON,
+            },
+        )
+        .scalars()
+        .all()
+    )
+    if made:
+        audit.record(
+            db, actor, "erp.freshness_defaults", "erp_freshness_policy_version", "initial",
+            after={"hours": dict(zip(entities, hours, strict=True))},
+        )  # fmt: skip
+    moved = db.execute(
         text(
             "insert into erp_freshness_policy_version "
             "(entity, revision, effective_from, threshold_hours, actor, reason) "
-            "select e, 1, :effective, :hours, :actor, 'Initial ERP freshness policy' "
-            "from unnest(cast(:entities as text[])) e on conflict do nothing returning entity"
+            "select p.entity, 2, :day, t.h, :actor, :reason "
+            "from unnest(cast(:entities as text[]), cast(:hours as numeric[])) as t(e, h) "
+            "join erp_freshness_policy_version p on p.entity = t.e and p.connection_id is null "
+            "where p.revision = 1 and p.reason = :initial and p.threshold_hours <> t.h "
+            "and not exists (select 1 from erp_freshness_policy_version q "
+            "where q.entity = t.e and q.connection_id is null and q.revision > 1) "
+            "on conflict do nothing returning entity, threshold_hours"
         ),
-        {"entities": list(ENTITIES), "hours": DEFAULT_HOURS, "effective": date.min, "actor": actor.identity},
-    )
-    if result.first() is not None:
+        {
+            "entities": entities, "hours": hours, "day": business_today(), "actor": actor.identity,
+            "reason": NEW_DEFAULT_REASON, "initial": INITIAL_REASON,
+        },
+    ).all()  # fmt: skip
+    if moved:
         audit.record(
-            db,
-            actor,
-            "erp.freshness_defaults",
-            "erp_freshness_policy_version",
-            "initial",
-            after={"hours": DEFAULT_HOURS},
-        )
+            db, actor, "erp.freshness_defaults", "erp_freshness_policy_version", "new_defaults",
+            after={"hours": {str(r[0]): int(r[1]) for r in moved}},
+        )  # fmt: skip
 
 
 def _policy(db: Session, entity: str, connection_id: int | None) -> Any:
@@ -164,7 +206,7 @@ def _row(db: Session, entity: str, *, connection_id: int | None = None) -> dict[
     return {
         "connection_id": connection_id,
         "last_synced_at": last,
-        "threshold_hours": policy["threshold_hours"] if policy else DEFAULT_HOURS,
+        "threshold_hours": policy["threshold_hours"] if policy else default_hours(entity),
         "revision": policy["revision"] if policy else None,
     }
 
@@ -296,8 +338,9 @@ def listing(db: Session, now: datetime | None = None, *, connection_id: int | No
                 text(
                     "select entity from erp_sync_observation union "
                     "select entity from erp_freshness_policy_version "
-                    "where revision > 1 or reason = 'Existing explicit threshold'"
-                )
+                    "where (revision > 1 and reason <> :moved) or reason = 'Existing explicit threshold'"
+                ),
+                {"moved": NEW_DEFAULT_REASON},
             ).scalars()
         )
         configured.update(entity for entity in DEMAND_FILE_KINDS if _file_stamp(db, entity) is not None)
