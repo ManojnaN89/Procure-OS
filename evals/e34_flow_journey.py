@@ -1502,9 +1502,14 @@ def _run(ctx: Any) -> Outcome:
                 all(parts.values()),
                 str({k: v for k, v in parts.items() if not v}),
             )
+            # one Finance person plans and signs a run (owner, 15 Dec: payment_run_single_signer); the receiver, the clerk who
+            # entered the invoices and the payer are three different people
             c.true(
-                "the person who planned the run did not approve it",
-                not (parts["planned the run"] & parts["approved the run"]),
+                "receiver, AP clerk and payer are three different people (Finance plans and signs the run)",
+                parts["planned the run"] == parts["approved the run"]
+                and len({*parts["received the goods"], *parts["entered the invoices"], *parts["planned the run"]})
+                == sum(len(parts[k]) for k in ("received the goods", "entered the invoices", "planned the run")),
+                str({k: sorted(v) for k, v in parts.items()}),
             )
             c.true(
                 "the person who entered the invoices did not release the block",
