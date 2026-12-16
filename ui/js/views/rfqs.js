@@ -523,7 +523,8 @@ const RfqsView = {
 
   page(r) {
     const c = r.comparison;
-    const drafts = (r.drafts || []).filter((d) => ["pending", "needs_person"].includes(d.status)).length;
+    // a reply to check only while the request still takes quotes; after the award it is not counted (nor hot)
+    const drafts = r.status === "sent" ? (r.drafts || []).filter((d) => ["pending", "needs_person"].includes(d.status)).length : 0;
     const history = DocTimeline.tab(`/api/rfqs/${encodeURIComponent(r.id)}/timeline`, "Nothing has happened to this request yet.", r.id);
     history.html += "<div data-rfq-decision-trail></div>";
     const tabs = [

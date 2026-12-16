@@ -70,6 +70,33 @@ def test_an_awarded_quotation_request_lists_what_it_was_awarded_for_without_comp
     assert listed["best_quote"] == {"supplier": name, "total": "900.00"}
 
 
+def test_a_split_award_lists_everything_awarded_not_only_the_larger_supplier(
+    shop: Session,
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    # given a quotation request awarded to S1 (900.00) and, on the same line, a smaller part awarded to S2 (3 at 100)
+    buyer = _headers(shop.info["slug"], _logins(shop)["buyer"], "Buyer")
+    _, rfq = _sent_rfq(shop, outbox)
+    _three_quotes(shop, rfq)
+    quotes.award(shop, rfq, {1: "S1"}, sod.user(7), as_of=TODAY)
+    shop.execute(
+        text(
+            "insert into award (rfq_no, rfq_line_no, supplier_code, quote_no, qty, price, status) "
+            "select :r, 1, 'S2', no, 3, 100, 'approved' from quote where rfq_no = :r and supplier_code = 'S2' limit 1"
+        ),
+        {"r": rfq},
+    )
+    shop.commit()
+    name = shop.execute(text("select coalesce(trade_name, legal_name) from supplier where code = 'S1'")).scalar_one()
+
+    # when the list and the page are read
+    listed = next(r for r in client.get("/api/rfqs", headers=buyer).json() if r["id"] == rfq)
+    page = client.get(f"/api/rfqs/{rfq}", headers=buyer).json()
+
+    # then both show the value of the whole award, the larger supplier's name with the count of the others
+    assert listed["best_quote"] == page["best_quote"] == {"supplier": f"{name} and 1 more", "total": "1200.00"}
+
+
 def test_the_places_come_without_their_stock_when_the_top_bar_asks_for_only_the_places(
     shop: Session,
 ) -> None:
