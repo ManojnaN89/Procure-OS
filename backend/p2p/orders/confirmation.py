@@ -1701,6 +1701,7 @@ def list_changes(db: Session, po_no: str, user_id: int) -> list[dict[str, Any]]:
         {"n": po_no},
     ).mappings():
         named = (r["payload"] or {}).get("approver"), (r["payload"] or {}).get("delegate")
+        assessment = _assessment(db, dict(r), user_id) if r["status"] == "proposed" else None
         out.append(
             {
                 "id": r["id"],
@@ -1712,8 +1713,9 @@ def list_changes(db: Session, po_no: str, user_id: int) -> list[dict[str, Any]]:
                 "reason": r["reason"],
                 "source": r["source"],
                 "status": r["status"],
-                "within_tolerance": r["within_tolerance"],
-                "assessment": _assessment(db, dict(r), user_id) if r["status"] == "proposed" else None,
+                # one answer: where the order's own limit judged the rise, that verdict is the flag
+                "within_tolerance": r["within_tolerance"] if assessment is None else assessment["within"],
+                "assessment": assessment,
                 "base_value": r["base_value"],
                 "rise_pct": _rise(r["base_value"], r["new_value"]) if r["kind"] == "price" else None,
                 "waiting_for": name_of(db, named[0]) if r["status"] == "waiting_approval" else None,

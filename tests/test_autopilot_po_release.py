@@ -18,7 +18,7 @@ from p2p.approvals import workflow as approval
 from p2p.formulas.calendar import IST
 from p2p.formulas.orders import line_amounts
 from p2p.orders import autopilot_release, presentation
-from p2p.platform import activity_api, sod
+from p2p.platform import activity_api, sod, tasks
 from p2p.platform import outbox as delivery
 from p2p.sourcing.autopilot_buying import advance_buying
 
@@ -231,6 +231,25 @@ def test_a_due_version_sends_once_and_the_same_intent_cannot_be_claimed_again(sh
     # Then only one message was transmitted for that version.
     assert [m["message_id"] for m in outbox.sent].count(message) == 1
     assert autopilot_release.release_due(shop, tenant, no, 1, now=due).state == "sent"
+
+
+def test_the_buyers_task_for_a_day_that_was_full_closes_when_the_order_goes_out(shop, outbox):
+    # Given a held order that the day's limit stopped, with the task the stop made for the buyer
+    no = _draft(shop)
+    tenant = shop.info["slug"]
+    buyer = _logins(shop)["buyer"]
+    task = tasks.create_task(shop, tenant, kind="autopilot_stop", title=f"po.draft for {no}: limit reached", assignee=buyer,
+                             sla_hours=8)  # fmt: skip
+    shop.execute(
+        text("update autopilot_po_release set reason_code = 'daily_cap', task_id = :t where po_no = :n"),
+        {"t": task, "n": no},
+    )
+    shop.commit()
+    # When the order's turn comes and the limit lets it through
+    assert autopilot_release.release_due(shop, tenant, no, 1, now=NOW + timedelta(minutes=120)).state == "releasing"
+    # Then nobody is left holding the task
+    shop.rollback()
+    assert shop.execute(text("select status from task where id = :t"), {"t": task}).scalar_one() == "done"
 
 
 def test_buyer_undo_reopens_the_need_and_returns_the_same_task_on_replay(shop, outbox):

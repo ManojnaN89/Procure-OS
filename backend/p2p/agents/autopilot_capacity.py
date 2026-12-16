@@ -10,6 +10,8 @@ from sqlalchemy.orm import Session
 
 from p2p.agents import autonomy, autopilot
 from p2p.agents.autopilot_policy import Policy, business_date, lock_switch, money, policy_in_force, require_tenant
+from p2p.formulas import words
+from p2p.formulas.money import format_inr
 from p2p.platform import audit
 from p2p.platform.rows import rows
 
@@ -82,6 +84,13 @@ def check(
     return _verdict(policy, day, taxable, _usage(db, day), capacity)
 
 
+def _full_words(policy: Policy, next_count: int) -> str:
+    """Which of the two daily limits stops the order: the number of orders or their value."""
+    if not policy.daily_cap_count or next_count > policy.daily_cap_count:
+        return f"Today's limit of {words.count(policy.daily_cap_count, 'automatic order')} is reached"
+    return f"This order would take today's automatic orders above {format_inr(policy.daily_cap_value)}"
+
+
 def _verdict(
     policy: Policy,
     day: date,
@@ -101,9 +110,7 @@ def _verdict(
     return autopilot.Check(
         "daily_cap",
         "pass" if fits else "fail",
-        "The PO fits the daily automatic capacity"
-        if fits
-        else "The automatic PO capacity for this business day is full",
+        "The PO fits the daily automatic capacity" if fits else _full_words(policy, next_count),
         {
             "business_date": day,
             "count": count,

@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 from supplier_answer_support import answer
+from test_autopilot_activity import _log
 from test_autopilot_po_release import _draft
 from test_autopilot_policy import NOW
 from test_orders import TODAY, _headers, _logins, _quote, _sent_rfq, shop  # noqa: F401 - fixtures
@@ -331,3 +332,46 @@ def test_an_order_a_person_undid_stays_on_the_autopilot_activity_page_with_who_a
     (row,) = page["undone"]
     assert row["record"]["ref"] == no and row["reason"] == "Wrong supplier for this part"
     assert row["by"] == "A Buyer" and row["at"] is not None
+
+
+def _autopilot_issued(shop: Session, no: str) -> None:
+    """Autopilot's log says it decided to issue the order and then sent it."""
+    at = NOW + timedelta(minutes=1)
+    _log(shop, "po.issue", "allow", no, at, evidence={"human_approval_role": None})
+    decision = shop.execute(
+        text("select id from autopilot_log where subject_ref = :n and action = 'po.issue'"), {"n": no}
+    ).scalar_one()
+    shop.execute(
+        text(
+            "insert into autopilot_log (case_key, action, attempt_key, subject_type, subject_ref, subject_version, "
+            "location_code, occurred_at, business_date, actor, policy_revision, related_rule_versions, decision, "
+            "checks, reason_code, reason_text, evidence, phase) select case_key, action, :key, subject_type, "
+            "subject_ref, subject_version, location_code, occurred_at + interval '1 minute', business_date, actor, "
+            "policy_revision, related_rule_versions, decision, checks, reason_code, reason_text, evidence, 'sent' "
+            "from autopilot_log where id = :id"
+        ),
+        {"key": f"phase:{decision}:sent", "id": decision},
+    )
+    shop.commit()
+
+
+def test_an_order_a_person_undid_is_not_counted_as_done_by_autopilot(
+    shop: Session,
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    # given an order Autopilot issued and sent, which counts as done
+    buyer = _logins(shop)["buyer"]
+    no = _draft(shop)
+    _autopilot_issued(shop, no)
+    before = autopilot_activity.activity(shop, buyer, NOW + timedelta(minutes=10), "week", None)
+    assert [row["record"]["ref"] for row in before["done"]] == [no] and before["summary"]["done"] == 1
+
+    # when a buyer undoes it
+    autopilot_release.undo_release(
+        shop, shop.info["slug"], no, 1, sod.user(buyer), "Wrong supplier for this part", now=NOW + timedelta(minutes=5)
+    )
+
+    # then Done no longer counts it (it is listed as undone), and its value is not in what was done
+    page = autopilot_activity.activity(shop, buyer, NOW + timedelta(minutes=10), "week", None)
+    assert page["done"] == [] and page["summary"]["done"] == 0 and page["summary"]["done_value"] in (None, "0.00")
+    assert [row["record"]["ref"] for row in page["undone"]] == [no]

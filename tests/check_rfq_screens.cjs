@@ -270,6 +270,15 @@ test("an emailed reply with a value not confirmed in the document: the value is 
   assert.doesNotMatch(view.draftsPanel(rfqRecord({ drafts: [draft()], comparison: { can_quote: false } })), /draftReread/, "only for a buyer who can enter quotes");
 });
 
+test("emailed replies are 'to check' only while the request takes quotes; after the award the panel does not say so", () => {
+  const { view } = quoteScreens();
+  const open = view.draftsPanel(rfqRecord({ drafts: [draft()] }));
+  assert.match(open, /1 reply to check/);
+  const closed = view.draftsPanel(rfqRecord({ status: "awarded", drafts: [draft(), draft({ id: 2 })] }));
+  assert.match(closed, /2 replies that came in too late to count/);
+  assert.doesNotMatch(closed, /to check|Nothing counts until you confirm it/);
+});
+
 test("entering a quote: plain columns with units, quantity offered starts at the quantity asked, totals come from the server", () => {
   const { view } = quoteScreens();
   const line = { rfq_line_no: 1, name: "Copper wire", qty: "200", uom: "kg", offers: [] };

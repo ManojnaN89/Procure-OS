@@ -4,6 +4,7 @@ rows taken from the work lists that already exist (decisions, exceptions and the
 Read only. Words are written here from the figures; nothing comes from a model.
 """
 
+import re
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
@@ -67,6 +68,7 @@ class Row:
     subject: str = ""
     priority_date: date | None = None
     due: date | None = None  # the date the case is due, in a column of its own when any row has one
+    supplier: str = ""  # who the case is about, for the Supplier column (an invoice that is held, a supplier statement)
 
     def wire(self) -> dict[str, Any]:
         return {
@@ -75,7 +77,7 @@ class Row:
             "amount": str(self.amount) if self.amount is not None else None,
             "when": self.when, "note": self.note, "action": self.action, "icon": self.icon,
             "since": self.since.isoformat() if self.since else None, "links": self.links,
-            "due": self.due.isoformat() if self.due else None,
+            "due": self.due.isoformat() if self.due else None, "supplier": self.supplier,
         }  # fmt: skip
 
 
@@ -110,6 +112,11 @@ def merged(*groups: list[Row]) -> list[Row]:
             seen.add(key)
             out.append(row)
     return out
+
+
+def plain_supplier(name: str) -> str:
+    """A supplier's name in a sentence, as `SUPPLIER` writes it in SQL: without "Private Limited" and the like."""
+    return re.sub(r"[ ,]+(private limited|pvt\.? ?ltd\.?|limited|ltd\.?)$", "", name, flags=re.IGNORECASE)
 
 
 def supplier_name(alias: str = "s") -> str:
@@ -238,13 +245,45 @@ def decision_rows(items: list[dict[str, Any]]) -> list[Row]:
     return out
 
 
+def case_record(r: dict[str, Any]) -> str:
+    """What a case is called in the Document column. A bank line and a supplier statement have only a number of their own,
+    so they are named by what a person knows of them: the line's date and amount, the statement's supplier."""
+    if r["kind"] == "bank_line":
+        value = money(r.get("amount"))
+        parts = ["Bank line", day(as_date(r.get("since"))), amount_words(value) if value is not None else ""]
+        return " · ".join(part for part in parts if part)
+    if r["kind"] == "statement_difference":
+        return f"Statement · {plain_supplier(r['short_title'])}" if r.get("short_title") else "Statement"
+    if r["kind"] == "autopilot_stop" and r.get(
+        "record_no"
+    ):  # the document a demand came from, not the platform's line id
+        return str(r["record_no"])
+    return str((r.get("subject") if r["kind"] == "proposal" else r.get("ref")) or "")
+
+
+def case_subject(r: dict[str, Any]) -> str:
+    """The key that keeps two cases of one kind apart when their names are alike (two bank lines of one day and amount)."""
+    return f"{r['kind']} {r['ref']}" if r["kind"] in NAMED_BY_FACTS else ""
+
+
+def amount_words(value: Decimal) -> str:
+    """A rupee amount in a name: ₹4,380 (the paise only when there are some)."""
+    return format_inr(value).replace("₹ ", "₹").removesuffix(".00")
+
+
+NAMED_BY_FACTS = {"bank_line", "statement_difference"}
+# a case's short title is the supplier for these kinds (for the others it is an item or a document title)
+SUPPLIER_TITLE = {"invoice", "statement_difference"}
+
+
 def exception_rows(rows: list[dict[str, Any]]) -> list[Row]:
     return [
         Row(
             title=str(r.get("title") or r.get("kind_title") or "Case"),
-            record=str((r.get("subject") if r["kind"] == "proposal" else r.get("ref")) or ""),
+            record=case_record(r),
             href=exception_href(r),
-            subject=str(r.get("subject") or (str(r["ref"]).lower() if r["kind"] == "proposal" else "")),
+            subject=str(r.get("subject") or (str(r["ref"]).lower() if r["kind"] == "proposal" else case_subject(r))),
+            supplier=plain_supplier(str(r.get("short_title") or "")) if r["kind"] in SUPPLIER_TITLE else "",
             detail=str(r.get("issue") or r.get("reason") or ""),
             reason=str(r.get("kind_title") or ""),
             tone=AMBER if (r.get("age_days") or 0) > 2 else "",

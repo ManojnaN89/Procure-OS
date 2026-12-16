@@ -40,6 +40,7 @@ DONE_WORDS = {
 }
 # Done when a sent phase follows the allowed decision.
 SENT_ACTIONS = {"rfq.send", "po.issue", "po.send"}
+ORDER_ACTIONS = {"po.issue", "po.send"}
 # Done when the audit log shows Autopilot's approval or award.
 AUDITED_ACTIONS = {"request.approve", "rfq.award"}
 # Done with the allowed decision itself: the change or the reminder is applied in the same transaction.
@@ -584,6 +585,16 @@ def _sent_orders(db: Session, since: datetime, until: datetime, plant: str | Non
     )
 
 
+def _undone_order_nos(db: Session, nos: set[str]) -> set[str]:
+    """Which of these orders a person undid: what was done is not counted as done once it was undone."""
+    found = rows(
+        db,
+        "select distinct po_no from autopilot_po_release where state = 'undone' and po_no = any(:nos)",
+        nos=sorted(nos),
+    )
+    return {row["po_no"] for row in found}
+
+
 def _undone_orders(
     db: Session, since: datetime, until: datetime, plant: str | None, may_read: Callable[[timeline.Record], bool]
 ) -> list[dict[str, Any]]:
@@ -751,6 +762,10 @@ def activity(db: Session, uid: int, now: datetime, period: Period, plant: str | 
     }
     completed_at = {(event["action"], timeline.audit_record(event)): event["at"] for event in audit_rows}
     grouped = group(log, audited)
+    gone = _undone_order_nos(db, {row["subject_ref"] for row in grouped["done"] if row["action"] in ORDER_ACTIONS})
+    grouped["done"] = [
+        row for row in grouped["done"] if row["action"] not in ORDER_ACTIONS or row["subject_ref"] not in gone
+    ]
     receipts_matched_at = timeline.receipt_completions(
         db,
         [

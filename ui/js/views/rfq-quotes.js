@@ -113,9 +113,12 @@ function draftsPanel(r) {
   const open = (r.drafts || []).filter((d) => d.status === "pending" || d.status === "needs_person");
   if (!open.length) return "";
   const can = r.comparison && r.comparison.can_quote;
+  // once the request no longer takes quotes (awarded, closed) a reply is no longer something to check
+  const title = r.status === "sent" ? `${plural(open.length, "reply", "replies")} to check`
+    : `${plural(open.length, "reply", "replies")} that came in too late to count`;
   return `<section class="panel rfq-replies" aria-label="Replies read from email">
-    <div class="panel-title">Replies read from email · ${plural(open.length, "reply", "replies")} to check</div>
-    <p class="rfq-replies-sub">Nothing counts until you confirm it.</p>
+    <div class="panel-title">Replies read from email · ${title}</div>
+    <p class="rfq-replies-sub">${r.status === "sent" ? "Nothing counts until you confirm it." : "The quotation request no longer takes quotes."}</p>
     ${open.map((d) => replyCard(this, r, d, can)).join("")}
   </section>`;
 }

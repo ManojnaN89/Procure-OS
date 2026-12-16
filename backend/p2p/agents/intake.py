@@ -387,6 +387,11 @@ def _uom_note(written: str | None, item_uom: str | None, qty: Decimal) -> str | 
 # ---- the main entry ---------------------------------------------------------------------------
 
 
+def _held_words(reason: str | None) -> str:
+    """The reply when the request is kept for a person: that it waits for one, and why."""
+    return "Your request is kept for a person to check." + (f" {reason}" if reason else "")
+
+
 def handle(
     db: Session,
     tenant: str,
@@ -432,7 +437,9 @@ def handle(
                 return IntakeResult("refused", str(exc))
             return IntakeResult(
                 submitted["status"],
-                "Your request needs review." if submitted["status"] == "held" else "Your request was submitted.",
+                _held_words(submitted.get("reason"))
+                if submitted["status"] == "held"
+                else "Your request was submitted.",
                 submitted["request_nos"],
                 material_request_nos=submitted["material_request_nos"],
             )

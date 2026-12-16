@@ -1853,9 +1853,10 @@ def _rfq_for(r: dict[str, Any], requests: int | None = None) -> str:
 
 
 def _awarded_quotes(db: Session, numbers: list[str]) -> dict[str, dict[str, str]]:
-    """What each awarded RFQ was awarded for: the supplier with the most value awarded and that value, as the award
-    stored them (an awarded RFQ's comparison is not worked out again for a list)."""
-    found: dict[str, dict[str, str]] = {}
+    """What each awarded RFQ was awarded for: everything awarded across its suppliers, as the award stored it (an
+    awarded RFQ's comparison is not worked out again for a list). The supplier shown is the one with the most value,
+    with "and N more" when the award is split."""
+    found: dict[str, dict[str, Any]] = {}
     for row in _rows(
         db,
         f"select a.rfq_no, coalesce(s.trade_name, s.legal_name) as supplier, sum(a.qty * a.price) as total "  # noqa: S608 - a fixed fragment
@@ -1863,8 +1864,17 @@ def _awarded_quotes(db: Session, numbers: list[str]) -> dict[str, dict[str, str]
         "group by a.rfq_no, a.supplier_code, s.trade_name, s.legal_name order by a.rfq_no, total, a.supplier_code",
         n=numbers,
     ):  # the supplier with the most awarded comes last and stays
-        found[row["rfq_no"]] = {"supplier": row["supplier"], "total": str(round_money(row["total"]))}
-    return found
+        seen = found.get(row["rfq_no"], {"suppliers": 0, "total": Decimal(0)})
+        found[row["rfq_no"]] = {
+            "supplier": row["supplier"], "suppliers": seen["suppliers"] + 1, "total": seen["total"] + row["total"],
+        }  # fmt: skip
+    return {
+        no: {
+            "supplier": f"{f['supplier']} and {f['suppliers'] - 1} more" if f["suppliers"] > 1 else f["supplier"],
+            "total": str(round_money(f["total"])),
+        }
+        for no, f in found.items()
+    }
 
 
 def _best_quotes(db: Session, rows: list[dict[str, Any]], today: date) -> dict[str, dict[str, str]]:

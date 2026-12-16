@@ -814,6 +814,7 @@ def _autopilot_stops(db: Session) -> Iterator[Stuck]:
         action, ref = str(p.get("action") or ""), str(subject.get("ref") or r["id"])
         page = STOP_RECORDS.get(str(subject.get("type")))
         record = f"#/{page}/{quote(ref, safe='')}" if page else None
+        number = _demand_document(db, ref) if subject.get("type") == "autopilot_demand_line" else None
         fix, label, fix_link = _stop_fix(r["reason_code"])
         review = "request.approve" if action == "request.create" else autopilot.ACTION_OWNERS.get(action, "po.create")
         act = str(p.get("permission") or review)
@@ -827,8 +828,15 @@ def _autopilot_stops(db: Session) -> Iterator[Stuck]:
             see=(act, review), task_id=r["id"], case_key=str(r["case_key"] or ""),
             check=partial(_is, who),
             case={"retry_log_id": r["log_id"]} if retry else None,
-            record_link=record, action_label=label, action_link=fix_link,
+            record_link=record, action_label=label, action_link=fix_link, record_no=number,
         )  # fmt: skip
+
+
+def _demand_document(db: Session, line_id: str) -> str | None:
+    """The ERP or request document a demand line came from (its own id is only the platform's)."""
+    return db.execute(
+        text("select source_ref from autopilot_demand_line where id::text = :i"), {"i": line_id}
+    ).scalar_one_or_none()
 
 
 def _sourcing_cases(

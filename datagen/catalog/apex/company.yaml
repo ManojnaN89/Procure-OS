@@ -271,7 +271,7 @@ tolerances:
       - [supplier_change_pct, "5.00", Supplier quantity change noted by the agent up to this percent]
       - [supplier_price_pct, "2.00", "Supplier price rise the Autopilot may accept by itself (zero from 9 Dec: the buyer decides every supplier price change)"]
       - [supplier_price_buyer_pct, "2.00", "Supplier price rise a buyer may accept (since 9 Dec the buyer decides every supplier price change, of any size)"]
-      - [supplier_date_days, "3", Maximum automatic supplier delivery slip in calendar days. Longer slips go to the buyer.]
+      - [supplier_date_days, "3", Maximum automatic supplier delivery slip in working days. Longer slips go to the buyer.]
       - [gstr2b_diff_abs, "1.00", GSTR-2B and our books agree when each tax head and the taxable value differ by at most this]
   - version: 2
     effective_from: "2026-07-01"

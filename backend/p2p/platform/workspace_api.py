@@ -324,8 +324,8 @@ def _buyer(db: Session, user_id: int) -> list[dict[str, Any]]:
     )
     rows = _rows(
         db,
-        "select d.id, d.rfq_no, d.status, d.created_at from quote_draft d "
-        "where d.status in ('pending', 'needs_person') order by d.id",
+        "select d.id, d.rfq_no, d.status, d.created_at from quote_draft d join rfq r on r.no = d.rfq_no "
+        "where d.status in ('pending', 'needs_person') and r.status = 'sent' order by d.id",  # the RFQ page's own count
     )
     out.append(
         _section(

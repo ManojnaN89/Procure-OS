@@ -62,6 +62,15 @@ class Stale(StockCheckError):
         self.replacement = replacement
 
 
+def _after_change(replacement: str | None, flagged: bool) -> str:
+    """What happens next when the stock moved under a check: its replacement, the shortage case a person now has, or nothing."""
+    if replacement:
+        return f"Review {replacement} before confirming."
+    if flagged:
+        return "A new check could not be made; the lines still short are on the Exceptions list for the planner."
+    return "Nothing is left to confirm."
+
+
 @dataclass
 class Planned:
     """What a check would do to one line, before anything is written."""
@@ -955,6 +964,7 @@ def _confirmed(
         replacement = str(fresh.checks[0]["no"]) if fresh.checks else None
         audit.record(db, actor, "stock_check.supersede", "stock_check", head["no"], after={"replacement": replacement})
         db.commit()
+        flagged = False
         if replacement is None:  # nothing took over: whoever is still short must not be forgotten
             still_open = _still_open(db, [int(x["mr_line_id"]) for x in lines])
             short = [
@@ -962,10 +972,10 @@ def _confirmed(
             ]
             if short and (slug := _tenant_of(db, tenant)):
                 shortage_cases.dropped(db, slug, mr_no, short, need_by=_first_need(lines))
+                flagged = True
         changed = ", ".join(sorted(set(moved)))
         raise Stale(
-            f"Stock changed for {head['no']} ({changed}). "
-            + (f"Review {replacement} before confirming." if replacement else "The material demand is no longer open."),
+            f"Stock changed for {head['no']} ({changed}). " + _after_change(replacement, flagged),
             replacement,
         )
     places = sorted({(r["item_code"], r["location_code"]) for r in rows})

@@ -65,6 +65,21 @@ test("the role home boards: Finance, Buyer and Manager rows all carry the one Ne
   assert.match(board.queue([item("PAY-1", "Open", "5040.00")], { board: "finance" }), /aria-label="Review PAY-1"/, "the spoken name says the verb shown");
 });
 
+test("Needs you now (Finance): a held invoice names its supplier, and the Document and Issue columns grow for the longest name and chip", () => {
+  const board = homeBoard();
+  const held = { record: "PI-2627-000066", title: "Invoices blocked", supplier: "Pune Copper Co.", detail: "Price above the order price on 1 line",
+    reason: "Invoices blocked", href: "#/invoices/PI-2627-000066", action: "Review" };
+  const line = { record: "Bank line · 12 Dec · ₹4,380", title: "Bank lines to confirm", detail: "", reason: "Supplier statement differences",
+    href: "#/reconciliation/bank", action: "Review" };
+  const html = board.queue([held, line], { board: "finance" });
+  assert.match(html, />Pune Copper Co\.</, "the supplier is in the Supplier column, not the reason");
+  assert.doesNotMatch(html, />Price above the order price on 1 line</);
+  assert.match(html, /Bank line · 12 Dec · ₹4,380/);
+  const [doc, , issue] = [...board.columns("finance", [held, line])];
+  assert.ok(doc.width > 184 && issue.width >= 30 * 6, "wide enough for the name and for the 30 letters of the chip");
+  assert.equal(board.columns("finance", [{ record: "PI-1", reason: "New" }])[2].width, 168, "short chips keep the usual width");
+});
+
 test("Needs you now: amounts keep their paise; counts and other text are left as written", () => {
   const DashKit = dashKit();
   const amount = (value) => DashKit.workRow(row({ amount: value, action: "Review" })).match(/<strong class="dash-row-amount"[^>]*>(.*?)<\/strong>/)[1];
@@ -75,6 +90,13 @@ test("Needs you now: amounts keep their paise; counts and other text are left as
   assert.equal(amount("2 lines"), "2 lines");
   assert.equal(amount("₹7.4 L"), "₹7.4 L", "a compact amount is text, not money");
   assert.match(DashKit.workRow(row({ amount: "₹5,040", action: "Review" })), /data-money-paise/);
+});
+
+test("a record preview does not ask for a material request its reader may not open, and the batch list is asked only by the Stock screen's readers", () => {
+  const kit = source("js/dash-kit.js");
+  assert.match(kit, /\^MR-\/\.test\(no\) && !Auth\.can\("material\.manage", "mrp\.run", "mrp\.release", "request\.view_own"\)[^]*?You cannot open this document/);
+  assert.ok(kit.indexOf("You cannot open this document") < kit.indexOf("TrackView.previewData(no)"), "refused before the request");
+  assert.match(source("js/views/material-requests.js"), /\[data-mr-batches\]"\) && Auth\.can\("stock\.view", "replenishment\.run"\)/);
 });
 
 test("Finance dashboard rows carry paise from the server, not whole rupees", () => {

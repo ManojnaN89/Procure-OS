@@ -564,6 +564,13 @@ def _release_due(
         rule_version=band.version,
         band=approved_versions.band_max(db, band, business_date(now)),
     )
+    if (
+        row["task_id"] is not None and row["reason_code"] == "daily_cap"
+    ):  # the day's limit let it through: nobody is needed
+        tasks.complete_task(
+            db, int(row["task_id"]), None, now=now, commit=False, actor=autopilot.ACTOR,
+            reason="The daily limit allowed the order and Autopilot issued it.",
+        )  # fmt: skip
     row = _change(db, row, "releasing", capacity_ref=capacity.log_id)
     dispatch.send_po(db, po_no, autopilot.ACTOR, tenant=tenant, now=now, decision=decision)
     return present(db, find(db, po_no, version) or row, now)
