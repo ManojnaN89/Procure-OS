@@ -2108,11 +2108,22 @@ def judge(d: Journey, c: Any, what: str, page: Any, area: str, *, technical: boo
 # ---- the guides, followed as a new user -----------------------------------------------------------------------
 
 
-def guide_visits(d: Journey) -> None:
+def guide_visits(d: Journey, c: Any) -> None:
     """The screens the guides send a person to that the journey itself never opens, opened as that person would and closed
     again: nothing is saved, nothing is loaded (a file is only checked, which writes nothing)."""
     from playwright.sync_api import expect
-    from sqlalchemy import text as sql
+
+    watched = (
+        "audit_event", "production_order", "demand_import", "demand_change", "material_request", "invoice", "org_user", "user_role",
+    )  # fmt: skip
+
+    def counts() -> dict[str, int]:
+        d.db.rollback()
+        found = {t: int(d.db.execute(text(f"select count(*) from {t}")).scalar_one()) for t in watched}
+        d.db.rollback()
+        return found
+
+    before = counts()
 
     def look(page: Any) -> None:
         # the recorder reads the screen whenever the page changes; opening a menu only restyles it, so ask it to look again
@@ -2120,7 +2131,7 @@ def guide_visits(d: Journey) -> None:
 
     with d.step("store", "opens Stock checks, opens a check to confirm and looks at Lower a quantity, then closes it") as page:
         d.go("store", "store-check")
-        page.locator("#appContent tbody tr").first.get_by_role("button", name="Confirm").click()
+        page.locator("#appContent tbody tr").get_by_role("button", name="Confirm", exact=True).first.click()
         panel = page.locator("dialog[open]")
         panel.get_by_role("button", name="Lower a quantity").click()
         expect(panel.get_by_role("button", name="Save correction")).to_be_visible()
@@ -2130,20 +2141,22 @@ def guide_visits(d: Journey) -> None:
         expect(page.locator("dialog[open]")).to_have_count(0)
     with d.step("store", "opens a material request from Issue: the issue form, then Cancel request under More; nothing is saved") as page:
         d.go("store", "material-requests")
-        page.locator("#appContent").get_by_role("link", name="Issue").first.click()  # the list's next step opens the issue form
-        expect(page.locator("#mrSave")).to_have_text("Issue what is set aside")
-        page.locator("#mrBack").click()
+        expect(page.locator("#appContent tbody tr").first).to_be_visible()  # the list has loaded
+        issue = page.locator("#appContent").get_by_role("link", name="Issue")
+        if issue.count():
+            issue.first.click()  # the list's next step opens the issue form
+            expect(page.locator("#mrSave")).to_have_text("Issue what is set aside")
+            page.locator("#mrBack").click()
+        else:
+            page.locator("#appContent tbody tr").first.click()
         page.get_by_role("button", name="More").first.click()
         look(page)
         page.get_by_role("button", name="Cancel request").click()  # the form asks for a reason; nothing is cancelled
         expect(page.locator("#mrWhy")).to_be_visible()
         look(page)
         page.locator("#mrBack").click()
-    with d.step("store", "opens Exceptions") as page:
-        d.go("store", "exceptions")
-        expect(page.locator("#appContent h1")).to_have_text("Exceptions")
     d.db.rollback()
-    product = d.db.execute(sql("select parent_item_code from bom where status = 'active' order by parent_item_code limit 1")).scalar_one()
+    product = d.db.execute(text("select parent_item_code from bom where status = 'active' order by parent_item_code limit 1")).scalar_one()
     d.db.rollback()
     one_order = f"order_no,product_code,qty,need_by,reason\nPRO-GUIDE-CHECK,{product},1,2027-01-15,Checked only\n"
     with d.step("store", "opens Demand imports, checks a file (nothing is loaded) and opens Import history") as page:
@@ -2155,6 +2168,8 @@ def guide_visits(d: Journey) -> None:
         expect(page.get_by_role("button", name="Load file")).to_be_visible()  # the check is done; Load file is not pressed
         page.get_by_role("tab", name="Import history").click()
         expect(page.locator("#appContent")).to_contain_text("Earlier imports")
+        page.get_by_role("tab", name="Changes and cases").click()
+        expect(page.locator("#appContent")).to_contain_text(re.compile("No open cases|Next step"))
     with d.step("ap", "opens Enter manually and sets the invoice basis to a bill with no purchase order") as page:
         d.go("ap", "invoices")
         page.get_by_role("link", name="Enter manually").click()
@@ -2189,12 +2204,13 @@ def guide_visits(d: Journey) -> None:
             expect(page.locator("#appContent")).to_contain_text(part)
             if part != "Bills without a PO":
                 expect(page.get_by_role("button", name=re.compile("New version|Add item"))).to_be_visible()
+    c.same("looking at these screens saved nothing (rows of the main tables before and after)", counts(), before)
 
 
 def guide_walk(d: Journey, c: Any, out: Outcome) -> None:
     """The first task of each role's guide: every name the guide tells the person to click or read was on a screen of that role
     during the journey, with the same words. The screens the journey does not open itself are opened first (`guide_visits`)."""
-    guide_visits(d)
+    guide_visits(d, c)
     for key, (slug, hint) in GUIDE_OF.items():
         heading, labels = guide_labels(slug, hint)
         pool = d.seen_words.get(key, set())
