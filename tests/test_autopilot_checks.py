@@ -539,7 +539,7 @@ def test_pure_an_rfq_goes_by_itself_only_to_as_many_suppliers_as_the_buying_rule
     # Then the first waits for the Buyer with the reason in words, the second goes
     assert (few.code, few.status) == ("too_few_suppliers", "fail")
     assert few.detail.startswith("Only 1 supplier invited and the buying rule needs 2")
-    assert enough.status == "pass"
+    assert enough.status == "pass" and enough.detail == "2 suppliers invited; the rule needs 2"
 
 
 def test_pure_a_stock_check_waits_for_operations_when_stock_on_quality_hold_could_cover_it():

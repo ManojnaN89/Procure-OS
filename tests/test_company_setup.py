@@ -21,7 +21,7 @@ from p2p.erp import ownership
 from p2p.main import app
 from p2p.platform import permissions, routing, sod, tenants, users
 from p2p.platform.settings import value as company_setting
-from p2p.platform.setup_api import ADMIN_REQUIRED, PERMISSIONS, policy_value_on
+from p2p.platform.setup_api import ADMIN_REQUIRED, PERMISSIONS, TOLERANCES, policy_value_on
 from p2p.platform.tokens import create_access_token
 from p2p.receiving import goods
 from p2p.requests.material import AUTO_SUBMIT_STOCK_CHECK_REQUESTS
@@ -1040,3 +1040,10 @@ def test_an_administrator_cannot_give_themselves_a_role_or_an_approval_limit(s: 
     assert (
         s.post(f"/api/setup/people/{s.buyer}/roles", json={"role": "Store", "reason": "cover"}).status_code == 201
     )  # another person, as before
+
+
+def test_the_two_price_limits_are_worded_as_both_needed() -> None:
+    # Given the match passes a higher invoice price only within the percentage and within the rupees (formulas/matching.py)
+    label = TOLERANCES["price_abs"][0]
+    # Then the second limit is not worded as an alternative
+    assert label.startswith("And ") and " or " not in label.lower()

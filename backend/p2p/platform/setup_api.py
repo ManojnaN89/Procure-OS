@@ -975,7 +975,7 @@ POLICIES: dict[str, tuple[str, str, str, str, str, int | Decimal | None, int | D
 }
 TOLERANCES: dict[str, tuple[str, str, int | Decimal | None, int | Decimal | None]] = {
     "price_pct": ("Invoice price above the order price (%)", "decimal", 0, 100),
-    "price_abs": ("Or by this many rupees on the line", "decimal", 0, None),
+    "price_abs": ("And by no more than this many rupees on the line", "decimal", 0, None),
     "qty_pct": ("Invoice quantity above what was received (%)", "decimal", 0, 100),
     "tax_line_abs": ("GST on an invoice line may differ from the order's by (rupees per tax head)", "decimal", 0, None),
     "receipt_over_pct": ("Goods received above the quantity ordered (%)", "decimal", 0, 100),

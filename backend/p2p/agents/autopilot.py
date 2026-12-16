@@ -28,6 +28,7 @@ from p2p.erp import freshness
 from p2p.formulas.calendar import business_now
 from p2p.formulas.contracts import ceiling_breach
 from p2p.formulas.money import format_qty, to_decimal
+from p2p.formulas.words import count
 from p2p.platform import audit, events, outbox, permissions, reference, settings, sod, tasks, tenants, workflows
 from p2p.platform.rows import rows
 
@@ -301,7 +302,7 @@ def _enough_suppliers(facts: Facts) -> Check:
     invited, needed = len(_entries(facts.get("supplier") or [])), _count(facts["invitees_required"])
     evidence = {"invited": invited, "required": needed, "rule": _field(facts.get("invitees_rule"))}
     if invited >= needed:
-        return Check("too_few_suppliers", "pass", f"{invited} of the {needed} suppliers the rule needs are invited",
+        return Check("too_few_suppliers", "pass", f"{count(invited, 'supplier')} invited; the rule needs {needed}",
                      evidence)  # fmt: skip
     return Check(
         "too_few_suppliers",

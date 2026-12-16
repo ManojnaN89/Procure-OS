@@ -290,3 +290,4 @@ def test_material_only_form_records_demand_and_waits_for_the_manager(
         },
     )
     assert forbidden.status_code == 403
+    assert forbidden.json()["detail"] == "This demand decision belongs to Priya Manager."  # names the reviewer

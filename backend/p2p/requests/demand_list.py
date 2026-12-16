@@ -203,6 +203,12 @@ def _assignee(db: Session, task_id: int | None) -> int | None:
     return db.execute(text("select assignee from task where id = :id"), {"id": task_id}).scalar()
 
 
+def _person_name(db: Session, user_id: int | None) -> str | None:
+    if user_id is None:
+        return None
+    return db.execute(text("select display_name from user_profile where user_id = :u"), {"u": user_id}).scalar()
+
+
 def _check_why(figures: dict[str, Any]) -> dict[str, Any]:
     labels = {
         "stock_covers": "Usable stock covers the need",
@@ -811,7 +817,7 @@ def decide(
             )
         )
     if not eligible or workflow.org_code_of(db, user_id) == head["requester"] and head["requester"]:
-        raise NeedError("This demand decision belongs to the assigned reviewer.", 403)
+        raise NeedError(f"This demand decision belongs to {_person_name(db, assignee) or 'the assigned reviewer'}.", 403)
     if chosen["source_revision"] != revision or chosen["status"] != "held":
         raise NeedError("The demand revision or state has changed.")
     ids = [r["id"] for r in rows]
