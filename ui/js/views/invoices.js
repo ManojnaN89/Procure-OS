@@ -769,9 +769,12 @@ const InvoicesView = {
     const shown = [...new Set([...problems, ...(draft.warnings || [])])]; // warnings are what Enter invoice would refuse or cancel
     const warnings = shown.length ? UI.callout("warning", "Check against the document",
       `<ul class="u-list">${shown.map((problem) => `<li>${this.esc(problem)}</li>`).join("")}</ul>`) : "";
+    const noted = (draft.assumptions || []).length ? UI.callout("info", "Noted while reading",
+      `<ul class="u-list">${draft.assumptions.map((note) => `<li>${this.esc(note)}</li>`).join("")}</ul>`) : "";
     const checkForm = `<form id="draftReviewForm" class="u-stack">
       <p class="cell-muted u-m-0">${readSource} · ${confidence}</p>
       ${warnings}
+      ${noted}
       ${UI.tabs("draftTabs", [
         { key: "header", label: "Header", html: header },
         { key: "lines", label: "Lines", count: draft.lines?.length, html: lines },

@@ -749,6 +749,25 @@ def _without_charge_rows(d: Draft, lines: list[ReadLine], pool: list[Candidate],
     return keep
 
 
+def _re_pointed_orders(db: Session, supplier: str, reading: InvoiceReading, pool: list[Candidate], d: Draft) -> list[str]:
+    """A note for each order the invoice prints that is not an open order of the supplier: its lines were matched to
+    other orders by item, and AP should see that the page and the draft say different things."""
+    used = list(dict.fromkeys(ln.po_no for ln in d.lines if ln.po_no))
+    printed = dict.fromkeys([*reading.po_numbers, *(ln.po_no for ln in reading.lines if ln.po_no)])
+    notes = []
+    for no in printed:
+        if not used or any(c.po_no == no for c in pool):
+            continue
+        owner = db.execute(text("select supplier_code from po where no = :n"), {"n": no}).scalar()
+        what = (
+            f"an order of {owner}, not of {supplier}"
+            if owner and owner != supplier
+            else "not an order that is open for " + supplier
+        )
+        notes.append(f"The invoice prints order {no}, {what}; its lines were matched to {' and '.join(used)} by item")
+    return notes
+
+
 def draft_from_reading(
     db: Session,
     supplier: str,
@@ -828,6 +847,7 @@ def draft_from_reading(
             bill_possible=d.doc_type == "invoice"
             and bool(reading.invoice_date and non_po.approved_categories(db, supplier, reading.invoice_date)),
         )  # fmt: skip
+    d.assumptions += _re_pointed_orders(db, supplier, reading, pool, d)
     if reading.ref_invoice_no and d.doc_type in ("credit_note", "debit_note"):
         d.ref_invoice_no = _ref_invoice(db, supplier, reading.ref_invoice_no)
         if d.ref_invoice_no is None:

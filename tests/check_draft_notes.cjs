@@ -47,3 +47,10 @@ test("what Enter invoice would refuse is on the draft before it is pressed", asy
   assert.match(html, /Check against the document/);
   assert.match(html, /already on file as PI-2627-000001/);
 });
+
+test("an order printed that was not used is noted on the draft", async () => {
+  const html = await opened({ ...read, id: 1, status: "pending", supplier_code: "S1", number: "N1", date: "2026-11-06", type: "invoice",
+    problems: [], checks: {}, warnings: [], assumptions: ["The invoice prints order PO-9, an order of S2, not of S1; its lines were matched to PO-1 by item"] });
+  assert.match(html, /Noted while reading/);
+  assert.match(html, /prints order PO-9/);
+});

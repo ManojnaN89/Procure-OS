@@ -830,6 +830,45 @@ def test_a_draft_dismissed_or_applied_has_no_warnings_and_the_api_sends_them_wit
     assert reading.draft_warnings(ledger, _draft(ledger, draft_id)) == []
 
 
+def test_an_order_printed_that_is_not_an_open_order_of_the_supplier_is_noted_with_the_order_used(
+    ledger: Session, outbox: Outbox  # noqa: F811
+) -> None:
+    po_no, _ = _goods(ledger)
+    spec = _spec("PO-ZZ-1")
+
+    draft = _draft(ledger, _read(ledger, docs.make(spec), _gateway(_says(spec))[0]))
+
+    assert draft["proposal"]["lines"][0]["po_no"] == po_no  # matched by item, as before
+    assert draft["assumptions"] == [
+        f"The invoice prints order PO-ZZ-1, not an order that is open for S1; its lines were matched to {po_no} by item"
+    ]
+
+
+def test_an_order_printed_that_belongs_to_another_supplier_is_named_as_that(
+    ledger: Session, outbox: Outbox  # noqa: F811
+) -> None:
+    po_no, _ = _goods(ledger)
+    ledger.execute(text("create temp table other_po as select * from po where no = :n"), {"n": po_no})
+    ledger.execute(text("update other_po set no = 'PO-ZZ-2', supplier_code = 'S2', portal_id = 987654321"))
+    ledger.execute(text("insert into po overriding system value select * from other_po"))
+    spec = _spec("PO-ZZ-2")
+
+    draft = _draft(ledger, _read(ledger, docs.make(spec), _gateway(_says(spec))[0]))
+
+    assert draft["assumptions"] == [
+        f"The invoice prints order PO-ZZ-2, an order of S2, not of S1; its lines were matched to {po_no} by item"
+    ]
+
+
+def test_an_order_printed_that_is_the_suppliers_own_adds_no_note(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
+    po_no, _ = _goods(ledger)
+    spec = _spec(po_no)
+
+    draft = _draft(ledger, _read(ledger, docs.make(spec), _gateway(_says(spec))[0]))
+
+    assert draft["assumptions"] == []
+
+
 def test_a_dismissed_draft_cannot_be_confirmed_and_both_decisions_are_audited(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
     po_no, _ = _goods(ledger)
     draft_id = _read(ledger, docs.make(_spec(po_no), qr=True), _gateway("{}")[0])
