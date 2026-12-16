@@ -372,11 +372,56 @@ def test_resend_window_and_request_limit_have_exclusive_lower_bounds(portal_worl
     clock[0] = START + timedelta(seconds=30)
     assert _issue(co).status_code == 202 and len(sent) == 2
 
-    # Then the fifth request is throttled until the oldest hit falls out at equality
+    # Then the fifth request for this email (the unknown supplier's is counted on its own) is throttled until the
+    # oldest hit falls out at equality
+    assert _issue(co).status_code == 202
     refused = _issue(co)
     assert refused.status_code == 429 and refused.headers["retry-after"] == "570"
     clock[0] = START + timedelta(seconds=600)
     assert _issue(co).status_code == 202
+
+
+def _issue_for(co, email):
+    return client.post(f"{PATH}/auth/code", json={"company": co.slug, "supplier_code": "A", "email": email})
+
+
+def test_suppliers_behind_one_address_can_each_ask_for_a_code_but_one_email_stays_limited(portal_world):
+    # Given four suppliers' staff behind one office address (the test client has a single address)
+    make, _, _ = portal_world
+    co = make()
+
+    # When each asks for a code, then none of them is blocked by the others
+    for n in range(4):
+        assert _issue_for(co, f"staff{n}@office.example").status_code == 202
+
+    # And one email is still stopped at its own limit of four requests in the window
+    assert [_issue_for(co, "one@office.example").status_code for _ in range(5)] == [202, 202, 202, 202, 429]
+
+
+def test_one_address_asking_very_often_is_still_stopped_at_ten_times_the_email_limit(portal_world):
+    # Given an address that has asked for 40 codes (ten times the limit of four) for 40 different emails
+    make, clock, _ = portal_world
+    co = make()
+    assert supplier_portal_auth.ADDRESS_LIMIT_MULTIPLE == 10
+    for n in range(40):
+        assert _issue_for(co, f"person{n}@office.example").status_code == 202
+
+    # When it asks again, then the 41st request is refused until the oldest leaves the window
+    refused = _issue_for(co, "person40@office.example")
+    assert refused.status_code == 429 and refused.headers["retry-after"] == "600"
+    clock[0] = START + timedelta(seconds=600)
+    assert _issue_for(co, "person40@office.example").status_code == 202
+
+
+def test_guessing_one_emails_code_is_stopped_at_the_same_count_as_before(portal_world):
+    # Given a code for one email: the 12 checks the window allows per email are used up
+    make, _, _ = portal_world
+    co = make()
+    assert co.register("A").status_code == 200 and _issue(co).status_code == 202
+    assert [_verify(co, "incorrect").status_code for _ in range(12)] == [401] * 12
+
+    # When the 13th guess is made, then it is refused, though the address (ten times the limit) has room left
+    assert _verify(co, "incorrect").status_code == 429
 
 
 @pytest.mark.parametrize("wrong", [4, 5])
