@@ -297,6 +297,7 @@ def _unordered_json(r: dict[str, Any], db: Session, user_id: int) -> dict[str, A
         "invoice_matched": bool(r["invoiced_in_full"]) and r["status"] == "received",
         "decision_note": r["decision_note"], "po_no": r["po_no"], "po_status": r["po_status"], "gr_no": r["gr_no"],
         "returned_on": r["returned_on"].isoformat() if r["returned_on"] else None, "return_ref": r["return_ref"],
+        "warning": unordered.blocked_words(r["supplier"], r["supplier_status"]) if r["status"] == "pending" else None,
         "can_decide": can_decide,
         "can_order": r["status"] == "approved" and can_anywhere(db, user_id, "po.create"),
         "can_receive": r["status"] == "ordered" and r["po_status"] in goods.RECEIVABLE
@@ -328,7 +329,7 @@ def record_unordered(payload: dict[str, Any], db: Db, ctx: Store) -> dict[str, A
     except (KeyError, TypeError):
         raise HTTPException(422, "supplier_code, item_code, qty, location_code and reason are needed") from None
     no: str = _guard(lambda: unordered.record(db, data, ctx.user_id, as_of=business_today()))
-    return {"receipt": no, "status": "pending"}
+    return {"receipt": no, "status": "pending", "warning": unordered.supplier_warning(db, data.supplier_code)}
 
 
 @router.post("/api/unordered-receipts/{no}/approve")
