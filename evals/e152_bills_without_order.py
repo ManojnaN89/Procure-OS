@@ -91,16 +91,16 @@ def run(ctx) -> Outcome:
     no = (body.get("invoice") or {}).get("no") if isinstance(body.get("invoice"), dict) else body.get("invoice")
     if body.get("status") != "awaiting_authorisation":
         out.find("high", f"a clean bill is {body.get('status')}, not waiting for its authoriser")
-    if body.get("authoriser") != "U07":
-        out.find("high", f"the authoriser is {body.get('authoriser')}; CC-ADM's owner U07 is due")
+    if body.get("authoriser") != "U01":
+        out.find("high", f"the authoriser is {body.get('authoriser')}; CC-ADM's owner U01 (Operations) is due")
     detail = client.get(f"/api/invoices/{no}", headers=b.person(world, "AP"))
     if detail.status_code != 200:
         out.find("high", f"the bill's page answered {detail.status_code}")
     elif D(detail.json().get("total", 0)) != totals["N1"]:
         out.find("high", f"the bill totals {detail.json().get('total')}; {totals['N1']} is due")
-    authorised = client.post(f"/api/invoices/{no}/authorise", json={}, headers=b.org_login(world, "U07"))
+    authorised = client.post(f"/api/invoices/{no}/authorise", json={}, headers=b.org_login(world, "U01"))
     if authorised.status_code != 200:
-        out.find("high", f"U07 could not authorise the bill: {authorised.status_code} {authorised.text[:200]}")
+        out.find("high", f"U01 could not authorise the bill: {authorised.status_code} {authorised.text[:200]}")
     else:
         db.expire_all()
         row = b.all_rows(world, "select status, approval_rule_code, due_date, total from invoice where no = :n", n=no)[0]
@@ -112,8 +112,8 @@ def run(ctx) -> Outcome:
             out.find("high", f"the recorded total is {row[3]}")
 
     # ---- N2: the manager's band, with its engagement letter ----
-    # NPO-02 names the Manager (U07), who owns CC-ADM and would authorise the bill himself and then be left out of its chain:
-    # the fee is booked to CC-PRD (owner U01, Operations), so U01 authorises and the Manager approves
+    # NPO-02 names the Manager (U07); CC-ADM's owner is U01 (Operations), so U01 authorises and the Manager approves
+    # (the owner decided this on 16 Dec; this fee is booked to CC-PRD, also owned by U01)
     n2_resp = bill("PRF", "75000.00", supplier_code="SUP-011", number="MG/2627/112", on=date(2026, 11, 19),
                    documents=[{"id": copy, "kind": "copy"}, {"id": letter, "kind": "supporting"}],
                    cost_centre_code="CC-PRD")

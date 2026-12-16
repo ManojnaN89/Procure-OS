@@ -103,7 +103,7 @@ approver_roles:
 cost_centres:
   - [CC-PRD, Production (materials), PRD, U01]
   - [CC-MNT, Maintenance (spares and services), PRD, U01]
-  - [CC-ADM, Plant administration, MGT, U07]
+  - [CC-ADM, Plant administration, MGT, U01]
   - [CC-TRY, Trial pump tooling, PRD, U01]
 
 # A purchase request up to Rs 50,000 approves itself from 1 Nov 2026 (REQ-01 v2, REQ-B1 v2); above it the Manager decides

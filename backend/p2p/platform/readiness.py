@@ -379,7 +379,7 @@ def _non_po_enabled(db: Session, on: date) -> bool:
     return bool(int(enabled))
 
 
-def _non_po_rules(db: Session, on: date) -> list[str]:
+def _non_po_rules(db: Session, people: People, on: date) -> list[str]:
     """A category that may be billed without an order needs a `non_po_invoice` approval row: otherwise its bills wait
     for a rule that does not exist (block 10, 10.3.2)."""
     if not _non_po_enabled(db, on):
@@ -392,8 +392,53 @@ def _non_po_rules(db: Session, on: date) -> list[str]:
         {"d": on},
     ).scalar_one()
     if int(rows):
-        return []
+        return _non_po_owners(db, people, on)
     return ["a category may be billed without an order but no non_po_invoice approval rule is in force"]
+
+
+def _non_po_owners(db: Session, people: People, on: date) -> list[str]:
+    """A cost centre whose owner would authorise a bill and be the only person its approval rule names leaves that bill
+    with no approver (one person never does both). Checked the way the bill is: the owner authorises, then the chain is
+    resolved without them."""
+    problems = []
+    rows = db.execute(
+        text(
+            "select rule_code, approver_chain, department_code, coalesce(location_code, 'ANY') as location_code "
+            "from approval_rule where document = 'non_po_invoice' and effective_from <= :d "
+            "and (effective_to is null or effective_to >= :d) order by min_value, rule_code"
+        ),
+        {"d": on},
+    ).mappings()
+    chains = [(r, chain_roles(str(r["approver_chain"]))) for r in rows]
+    for cc in db.execute(
+        text(
+            "select c.code, c.name, c.department_code, c.location_code, c.owner_user, d.head_user, "
+            "(select u.manager_code from org_user u where u.code = c.owner_user) as owner_manager "
+            "from cost_centre c left join department d on d.code = c.department_code "
+            "where c.active order by c.code"
+        )
+    ).mappings():
+        owners = [str(x) for x in (cc["owner_user"], cc["head_user"], cc["owner_manager"]) if x]
+        where = f"cost centre {cc['code']} ({cc['name']})"
+        if not owners:
+            problems.append(f"{where} has no owner, so a bill on it has no one to authorise it")
+            continue
+        for rule, (adds, roles) in chains:
+            if adds or not roles or rule["department_code"] not in ("ANY", cc["department_code"]):
+                continue
+            if rule["location_code"] not in ("ANY", cc["location_code"]):
+                continue
+            try:
+                resolve_chain(
+                    db, roles, requester=None, department=cc["department_code"], on_date=on,
+                    location=cc["location_code"], exclude=frozenset({owners[0]}),
+                )  # fmt: skip
+            except ApprovalRuleError:
+                problems.append(
+                    f"{where}: its owner {people.person_name(owners[0])} would authorise a bill and is also the only "
+                    f"approver {rule['rule_code']} names, so that bill has no approver: name another owner"
+                )
+    return problems
 
 
 def _payment_coverage(db: Session, people: People, on: date) -> list[str]:
@@ -639,8 +684,8 @@ PLAN: tuple[Planned, ...] = (
             "#/configuration/approvals", lambda db, people, profile, on: _approvers(db, people, on)),
     Planned("approvers", "setup", "Every requester has someone else to approve their requests", "warning",
             "#/configuration/approvals", lambda db, people, profile, on: _requesters(db, people, on)),
-    Planned("non_po_rules", "setup", "Bills without an order have an approval rule", "warning",
-            "#/configuration/buying-rules?tab=non-po-rules", lambda db, people, profile, on: _non_po_rules(db, on)),
+    Planned("non_po_rules", "setup", "Bills without an order have an approver", "warning",
+            "#/configuration/buying-rules?tab=non-po-rules", lambda db, people, profile, on: _non_po_rules(db, people, on)),
     Planned("separation", "setup", "Every two-person control has a second person", "blocker",
             "#/configuration/people-roles?tab=roles", lambda db, people, profile, on: _separation(db, people, on)),
     Planned("duties", "setup", "Five different people for the five duties of a case", "blocker",

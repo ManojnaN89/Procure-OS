@@ -83,7 +83,7 @@ def run(ctx) -> Outcome:
     refused = client.post(f"/api/invoices/{no_small}/authorise", json={}, headers=b.person(world, "AP"))
     if refused.status_code != 403:
         out.find("high", f"AP authorised its own bill: {refused.status_code}")
-    ok = client.post(f"/api/invoices/{no_small}/authorise", json={}, headers=b.org_login(world, "U07"))
+    ok = client.post(f"/api/invoices/{no_small}/authorise", json={}, headers=b.org_login(world, "U01"))
     if ok.status_code != 200:
         out.find("high", f"the owner could not authorise: {ok.status_code} {ok.text[:200]}")
     db.expire_all()
@@ -91,19 +91,19 @@ def run(ctx) -> Outcome:
         world, "select status, authorised_by, approved_by, approval_rule_code, due_date from invoice where no = :n", n=no_small
     )[0]
     out.metrics["the small bill after authorisation"] = row
-    u07 = str(world.org_logins.get("U07") or "")
+    u01 = str(world.org_logins.get("U01") or "")
     # `authorised_by`/`approved_by` are the acting login's id; the authoriser column keeps the org code
-    if (row[0], str(row[1]), str(row[2]), str(row[3])) != ("approved", "U07", u07, "NPO-01"):
+    if (row[0], str(row[1]), str(row[2]), str(row[3])) != ("approved", "U01", u01, "NPO-01"):
         out.find(
             "high",
-            f"the small bill reads {row}: the auto band approves on the owner's authorisation (login {u07}), "
+            f"the small bill reads {row}: the auto band approves on the owner's authorisation (login {u01}), "
             "approved_by that same person, under NPO-01",
         )
     if row[4] is not None and str(row[4]) != "2026-12-23":
         out.find("high", f"its due date is {row[4]}; NET30 from the bill of 23 Nov 2026 is 23 Dec 2026")
 
-    # The Manager (U07) approves a fee above 50,000 (NPO-02) and owns CC-ADM, so he would authorise it himself and be left
-    # out of its chain: the fee is booked to CC-PRD, whose owner U01 (Operations) authorises
+    # The Manager (U07) approves a fee above 50,000 (NPO-02); the owner of CC-PRD and of CC-ADM is U01 (Operations),
+    # who authorises it, so the two never meet in one person
     fee_resp = enter("PRF", "75000.00", supplier_code="SUP-011", number="MG/2627/112", supporting=True,
                      cost_centre="CC-PRD")
     if fee_resp.status_code not in (200, 201):
