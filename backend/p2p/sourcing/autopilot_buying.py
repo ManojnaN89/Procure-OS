@@ -17,7 +17,7 @@ from p2p.formulas.calendar import IST
 from p2p.formulas.orders import current_gst_rate
 from p2p.masters import supplier_status
 from p2p.orders import autopilot_release, award_plan, quotes
-from p2p.platform import audit, events, permissions, routing, worker
+from p2p.platform import audit, events, permissions, proposals, routing, worker
 from p2p.platform.rows import rows
 from p2p.platform.sod import Actor
 from p2p.sourcing import notes, service
@@ -288,6 +288,8 @@ def _send(db: Session, tenant: str, rfq: dict[str, Any], now: datetime, attempt_
         current = rows(db, "select * from rfq where no = :n", n=no)[0]
         if current["status"] == "sent":
             schedule_close(tenant, current)
+            if _waiting_proposal(db, rfq):  # an earlier stop offered it to the buyer: nothing is left to confirm
+                proposals.withdraw(db, int(rfq["proposal_id"]), None, f"{no} was sent by Autopilot", stale=True)
     else:
         _offer_to_buyer(db, rfq, suppliers)
         db.commit()
@@ -297,14 +299,17 @@ def _send(db: Session, tenant: str, rfq: dict[str, Any], now: datetime, attempt_
 def _offer_to_buyer(db: Session, rfq: dict[str, Any], suppliers: list[str]) -> None:
     """Autopilot stopped: the buyer sends the RFQ by the manual way (the same proposal, so the same permission,
     audit and reason). One is made once; a proposal still waiting or an RFQ with nobody invited needs none."""
-    waiting = (
+    if suppliers and not _waiting_proposal(db, rfq):
+        service.confirm_send(db, rfq["no"], autopilot.ACTOR)
+
+
+def _waiting_proposal(db: Session, rfq: dict[str, Any]) -> bool:
+    return bool(
         rfq["proposal_id"]
         and db.execute(
             text("select status = 'pending' from proposal where id = :p"), {"p": rfq["proposal_id"]}
         ).scalar()
     )
-    if suppliers and not waiting:
-        service.confirm_send(db, rfq["no"], autopilot.ACTOR)
 
 
 def _recommended(line: quotes.LineComparison, walk: Mapping[int, Decimal] | None = None) -> list[tuple[str, Decimal]]:

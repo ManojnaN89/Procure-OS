@@ -196,8 +196,43 @@ def test_a_buyer_sends_an_rfq_autopilot_stopped_for_too_few_suppliers(db: Sessio
     decision = autopilot_buying._send(db, db.info["slug"], rfq, NOW, "stop-1")  # noqa: SLF001
     assert not decision.allowed
     assert "too_few_suppliers" in [c.code for c in decision.checks if c.status == "fail"]
+    assert db.execute(text("select status from rfq where no = :n"), {"n": rfq_no}).scalar_one() == "draft"  # not sent by itself
     # Then the buyer can send it from the confirm path, as for a manual RFQ, and it is audited
     done = service.confirm_many(db, [rfq_no], buyer)[0]
     assert done.status == "sent" and done.sent == 3, done.reason
     assert db.execute(text("select confirmed_by from rfq where no = :n"), {"n": rfq_no}).scalar_one() == buyer
     assert db.execute(text("select count(*) from audit_event where action = 'rfq.confirm'")).scalar_one() == 1
+
+
+def test_an_rfq_autopilot_sends_after_an_earlier_stop_leaves_nothing_for_the_buyer_to_confirm(
+    db: Session, outbox: Outbox, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:  # fmt: skip
+    from types import SimpleNamespace
+
+    from test_autopilot_policy import NOW
+
+    from p2p.agents import autopilot
+    from p2p.sourcing import autopilot_buying
+
+    # Given an RFQ Autopilot stopped once, so a proposal waits for the buyer
+    _buyer(db)
+    db.execute(text("update autopilot_policy_version set enabled = true where revision = 1"))
+    rfq_no = _source(db, _request(db, "R-1", [("B", "5", None, "C1")]), dispatch=False).rfqs[0]
+    db.execute(text("update rfq set min_quotes = 9 where no = :n"), {"n": rfq_no})
+
+    def current() -> dict[str, object]:
+        return dict(db.execute(text("select * from rfq where no = :n"), {"n": rfq_no}).mappings().one())
+
+    autopilot_buying._send(db, db.info["slug"], current(), NOW, "stop-1")  # noqa: SLF001
+    pid = current()["proposal_id"]
+    assert pid is not None
+    # When Autopilot may send it on a later try
+    monkeypatch.setattr(autopilot, "may_do", lambda *a, **k: SimpleNamespace(allowed=True, checks=[]))
+    monkeypatch.setattr(
+        autopilot_buying.service, "send_rfq",
+        lambda d, no, *a, **k: d.execute(text("update rfq set status = 'sent', sent_at = now() where no = :n"), {"n": no}),
+    )  # fmt: skip
+    monkeypatch.setattr(autopilot_buying, "schedule_close", lambda *a: None)
+    autopilot_buying._send(db, db.info["slug"], current(), NOW, "try-2")  # noqa: SLF001
+    # Then the buyer's proposal is closed
+    assert db.execute(text("select status from proposal where id = :p"), {"p": pid}).scalar_one() != "pending"
