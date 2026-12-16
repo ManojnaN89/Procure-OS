@@ -788,14 +788,17 @@ def test_a_draft_says_before_confirm_that_its_number_is_already_on_file(ledger: 
 
 def _buyer_gstin_of(db: Session, draft_id: int, gstin: str) -> dict[str, Any]:
     db.execute(
-        text("update invoice_draft set proposal = jsonb_set(proposal, '{buyer_gstin}', to_jsonb(cast(:g as text))) where id = :i"),
+        text(
+            "update invoice_draft set proposal = jsonb_set(proposal, '{buyer_gstin}', to_jsonb(cast(:g as text))) where id = :i"
+        ),
         {"g": gstin, "i": draft_id},
     )
     return _draft(db, draft_id)
 
 
 def test_a_draft_says_before_confirm_that_the_buyer_gstin_is_malformed_or_not_the_orders(
-    ledger: Session, outbox: Outbox  # noqa: F811
+    ledger: Session,
+    outbox: Outbox,  # noqa: F811
 ) -> None:
     po_no, _ = _goods(ledger)
     draft_id = _read(ledger, docs.make(_spec(po_no)), _gateway(_says(_spec(po_no)))[0])
@@ -814,7 +817,8 @@ def test_a_draft_says_before_confirm_that_the_buyer_gstin_is_malformed_or_not_th
 
 
 def test_a_draft_dismissed_or_applied_has_no_warnings_and_the_api_sends_them_with_the_draft(
-    ledger: Session, outbox: Outbox  # noqa: F811
+    ledger: Session,
+    outbox: Outbox,  # noqa: F811
 ) -> None:
     po_no, logins = _goods(ledger)
     draft_id = _read(ledger, docs.make(_spec(po_no)), _gateway(_says(_spec(po_no)))[0])
@@ -831,7 +835,8 @@ def test_a_draft_dismissed_or_applied_has_no_warnings_and_the_api_sends_them_wit
 
 
 def test_an_order_printed_that_is_not_an_open_order_of_the_supplier_is_noted_with_the_order_used(
-    ledger: Session, outbox: Outbox  # noqa: F811
+    ledger: Session,
+    outbox: Outbox,  # noqa: F811
 ) -> None:
     po_no, _ = _goods(ledger)
     spec = _spec("PO-ZZ-1")
@@ -845,7 +850,8 @@ def test_an_order_printed_that_is_not_an_open_order_of_the_supplier_is_noted_wit
 
 
 def test_an_order_printed_that_belongs_to_another_supplier_is_named_as_that(
-    ledger: Session, outbox: Outbox  # noqa: F811
+    ledger: Session,
+    outbox: Outbox,  # noqa: F811
 ) -> None:
     po_no, _ = _goods(ledger)
     ledger.execute(text("create temp table other_po as select * from po where no = :n"), {"n": po_no})

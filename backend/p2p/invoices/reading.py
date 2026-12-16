@@ -749,7 +749,9 @@ def _without_charge_rows(d: Draft, lines: list[ReadLine], pool: list[Candidate],
     return keep
 
 
-def _re_pointed_orders(db: Session, supplier: str, reading: InvoiceReading, pool: list[Candidate], d: Draft) -> list[str]:
+def _re_pointed_orders(
+    db: Session, supplier: str, reading: InvoiceReading, pool: list[Candidate], d: Draft
+) -> list[str]:
     """A note for each order the invoice prints that is not an open order of the supplier: its lines were matched to
     other orders by item, and AP should see that the page and the draft say different things."""
     used = list(dict.fromkeys(ln.po_no for ln in d.lines if ln.po_no))
@@ -1152,7 +1154,11 @@ def draft_warnings(db: Session, row: dict[str, Any]) -> list[str]:
     if row["status"] not in ("pending", "needs_person") or not proposal:
         return []
     out: list[str] = []
-    supplier, number, written = proposal.get("supplier_code"), proposal.get("invoice_number"), proposal.get("invoice_date")
+    supplier, number, written = (
+        proposal.get("supplier_code"),
+        proposal.get("invoice_number"),
+        proposal.get("invoice_date"),
+    )
     if supplier and number and written:
         on = date.fromisoformat(str(written))
         key = matching.normalize_invoice_no(str(number))

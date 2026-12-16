@@ -465,14 +465,18 @@ def test_a_credit_note_naming_a_number_two_invoices_have_is_refused_in_words(led
 
     with pytest.raises(invoices.InvoiceError, match=rf"2 invoices of S1 \({first.no}, {second.no}\): give our number"):
         _credit_for(ledger, "DC/0415", "CN-8")
-    assert _row(ledger, _credit_for(ledger, second.no, "CN-9").no)["ref_invoice_no"] == second.no  # our number still works
+    assert (
+        _row(ledger, _credit_for(ledger, second.no, "CN-9").no)["ref_invoice_no"] == second.no
+    )  # our number still works
 
 
 def test_a_credit_note_naming_a_number_no_invoice_has_is_refused_in_words(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
     po_no, _ = _goods(ledger, qty="10")
     _invoice(ledger, po_no, "10", "100")
 
-    with pytest.raises(invoices.InvoiceError, match="NOPE-1 is not an invoice of S1: give our invoice number, or the number"):
+    with pytest.raises(
+        invoices.InvoiceError, match="NOPE-1 is not an invoice of S1: give our invoice number, or the number"
+    ):
         _credit_for(ledger, "NOPE-1", "CN-10")
 
 
