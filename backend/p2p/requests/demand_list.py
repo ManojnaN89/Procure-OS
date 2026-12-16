@@ -817,7 +817,9 @@ def decide(
             )
         )
     if not eligible or workflow.org_code_of(db, user_id) == head["requester"] and head["requester"]:
-        raise NeedError(f"This demand decision belongs to {_person_name(db, assignee) or 'the assigned reviewer'}.", 403)
+        raise NeedError(
+            f"This demand decision belongs to {_person_name(db, assignee) or 'the assigned reviewer'}.", 403
+        )
     if chosen["source_revision"] != revision or chosen["status"] != "held":
         raise NeedError("The demand revision or state has changed.")
     ids = [r["id"] for r in rows]

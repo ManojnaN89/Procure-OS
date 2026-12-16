@@ -297,9 +297,12 @@ def _send(db: Session, tenant: str, rfq: dict[str, Any], now: datetime, attempt_
 def _offer_to_buyer(db: Session, rfq: dict[str, Any], suppliers: list[str]) -> None:
     """Autopilot stopped: the buyer sends the RFQ by the manual way (the same proposal, so the same permission,
     audit and reason). One is made once; a proposal still waiting or an RFQ with nobody invited needs none."""
-    waiting = rfq["proposal_id"] and db.execute(
-        text("select status = 'pending' from proposal where id = :p"), {"p": rfq["proposal_id"]}
-    ).scalar()
+    waiting = (
+        rfq["proposal_id"]
+        and db.execute(
+            text("select status = 'pending' from proposal where id = :p"), {"p": rfq["proposal_id"]}
+        ).scalar()
+    )
     if suppliers and not waiting:
         service.confirm_send(db, rfq["no"], autopilot.ACTOR)
 

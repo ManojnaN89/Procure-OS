@@ -398,7 +398,8 @@ def test_given_goods_without_an_order_when_the_store_records_them_then_they_wait
 
 
 def test_goods_from_a_blocked_supplier_are_recorded_with_a_warning_to_the_store_and_to_the_approver(
-    svc: Session, outbox: Outbox  # noqa: F811
+    svc: Session,
+    outbox: Outbox,  # noqa: F811
 ) -> None:
     # Given supplier S1 is blocked
     _, logins = _sent(svc)
@@ -406,7 +407,13 @@ def test_goods_from_a_blocked_supplier_are_recorded_with_a_warning_to_the_store_
     svc.commit()
     gate = users.create_user(svc.info["slug"], f"gate{svc.info['sfx']}@x.example", PASSWORD, "Gate", "Store")
     mine = _headers(svc.info["slug"], gate, "Store")
-    body = {"supplier_code": "S1", "item_code": "A", "qty": "3", "location_code": "WH-BLR", "reason": "Left at the gate"}
+    body = {
+        "supplier_code": "S1",
+        "item_code": "A",
+        "qty": "3",
+        "location_code": "WH-BLR",
+        "reason": "Left at the gate",
+    }
 
     # When the store records the goods, then they are taken (not blocked) and the answer carries the warning
     done = client.post("/api/unordered-receipts", json=body, headers=mine)

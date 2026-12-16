@@ -146,9 +146,7 @@ def _form(
         f"<p class=approval-app>{app}</p>"
     )
     footer = "<footer class=approval-actions>" + "".join(_BUTTONS[a] for a in actions) + "</footer>"
-    return _page(
-        title, body, status, company=data["company"], approval=True, actions=footer, approver=data["approver"]
-    )
+    return _page(title, body, status, company=data["company"], approval=True, actions=footer, approver=data["approver"])
 
 
 def _show(kind: _Kind, token: str, request: Request, do: str | None) -> HTMLResponse:

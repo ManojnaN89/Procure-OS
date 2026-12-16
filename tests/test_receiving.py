@@ -237,7 +237,8 @@ def test_the_requester_and_the_buyer_are_told_what_arrived_and_what_was_rejected
 
 
 def test_a_gate_return_mails_the_supplier_and_a_wholly_refused_receipt_says_refused(
-    store: Session, outbox: Outbox  # noqa: F811
+    store: Session,
+    outbox: Outbox,  # noqa: F811
 ) -> None:
     slug = store.info["slug"]
     po_no, _ = _sent(store)
