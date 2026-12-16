@@ -294,6 +294,37 @@ def _twin_irn(db: Session, irn: str | None, excluding: str) -> tuple[str, str, d
     return (str(row[0]), str(row[1]), row[2], D(row[3])) if row else None
 
 
+def referred_invoice(db: Session, supplier: str, written: str) -> str:
+    """Our number of the invoice a note refers to, given our number or the number the supplier printed on it (when exactly
+    one live invoice of the supplier has that number)."""
+    ours = db.execute(
+        text("select no from invoice where no = :n and supplier_code = :s and type = 'invoice'"),
+        {"n": written, "s": supplier},
+    ).scalar()
+    if ours:
+        return str(ours)
+    printed = [
+        str(r[0])
+        for r in db.execute(
+            text(
+                "select no from invoice where supplier_code = :s and dedupe_key = :k and type = 'invoice' "
+                "and status <> 'cancelled' order by no"
+            ),
+            {"s": supplier, "k": rules.normalize_invoice_no(written)},
+        )
+    ]
+    if len(printed) == 1:
+        return printed[0]
+    if printed:
+        raise InvoiceError(
+            f"{written} is the number of {len(printed)} invoices of {supplier} ({', '.join(printed)}): "
+            "give our number of the one meant"
+        )
+    raise InvoiceError(
+        f"{written} is not an invoice of {supplier}: give our invoice number, or the number the supplier printed on it"
+    )
+
+
 def twin_of(
     db: Session, supplier: str, fy: str, type_: str, key: str, irn: str | None
 ) -> tuple[str | None, tuple[str, str, date, Decimal] | None]:
@@ -352,12 +383,7 @@ def enter_invoice(
         raise InvoiceError("the supplier's invoice number is needed")
     # A recovery note can be unlinked, but a supplied reference must name the supplier's invoice, not another note.
     if data.type != "invoice" and data.ref_invoice_no:
-        ref = db.execute(
-            text("select 1 from invoice where no = :n and supplier_code = :s and type = 'invoice'"),
-            {"n": data.ref_invoice_no, "s": data.supplier_code},
-        ).first()
-        if ref is None:
-            raise InvoiceError(f"{data.ref_invoice_no} is not an invoice of {data.supplier_code}")
+        data.ref_invoice_no = referred_invoice(db, data.supplier_code, data.ref_invoice_no)
     if not data.lines:
         if data.type == "invoice":
             raise InvoiceError("an invoice needs at least one line")

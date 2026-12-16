@@ -437,6 +437,45 @@ def test_a_cancelled_original_does_not_make_its_replacement_a_copy(ledger: Sessi
     assert corrected.duplicate_of is None and corrected.status == "approved"
 
 
+def _credit_for(ledger: Session, ref: str, number: str) -> invoices.Entered:
+    po_no = ledger.execute(text("select no from po")).scalars().first()
+    return invoices.enter_invoice(
+        ledger,
+        invoices.InvoiceIn(
+            supplier_code="S1", supplier_invoice_no=number, invoice_date=TODAY, type="credit_note", ref_invoice_no=ref,
+            lines=[_line(str(po_no), "1", "100")], supplier_gstin=S1_GSTIN, buyer_gstin=BUYER_GSTIN,
+        ),
+        1, as_of=TODAY,
+    )  # fmt: skip
+
+
+def test_a_credit_note_may_name_the_invoice_by_the_number_the_supplier_printed(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
+    po_no, _ = _goods(ledger, qty="10")
+    original = _invoice(ledger, po_no, "10", "100", number="DC/26-27/0415")
+
+    credit = _credit_for(ledger, "dc-26-27-0415", "CN-7")  # the supplier's number, written another way
+
+    assert _row(ledger, credit.no)["ref_invoice_no"] == original.no
+
+
+def test_a_credit_note_naming_a_number_two_invoices_have_is_refused_in_words(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
+    po_no, _ = _goods(ledger, qty="10")
+    first = _invoice(ledger, po_no, "4", "100", number="DC/0415")
+    second = _invoice(ledger, po_no, "4", "100", number="DC/0415", on=date(2027, 4, 20))  # another financial year
+
+    with pytest.raises(invoices.InvoiceError, match=rf"2 invoices of S1 \({first.no}, {second.no}\): give our number"):
+        _credit_for(ledger, "DC/0415", "CN-8")
+    assert _row(ledger, _credit_for(ledger, second.no, "CN-9").no)["ref_invoice_no"] == second.no  # our number still works
+
+
+def test_a_credit_note_naming_a_number_no_invoice_has_is_refused_in_words(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
+    po_no, _ = _goods(ledger, qty="10")
+    _invoice(ledger, po_no, "10", "100")
+
+    with pytest.raises(invoices.InvoiceError, match="NOPE-1 is not an invoice of S1: give our invoice number, or the number"):
+        _credit_for(ledger, "NOPE-1", "CN-10")
+
+
 def test_a_credit_note_is_taken_in_against_its_invoice_and_needs_no_match(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
     po_no, logins = _goods(ledger, qty="10")
     original = _invoice(ledger, po_no, "10", "100")
