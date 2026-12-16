@@ -7,11 +7,12 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
 from p2p.approvals import rules
 from p2p.invoices import non_po
 from p2p.platform import demo, readiness, routing, tenants
-from sqlalchemy import text
-from sqlalchemy.orm import Session
 
 ON = date(2026, 11, 23)
 
@@ -25,6 +26,26 @@ def apex(control_db: str, tmp_path_factory: pytest.TempPathFactory) -> Iterator[
     yield slug
     routing.clear_engine_cache()
     tenants.drop_tenant(slug)
+
+
+@pytest.fixture(scope="module", params=["brightwave", "veridian", "narmada"])
+def other(request: pytest.FixtureRequest, control_db: str, tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
+    slug = "n" + request.param[:2] + uuid.uuid4().hex[:7]
+    demo.reset_company(
+        demo.company(request.param),
+        tmp_path_factory.mktemp(request.param) / "d",
+        credentials=None,
+        slug=slug,
+        state="setup",
+    )
+    yield slug
+    routing.clear_engine_cache()
+    tenants.drop_tenant(slug)
+
+
+def test_no_other_shipped_company_has_a_cost_centre_that_leaves_a_bill_with_no_approver(other: str) -> None:
+    with Session(routing.engine_for(other)) as db:
+        assert _problems(db, other) == []
 
 
 def _centre(db: Session, code: str) -> dict[str, object]:
