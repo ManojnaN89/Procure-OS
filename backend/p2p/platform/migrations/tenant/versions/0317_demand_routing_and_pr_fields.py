@@ -6,7 +6,7 @@ purchase request line needs (audit of 17 Dec 2026)
 2. `product_demand.route`: what a sales order line became (`make`, `buy`, `subcontract`), set when it is routed.
 3. `production_order.source`: `erp` (loaded) or `sales_order` (made here from a sales order line of a make item), with
    the sales order it came from. `import_id` may be empty for an order made here.
-4. `material_requirement` takes source kind `sales_order` and requirement kind `subcontract`.
+4. `material_requirement` and `material_request` take source kind `sales_order` and requirement kind `subcontract`.
 5. `material_request_buy.excess_qty` and `excess_reason`: what a minimum order or pack size bought above the shortage.
 6. `request_line.order_by`: the latest day the line can be ordered and still arrive by its need-by (supplier lead time
    on the working calendar).
@@ -56,6 +56,11 @@ def upgrade() -> None:
         "material_requirement_requirement_kind_check",
         "requirement_kind in ('stock', 'non_stock', 'service', 'replenishment', 'subcontract')",
     )
+    _check(
+        "material_request",
+        "material_request_source_kind_check",
+        "source_kind in ('production_order', 'joiner', 'mrp', 'manual', 'replenishment', 'erp_pr', 'sales_order')",
+    )
 
     op.execute(
         "alter table material_request_buy add column excess_qty numeric(18, 4) not null default 0 "
@@ -77,6 +82,11 @@ def downgrade() -> None:
     op.execute("alter table request_line drop column order_by")
     op.execute("alter table material_request_buy drop column excess_reason")
     op.execute("alter table material_request_buy drop column excess_qty")
+    _check(
+        "material_request",
+        "material_request_source_kind_check",
+        "source_kind in ('production_order', 'joiner', 'mrp', 'manual', 'replenishment', 'erp_pr')",
+    )
     _check(
         "material_requirement",
         "material_requirement_requirement_kind_check",
