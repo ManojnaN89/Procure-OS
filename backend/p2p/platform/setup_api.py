@@ -952,6 +952,28 @@ POLICIES: dict[str, tuple[str, str, str, str, str, int | Decimal | None, int | D
         None,
         (),
     ),
+    "store_check_counts_open_orders": (
+        "org",
+        "bool",
+        "Count acknowledged orders nobody bought for",
+        "The store check counts what an acknowledged order still brings, when it arrives by the need-by, "
+        "before buying more. When off, only orders bought for a line count.",
+        "true",
+        None,
+        None,
+        (),
+    ),
+    "moq_excess_policy": (
+        "org",
+        "choice",
+        "Supplier minimum order above the need",
+        "round_up: buy the supplier's minimum and record the extra; ask_buyer: buy the need and note the minimum "
+        "for the buyer",
+        "round_up",
+        None,
+        None,
+        ("round_up", "ask_buyer"),
+    ),
     material.AUTO_SUBMIT_STOCK_CHECK_REQUESTS: (
         "org",
         "bool",
