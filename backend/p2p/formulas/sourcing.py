@@ -1,6 +1,6 @@
 """Choosing between contract prices. Plain comparisons on numbers that come from the price records."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -81,7 +81,11 @@ def cap_reply_due(due_date: date, need_by: date | None, calendar: BusinessCalend
 
 
 def line_scope(
-    lines: Sequence[int], pool: Sequence[tuple[str, frozenset[int]]], invited: int, wanted: int
+    lines: Sequence[int],
+    pool: Sequence[tuple[str, frozenset[int]]],
+    invited: int,
+    wanted: int,
+    priced: Mapping[str, frozenset[int]] | None = None,
 ) -> dict[str, tuple[int, ...] | None]:
     """Which RFQ lines each supplier is asked for, in the order they are asked; None means every line.
 
@@ -91,6 +95,9 @@ def line_scope(
     asked of fewer than `wanted` suppliers goes to the rest of the pool: those that can supply it first, then those
     with nothing at all. A line still asked of nobody goes to the asked suppliers without a record for it, up to
     `wanted`.
+
+    `priced` is the lines each supplier has an active price for. A line asked of at least `wanted` (at least one)
+    suppliers with a price is not asked of the suppliers without one; a supplier left with no line is not asked.
     """
     every = frozenset(lines)
     known = {code: supplies & every for code, supplies in pool}
@@ -106,4 +113,11 @@ def line_scope(
         if not any(line in scope for scope in asked.values()):
             for scope in list(asked.values())[: max(wanted, 1)]:
                 scope.add(line)
-    return {code: None if scope == every else tuple(sorted(scope)) for code, scope in asked.items()}
+    if priced is not None:
+        for line in every:
+            with_price = {code for code, scope in asked.items() if line in scope and line in priced.get(code, ())}
+            if len(with_price) >= max(wanted, 1):
+                for code, scope in asked.items():
+                    if code not in with_price:
+                        scope.discard(line)
+    return {code: None if scope == every else tuple(sorted(scope)) for code, scope in asked.items() if scope}

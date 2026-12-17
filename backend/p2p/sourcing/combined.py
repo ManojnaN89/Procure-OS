@@ -161,7 +161,8 @@ def create(
     )
     wanted = max(int(service._app_setting(db, "rfq_supplier_count", "3")), min_quotes)
     suppliers, left_out = service.eligible_suppliers(db, category, [item], as_of, location)
-    invited = suppliers[:wanted]
+    with_price = [s for s in suppliers if s.history]  # an active price record for the item: a price on file
+    invited = (with_price if len(with_price) >= max(min_quotes, 1) else suppliers)[:wanted]
     requests = sorted({str(r["request_no"]) for r in rows})
 
     words: list[str] = []

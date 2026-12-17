@@ -58,6 +58,63 @@ def test_a_line_short_of_quotes_is_offered_first_to_a_supplier_that_makes_it() -
     assert line_scope([1, 2], pool, invited=2, wanted=2) == {"S1": (1,), "S2": (1,), "S4": (2,), "S3": None}
 
 
+# ---- a price on file: once enough suppliers have one, those without are not asked for the line ----------------------
+
+
+def test_with_as_many_prices_on_file_as_quotes_wanted_a_supplier_without_one_is_not_asked() -> None:
+    # Given two quotes wanted, S1 and S2 have a price for line 1, S3 has no record at all
+    pool = [("S1", frozenset({1})), ("S2", frozenset({1})), ("S3", frozenset())]
+    priced = {"S1": frozenset({1}), "S2": frozenset({1}), "S3": frozenset()}
+
+    # Then only S1 and S2 are asked; S3 has no line left and is not asked at all
+    assert line_scope([1], pool, invited=3, wanted=2, priced=priced) == {"S1": None, "S2": None}
+
+
+def test_with_fewer_prices_on_file_than_quotes_wanted_the_search_stays_wide() -> None:
+    pool = [("S1", frozenset({1})), ("S2", frozenset()), ("S3", frozenset())]
+    priced = {"S1": frozenset({1})}
+
+    assert line_scope([1], pool, invited=3, wanted=2, priced=priced) == {"S1": None, "S2": None, "S3": None}
+
+
+def test_the_threshold_is_the_minimum_quotes_one_short_keeps_the_newcomer() -> None:
+    # Given three quotes wanted and two prices on file, the newcomer is still asked
+    pool = [("S1", frozenset({1})), ("S2", frozenset({1})), ("S3", frozenset())]
+    priced = {"S1": frozenset({1}), "S2": frozenset({1})}
+
+    assert line_scope([1], pool, invited=3, wanted=3, priced=priced) == {"S1": None, "S2": None, "S3": None}
+
+
+def test_more_prices_on_file_than_wanted_still_leaves_the_newcomer_out() -> None:
+    pool = [("S1", frozenset({1})), ("S2", frozenset({1})), ("S3", frozenset({1})), ("S4", frozenset())]
+    priced = {code: frozenset({1}) for code in ("S1", "S2", "S3")}
+
+    assert line_scope([1], pool, invited=4, wanted=2, priced=priced) == {"S1": None, "S2": None, "S3": None}
+
+
+def test_a_newcomer_is_dropped_only_from_the_lines_that_have_enough_prices() -> None:
+    # Given line 1 (the bearing) priced by S1 and S2, line 2 priced by nobody; S3 is new
+    pool = [("S1", frozenset({1})), ("S2", frozenset({1})), ("S3", frozenset())]
+    priced = {"S1": frozenset({1}), "S2": frozenset({1})}
+
+    # Then S3 is asked for line 2 only (the line nobody has a price for); S1 and S2 stay on the bearing
+    assert line_scope([1, 2], pool, invited=3, wanted=2, priced=priced) == {"S1": (1,), "S2": (1,), "S3": (2,)}
+
+
+def test_an_order_line_without_a_current_price_is_not_a_price_on_file() -> None:
+    # Given S3 once had an order for the item (a record) but no active price: with S1 and S2 priced, S3 is left out
+    pool = [("S1", frozenset({1})), ("S2", frozenset({1})), ("S3", frozenset({1}))]
+    priced = {"S1": frozenset({1}), "S2": frozenset({1})}
+
+    assert line_scope([1], pool, invited=3, wanted=2, priced=priced) == {"S1": None, "S2": None}
+
+
+def test_without_price_information_the_rule_is_as_before() -> None:
+    pool = [("S1", frozenset({1})), ("S2", frozenset({1})), ("S3", frozenset())]
+
+    assert line_scope([1], pool, invited=3, wanted=2) == {"S1": None, "S2": None, "S3": None}
+
+
 def test_the_words_on_the_rfq_page() -> None:
     lines = [{"line_no": 1, "name": "Enclosure"}, {"line_no": 2, "name": "Bolt kit"}]
     assert scope.words([2], lines) == "Asked for 1 of 2 lines (Bolt kit)"
@@ -97,6 +154,30 @@ def test_each_supplier_is_asked_for_the_lines_it_can_supply_and_the_gasket_still
         text("select after from audit_event where action = 'rfq.create' and entity_id = :r"), {"r": rfq}
     ).scalar_one()
     assert created["lines_asked"] == {"S2": [2], "S3": [1]}
+
+
+def test_a_bearing_two_suppliers_have_a_price_for_is_not_asked_of_suppliers_without_one(db: Session) -> None:
+    # Given S2 and S3 have an active price for the bearing (A) and two quotes are wanted (category C1)
+    _price(db, "S2", "A", "36", contract=None)
+    _price(db, "S3", "A", "37", contract=None)
+    no = _request(db, "R-PR2", [("A", "10", None, "C1")])
+
+    (rfq,) = _source(db, no).rfqs
+
+    # Then only they are asked; S1 and S4, with no price on file, are not
+    assert _asked(db, rfq) == {"S2": None, "S3": None}
+
+
+def test_a_withdrawn_price_is_not_a_price_on_file_so_the_search_stays_wide(db: Session) -> None:
+    _price(db, "S2", "A", "36", contract=None)
+    _price(db, "S3", "A", "37", contract=None)
+    db.execute(text("update price_record set status = 'withdrawn' where supplier_code = 'S3'"))
+    db.commit()
+    no = _request(db, "R-PR3", [("A", "10", None, "C1")])
+
+    (rfq,) = _source(db, no).rfqs
+
+    assert set(_asked(db, rfq)) == {"S1", "S2", "S3"}  # one price on file: three asked, as before
 
 
 def test_the_mail_the_form_the_pdf_lines_and_the_reply_reading_show_only_the_asked_lines(

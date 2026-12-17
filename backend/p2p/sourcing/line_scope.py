@@ -1,7 +1,8 @@
 """The RFQ lines each invited supplier is asked for (`rfq_supplier.line_nos`; empty means every line).
 
 A supplier is asked only for the items it can supply: it has a price record, an order line or an approved ERP source
-for the item. Who is asked for what is decided by `formulas.sourcing.line_scope`; this module reads the records and
+for the item. Once enough suppliers have an active price for a line, those without one are not asked for it. Who is
+asked for what is decided by `formulas.sourcing.line_scope`; this module reads the records and
 gives every reader (mail, PDF, Excel form, portal, reply reading, RFQ page) the same filter.
 """
 
@@ -37,6 +38,26 @@ def can_supply(db: Session, codes: Sequence[str], lines: Sequence[tuple[int, str
             by_item.setdefault(item, []).append(no)
     for code, item in rows:
         found[str(code)].update(by_item.get(str(item), []))
+    return {code: frozenset(nos) for code, nos in found.items()}
+
+
+def priced(db: Session, codes: Sequence[str], lines: Sequence[tuple[int, str | None]]) -> dict[str, frozenset[int]]:
+    """The lines (by number) each supplier has an active price record for: a price on file."""
+    by_item: dict[str, list[int]] = {}
+    for no, item in lines:
+        if item:
+            by_item.setdefault(item, []).append(no)
+    found: dict[str, set[int]] = {code: set() for code in codes}
+    if codes and by_item:
+        rows = db.execute(
+            text(
+                "select distinct supplier_code, item_code from price_record where status = 'active' "
+                "and supplier_code = any(:s) and item_code = any(:i)"
+            ),
+            {"s": list(codes), "i": list(by_item)},
+        )
+        for code, item in rows:
+            found[str(code)].update(by_item.get(str(item), []))
     return {code: frozenset(nos) for code, nos in found.items()}
 
 
