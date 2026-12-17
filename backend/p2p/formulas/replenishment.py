@@ -1,5 +1,6 @@
 """How much to order when stock has fallen to its reorder point. Quantities only; prices are applied by the caller."""
 
+from dataclasses import dataclass
 from decimal import ROUND_FLOOR, Decimal
 
 from p2p.formulas.money import ceil_to_multiple
@@ -53,6 +54,36 @@ def purchase_quantity(
     step = QTY if base_per_purchase_unit == 1 and not whole_purchase else Decimal(1)
     units = ceil_to_multiple(need_base / base_per_purchase_unit, step)
     return round_purchase(moq_round(units, moq, step), base_per_purchase_unit, whole, step=step)
+
+
+@dataclass(frozen=True)
+class Sized:
+    """A purchase sized for a need: the quantity (purchase unit), what it buys above the need (stock unit) and why."""
+
+    qty: Decimal
+    excess: Decimal
+    reason: str | None  # 'moq' (the supplier's minimum order), 'pack' (whole packs), None (exactly the need)
+    moq_qty: Decimal  # the quantity the minimum order makes it (what a buyer is asked about when not rounded up)
+
+
+def size_purchase(
+    need_base: Decimal,
+    *,
+    base_per_purchase_unit: Decimal,
+    moq: Decimal,
+    whole: bool = False,
+    whole_purchase: bool = False,
+    round_up_moq: bool = True,
+) -> Sized:
+    """`purchase_quantity` with what the rounding added and why: the pack first, then the minimum order. With
+    `round_up_moq` off the minimum is not applied (the buyer decides); the pack always is."""
+    args = {"base_per_purchase_unit": base_per_purchase_unit, "whole": whole, "whole_purchase": whole_purchase}
+    packed = purchase_quantity(need_base, moq=Decimal(0), **args)  # type: ignore[arg-type]
+    full = purchase_quantity(need_base, moq=moq, **args)  # type: ignore[arg-type]
+    qty = full if round_up_moq else packed
+    excess = max(qty * base_per_purchase_unit - max(need_base, Decimal(0)), Decimal(0))
+    reason = None if not excess else "moq" if qty > packed else "pack"
+    return Sized(qty, excess, reason, full)
 
 
 def capped_purchase_quantity(

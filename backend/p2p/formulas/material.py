@@ -77,6 +77,13 @@ def free_stock(on_hand: Decimal, reserved: Decimal, safety: Decimal | None) -> D
     return on_hand - reserved - (safety or ZERO)
 
 
+def safety_held(free: Decimal, safety: Decimal | None) -> Decimal:
+    """Of the safety stock, what is on the shelf and kept from being set aside only by being safety stock (B7): with
+    `free` as `free_stock` gives it, the part of the safety stock actually there, never below zero."""
+    s = max(safety or ZERO, ZERO)
+    return min(s, max(free + s, ZERO))
+
+
 # ---- time-phased cover (rule Q17) -------------------------------------------------------------------
 
 
@@ -150,6 +157,53 @@ def allocate_supply(
             left[i] -= take
             need -= take
         out[key] = got
+    return out
+
+
+@dataclass(frozen=True)
+class OrderSource:
+    """One source of an acknowledged order line that no material request bought for (`po_line_source`), in the order
+    unit, with what its line has lost to a short close and to pegs (`pegged`, stock unit)."""
+
+    po_no: str
+    line_no: int
+    qty: Decimal
+    received: Decimal
+    line_qty: Decimal
+    line_base: Decimal
+    short_closed: Decimal
+    pegged: Decimal
+    promised: date
+    ref: Any = None
+
+
+@dataclass(frozen=True)
+class FreeLine:
+    """What one order line still brings that nobody bought for: before pegs (`remaining`) and free for any need."""
+
+    date: date
+    remaining: Decimal
+    free: Decimal
+    ref: Any = None
+
+
+def free_order_supply(sources: list[OrderSource], today: date) -> dict[tuple[str, int], FreeLine]:
+    """Open order supply free at a place (stock unit), per order line: each source's balance (ordered less received),
+    less the line's short close and what a confirmation pegged. The day it is expected
+    is the promise, a promise already passed with the goods not in counts as today. The one rule for what an order nobody
+    bought for brings: the store check shares it among its needs with `allocate_supply`; MRP nets the same pool."""
+    out: dict[tuple[str, int], FreeLine] = {}
+    by_line: dict[tuple[str, int], list[OrderSource]] = {}
+    for s in sources:
+        by_line.setdefault((s.po_no, s.line_no), []).append(s)
+    for key, group in by_line.items():
+        head = group[0]
+        per = head.line_base / head.line_qty if head.line_qty else Decimal(1)
+        balance = sum((max(s.qty - s.received, ZERO) * per for s in group), ZERO)
+        remaining = max(balance - head.short_closed * per, ZERO)
+        free = max(remaining - head.pegged, ZERO)
+        if remaining > 0:
+            out[key] = FreeLine(supply_date(head.promised, head.promised, today), remaining, free, head.ref)
     return out
 
 
