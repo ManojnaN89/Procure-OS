@@ -579,14 +579,19 @@ def run(
     today: date | None = None,
     locations: set[str] | None = None,
     automatic: bool = False,
+    release_by_autopilot: bool = False,
 ) -> dict[str, Any]:
     """Run the plan through the bills of materials and store the result: supersedes the run before it, writes one
     `mrp_line` per item and audits `mrp.run`. With no place and no order it is the sweep over every place (`sweep`).
-    Background callers set `automatic=True`. Commits."""
+    Background callers set `automatic=True`. With `release_by_autopilot` (a run Autopilot started: requests/autoflow.py,
+    the ERP sync) a clean run is released as if automatic release were on; the release guard's checks still decide.
+    Commits."""
     if plan and location:
         raise MrpError("Choose either a place or a production order.")
     if not plan and not location:
-        return sweep(db, actor, today=today, locations=locations, automatic=automatic)
+        return sweep(
+            db, actor, today=today, locations=locations, automatic=automatic, release_by_autopilot=release_by_autopilot
+        )
     if location:
         _scope(db, actor, "mrp.run", location)
         if db.execute(text("select 1 from location where code = :loc"), {"loc": location}).scalar() is None:
@@ -594,9 +599,11 @@ def run(
     day = today or business_today()
     _require_local_mrp(db, day)
     controls = release_guard.settings_in_force(db)
-    if controls[release_guard.AUTO] == "true" or automatic:
+    if controls[release_guard.AUTO] == "true" or automatic or release_by_autopilot:
         autopilot_policy.lock_switch(db)
         controls = release_guard.settings_in_force(db)
+    if release_by_autopilot:
+        controls = {**controls, release_guard.AUTO: "true"}
     auto_release = controls[release_guard.AUTO] == "true"
     policy.lock(db)
     if auto_release:
@@ -719,6 +726,8 @@ def run(
     decision, released = _guard_release(db, no, run_id, plan, snapshot, result.lines, controls, planning_error)
     db.commit()
     if released:
+        # as a release by hand: under Autopilot the released lines are its demand, planned now, then checked
+        _plan_autopilot_demand(db, released, location)
         _confirm_release_checks(db, released)
     return {
         "no": no,
@@ -747,6 +756,7 @@ def sweep(
     today: date | None = None,
     locations: set[str] | None = None,
     automatic: bool = False,
+    release_by_autopilot: bool = False,
 ) -> dict[str, Any]:
     """Plan every place with open production orders in one call: one run per place, each netted on that place's own
     stock and supply only, so release, supersede, firm orders and exceptions stay per place. A place that cannot be
@@ -775,7 +785,12 @@ def sweep(
     failed: list[tuple[str, MrpError]] = []
     for place in places:
         try:
-            made.append(run(db, actor, location=place, today=day, automatic=automatic))
+            made.append(
+                run(
+                    db, actor, location=place, today=day, automatic=automatic,
+                    release_by_autopilot=release_by_autopilot,
+                )
+            )  # fmt: skip
         except MrpError as exc:
             db.rollback()
             if isinstance(exc, Conflict) and exc.code == "stage_conflict":

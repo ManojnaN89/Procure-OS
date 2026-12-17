@@ -200,7 +200,7 @@ autopilot_policy:
   enabled: true
   trial_mode: false
   autopilot_limit: "50000.00"
-  person_actions: [mrp.run, quote.read, receipt.reconcile, rfq.award]
+  person_actions: [quote.read, receipt.reconcile, rfq.award]  # MRP runs by itself under Autopilot (requests/autoflow.py)
 
 # Any stock check Autopilot leaves open goes to Manager.
 demo_stock_checks: {confirmer: manager}

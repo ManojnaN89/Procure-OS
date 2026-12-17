@@ -31,7 +31,7 @@ from p2p.formulas.stock import ALL_RESERVED, BELOW_SAFETY, COVERED, NEGATIVE, RE
 from p2p.formulas.words import count
 from p2p.platform import audit, reference
 from p2p.platform.sod import Actor
-from p2p.receiving.stock import StockLine, stock_levels
+from p2p.receiving.stock import FREE_PEGGED, StockLine, stock_levels
 from p2p.requests import combining, demand_list, demand_sources, drafts, estimates
 from p2p.requests.drafts import DraftLine, DraftRequest
 
@@ -93,7 +93,7 @@ def _open_requests(db: Session) -> dict[tuple[str, str], str]:
     has been received or cancelled, so repeating the run never buys the same shortfall twice. A request line, and an
     order line through its request line, counts only by its stock part: one that buys only for material requests (each
     linked with its own quantity) does not stop the restock, which judges the stock position without what is on order
-    for them (DF-25).
+    for them (DF-25). Nor does an order whose goods still to come a confirmed store check pegged for the orders.
     """
     found: dict[tuple[str, str], str] = {}
     for sql in (
@@ -101,11 +101,15 @@ def _open_requests(db: Session) -> dict[tuple[str, str], str]:
         "join request r on r.no = rl.request_no "
         "where rl.status in ('open', 'sourcing') and r.status in ('draft', 'submitted', 'approved', 'returned') "
         f"and {STOCK_PART} > 0 group by rl.item_code, rl.delivery_location",
-        # an order line counts by its request line's stock part; one with no request line (bought direct) counts fully
+        # an order line counts by its request line's stock part; one with no request line (bought direct) counts fully;
+        # either counts only while a confirmed store check has not pegged all it still brings for the orders
         "select pl.item_code, po.ship_to_location, min(po.no) from po_line pl join po on po.no = pl.po_no "  # noqa: S608
         "left join request_line rl on rl.request_no = pl.request_no and rl.line_no = pl.request_line_no "
+        f"left join ({FREE_PEGGED}) pg on pg.po_no = pl.po_no and pg.line_no = pl.line_no "
         "where pl.status in ('open', 'part_received') "
         "and po.status in ('draft', 'submitted', 'approved', 'sent', 'acknowledged', 'part_received') "
+        "and coalesce(pl.base_qty, pl.qty) * greatest(pl.qty - pl.received_qty, 0) / nullif(pl.qty, 0) "
+        "> coalesce(pg.qty, 0) "
         f"and (rl.request_no is null or {STOCK_PART} > 0) group by pl.item_code, po.ship_to_location",
     ):
         found.update({(r[0], r[1]): r[2] for r in db.execute(text(sql))})

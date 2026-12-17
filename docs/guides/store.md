@@ -11,6 +11,8 @@ Start on **Dashboard** for due deliveries, checks to confirm and material reques
 
 Planning owns ERP demand. Stores can also load a demand file in **Demand imports** → **Load from the ERP**. Choose **Check file**, fix any refused rows, then **Load file**. **Import history** shows what changed. Check **Changes and cases** if stock was already issued against a reduced or cancelled need. **Open orders** changes an open production order or sales order line here, when no ERP sends them: it is applied the same way as a re-sent file.
 
+With Autopilot on, a check on usable stock is confirmed by Autopilot and its purchase requests go into approval with no click; one that stock on quality hold could cover waits for you with a task. An issue that takes an item to its reorder point starts the reorder-point run for that place by itself, and the run never counts stock set aside for orders or incoming goods a confirmed check pegged for them.
+
 A store check for a manual request uses free stock at its location after existing reservations and safety stock. It protects stock already set aside for production. Running MRP counts stock for planning only. Releasing MRP sends the net shortages to Stores, and those lines can take stock from deliveries bought for them. Use a net ERP requisition for a requirement the ERP has already checked against stock.
 
 ## Receive goods

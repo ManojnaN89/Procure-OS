@@ -2,6 +2,8 @@
 
 Start on **Dashboard** for buying work that needs you. Use **Exceptions** for late supply, changed demand and missing supplier replies. Open the case, act on it and use **Close case** when offered. A changed sales order on an order or RFQ already with a supplier is marked high priority. A subcontracted item is bought from its subcontractor only.
 
+With Autopilot on, demand reaches you already as approved purchase requests: production orders, sales orders, the ERP's MRP results, a person's request and stock at its reorder point each run to approval by themselves, and approved requests are sourced under the buying route. What still waits for you is unchanged: sending RFQs, awards, quotes read from email, and orders above the Autopilot limit or outside the touchless rule.
+
 ## Source an approved request
 
 1. Open **Purchasing** → **Requisitions**, open an approved request and choose its next step (for example **Create RFQ**), then confirm **Choose how to buy**. For reorder stock, use **Check stock levels**, review the drafts and choose **Create and submit**.
