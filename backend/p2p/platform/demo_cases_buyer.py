@@ -134,10 +134,9 @@ def _award_waiting_for_the_manager(run: _Run) -> None:
     the wait: the Buyer awards it with a reason and Operations decides (owner, 12 Dec), not the Manager."""
     no = _open_request(run, [("RM-06", 120)], 14, "Bearings for the assembly line. Stock covers the first weeks.")
     rfq, invited, gst = run.open_rfq(no, "RM-06")
-    late, second, third = invited[:3]
+    late, second = invited[:2]  # only the suppliers with a price for the bearing are asked (two in Apex)
     run.quote(rfq, late, {1: "33.00"}, gst, delivery_days=30)
     run.quote(rfq, second, {1: "36.50"}, gst, delivery_days=6)
-    run.quote(rfq, third, {1: "37.50"}, gst, delivery_days=8)
     done = _award(
         run, rfq,
         {"choices": {"1": late}, "reason_code": "commercial_terms", "reason": "The saving pays for the later delivery."},
@@ -222,6 +221,9 @@ def _job_shortfall(run: _Run) -> None:
         [("RM-12", 80), ("CA-01", 150), ("FA-01", 200), ("RM-10", 120)],
         "Short components for the 3 HP pump lot: casings, cable, fastener kits and terminal boxes.",
         gap=1,
+        # the order of the 1 HP motor lot brings 120 terminal boxes that no material request claims: the store check
+        # counts them (as MRP does), so the lot asks for that much more to be left 120 short
+        on_order={"RM-10": 120},
     )
     _expect_approved_by_the_system(run, no)
     run.out.cases["Production shortfall requisition with four short components"] = no

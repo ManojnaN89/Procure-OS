@@ -790,6 +790,7 @@
                   {
                     "Material": "000000000000000123",
                     "RequestedQuantity": "6",
+                    "ProductionPlant": "0010",
                     "SalesDocumentRjcnReason": "",
                     "to_ScheduleLine": {
                       "results": [
@@ -807,6 +808,7 @@
       },
       "expected": {
         "order_no": "000002",
+        "location_code": "0010",
         "qty": "6"
       }
     },

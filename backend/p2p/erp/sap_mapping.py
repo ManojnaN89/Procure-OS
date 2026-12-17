@@ -47,7 +47,7 @@ FIELDS = {
     "qty:RequestedQuantity unit:BaseUnit need_by:DeliveryDate location_code:Plant "
     "department_code:account.CostCenter status:IsDeleted",
     "sales_orders": "order_no:SalesOrder customer:SoldToParty product_code:item.Material "
-    "qty:item.RequestedQuantity need_date:item.schedule.RequestedDeliveryDate",
+    "qty:item.RequestedQuantity need_date:item.schedule.RequestedDeliveryDate location_code:item.ProductionPlant",
     "demand_plan": "product_code:Product qty:PlndIndepRqmtQuantity period:PlndIndepRqmtPeriod status:PlndIndepRqmtVersionIsActive",
     "goods_receipts": "po_no:item.PurchaseOrder po_line_no:item.PurchaseOrderItem received_on:PostingDate",
     "invoices": "supplier_code:InvoicingParty invoice_date:DocumentDate po_no:orders.PurchaseOrder "

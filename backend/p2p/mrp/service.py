@@ -580,6 +580,7 @@ def run(
     locations: set[str] | None = None,
     automatic: bool = False,
     release_by_autopilot: bool = False,
+    swept: bool = False,
 ) -> dict[str, Any]:
     """Run the plan through the bills of materials and store the result: supersedes the run before it, writes one
     `mrp_line` per item and audits `mrp.run`. With no place and no order it is the sweep over every place (`sweep`).
@@ -593,7 +594,8 @@ def run(
             db, actor, today=today, locations=locations, automatic=automatic, release_by_autopilot=release_by_autopilot
         )
     if location:
-        _scope(db, actor, "mrp.run", location)
+        if not swept:  # a place the sweep chose was scoped by its caller, as a run with no place always was
+            _scope(db, actor, "mrp.run", location)
         if db.execute(text("select 1 from location where code = :loc"), {"loc": location}).scalar() is None:
             raise MrpError(f"There is no place called {location}.")
     day = today or business_today()
@@ -769,9 +771,7 @@ def sweep(
     _require_local_mrp(db, day)
     orders = _open_orders(db)
     places = sorted({str(o["location_code"]) for o in orders})
-    if actor.kind == "user":
-        places = [p for p in places if permissions.can(db, int(actor.id), "mrp.run", location=p)]
-    if locations is not None:
+    if locations is not None:  # the API passes a planner's places, as for a run with no place before the sweep
         places = [p for p in places if p in locations]
     if not places:
         if orders:
@@ -788,7 +788,7 @@ def sweep(
             made.append(
                 run(
                     db, actor, location=place, today=day, automatic=automatic,
-                    release_by_autopilot=release_by_autopilot,
+                    release_by_autopilot=release_by_autopilot, swept=True,
                 )
             )  # fmt: skip
         except MrpError as exc:
