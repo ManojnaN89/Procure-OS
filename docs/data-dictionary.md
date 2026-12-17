@@ -683,6 +683,14 @@ the day, the place, the orders, the bill versions, the working week) and its sta
 it belongs to, the date it is needed, the figures the netting used (gross, usable `on_hand`, acknowledged `incoming` that
 arrives by that date, `safety`), what came out (`net`, `planned_qty`, `order_by`, `lead_days`) and the unit.
 
+A run is for one place (`parameters.location`): its stock, supply, firm orders, exceptions, supersede and release are that
+place's. **Run MRP** with no place and no order is the sweep (`mrp/service.py:sweep`): one run per place with open
+production orders in the planner's scope, each netted only on its own place, under one call; a place that cannot be planned
+is reported with its reason and the others are still planned (audit `mrp.sweep`). The sweep also lists, read only, the
+items at those places at or below their reorder point; MRP never requests them (the replenishment job does). The daily
+sweep (`mrp/jobs.py`, job `mrp_sweep`) runs as the system at `mrp_run_hour` India time (setting, default 5) when
+`auto_mrp_run` is `true` (default `false`); it is refused and recorded (`mrp.sweep_skipped`) when the ERP plans material.
+
 The arithmetic (`formulas/mrp.py`, pure): `net = max(0, gross + safety − free stock (on hand less what open material requests hold) − incoming in time)`; quarantine
 and blocked stock never cover; lot for lot but never below the minimum lot; the order date is the need date less the lead
 time in the place's working days (its working week and its state's holidays); a MAKE item's planned quantity becomes its

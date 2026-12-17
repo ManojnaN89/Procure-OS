@@ -32,6 +32,7 @@ from p2p.formulas.money import round_money
 from p2p.formulas.payment import DEFAULT_PAYMENT_RUN_DAY, PAYMENT_RUN_DAYS
 from p2p.invoices import tolerances as tolerance_versions
 from p2p.masters import prospects, supplier_status, suppliers
+from p2p.mrp import jobs as mrp_jobs
 from p2p.mrp import release_guard
 from p2p.orders import confirmation, document
 from p2p.platform import (
@@ -164,6 +165,7 @@ APPROVER_SOURCES = ("requester_manager", "department_head", "department_head_of"
 # key -> (where it is stored, kind, label, help, default, low, high, choices)
 POLICIES: dict[str, tuple[str, str, str, str, str, int | Decimal | None, int | Decimal | None, tuple[str, ...]]] = {
     **release_guard.POLICIES,
+    **mrp_jobs.POLICIES,
     estimates.LAST_PAID_DAYS: (
         "org",
         "int",
@@ -2209,6 +2211,8 @@ def _after_policy(db: Session, key: str, value: str) -> None:
         request_jobs.schedule_check(tenant)
     elif key in ("auto_replenishment", "replenishment_owner"):
         request_jobs.schedule(tenant)
+    elif key in mrp_jobs.POLICIES:  # the daily MRP run queued at its hour, or taken off the queue when switched off
+        mrp_jobs.schedule(db, tenant)
     elif key == "receiving_buffer_days":
         material.check_after(db, tenant, material.all_places(db), why="the receiving buffer changed")
     elif key in (
