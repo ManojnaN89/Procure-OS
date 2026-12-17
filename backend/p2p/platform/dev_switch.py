@@ -128,15 +128,28 @@ def _claims(connection: HTTPConnection) -> dict[str, Any] | None:
         return None
 
 
-def superadmin(request: Request) -> dict[str, Any]:
-    """The caller's claims, when the caller is the super admin, on its own or switched into a user."""
-    _require()
+def _signed_in_claims(request: Request) -> dict[str, Any]:
     claims = _claims(request)
     if claims is None:
         raise HTTPException(401, "Login required")
+    return claims
+
+
+def superadmin(request: Request) -> dict[str, Any]:
+    """The caller's claims, when the caller is the super admin, on its own or switched into a user."""
+    _require()
+    claims = _signed_in_claims(request)
     if SUPERADMIN not in (claims.get("kind"), claims.get("via")):
         raise HTTPException(403, "Only the development super admin can do this")
     return claims
+
+
+def platform_admin(request: Request) -> None:
+    """Client management requires an authenticated, unswitched platform session."""
+    claims = _signed_in_claims(request)
+    _require()
+    if claims.get("kind") != SUPERADMIN or claims.get("sub") != SUPERADMIN:
+        raise HTTPException(403, "Sign in as the platform super admin to manage clients.")
 
 
 SuperAdmin = Annotated[dict[str, Any], Depends(superadmin)]

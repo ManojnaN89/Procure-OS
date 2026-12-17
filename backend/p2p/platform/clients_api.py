@@ -46,14 +46,9 @@ PeopleAdmin = Annotated[routing.TenantContext, Depends(require("admin.users"))]
 Db = Annotated[Session, Depends(routing.tenant_session)]
 
 
-def _platform_admin(claims: dev_switch.SuperAdmin) -> None:
-    if claims.get("kind") != dev_switch.SUPERADMIN or claims.get("sub") != dev_switch.SUPERADMIN:
-        raise HTTPException(403, "Sign in as the platform super admin to manage clients.")
-
-
 # The route permission sweep reads the permission named by this custom, control-only guard.
-_platform_admin.permissions = ("platform.clients",)  # type: ignore[attr-defined]
-PlatformAdmin = Depends(_platform_admin)
+dev_switch.platform_admin.permissions = ("platform.clients",)  # type: ignore[attr-defined]
+PlatformAdmin = Depends(dev_switch.platform_admin)
 
 
 def _limit_provisioning() -> None:
