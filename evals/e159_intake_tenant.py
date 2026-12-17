@@ -9,7 +9,7 @@ Mutations this eval must catch: the permission check missing on drafts; another 
 
 import blocks913 as b
 import lib
-from lib import D, Outcome
+from lib import Outcome
 
 ID = "E159"
 TITLE = "Invoice intake, drafts and bills never cross the company boundary"
@@ -32,7 +32,6 @@ def run(ctx) -> Outcome:
     out.notes.append("mutation it must catch: drafts listable by any login of the company")
     out.notes.append("mutation it must catch: another company's non_po_rule used for this company's bill")
     from fastapi.testclient import TestClient
-
     from p2p.main import app
 
     b.at(lib.TODAY)
@@ -40,6 +39,9 @@ def run(ctx) -> Outcome:
     db = world.db
     if not b.block10_data(out, world):
         return out
+    # The demo can give both centres to the same person. Plant distinct owners for the access check.
+    db.execute(b.sa_text("update cost_centre set owner_user = 'U07' where code = 'CC-ADM'"))
+    db.commit()
     client = TestClient(app)
     copy = b.upload(client, world, "bill.pdf")
     made = client.post(
@@ -56,6 +58,8 @@ def run(ctx) -> Outcome:
     if made.status_code not in (200, 201):
         out.find("high", f"Apex's bill was refused: {made.status_code} {made.text[:200]}")
         return out
+    if made.json().get("authoriser") != "U07":
+        out.find("high", f"the CC-ADM bill waits for {made.json().get('authoriser')}, not its owner U07")
     no = made.json().get("invoice")
     no = no.get("no") if isinstance(no, dict) else no
 

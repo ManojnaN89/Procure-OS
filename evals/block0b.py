@@ -238,10 +238,21 @@ class Company:
 
     # people and calls
     def headers(self, code: str) -> dict[str, str]:
-        if code not in self._headers:
-            email = self.people[code]["email"]
-            r = self.client.post("/api/auth/login", json={"email": email, "password": self.password})
-            self._headers[code] = {"Authorization": "Bearer " + str(js(r).get("access_token", ""))}
+        from jwt import ExpiredSignatureError
+        from p2p.platform.tokens import decode_access_token
+
+        if cached := self._headers.get(code):
+            try:
+                decode_access_token(cached["Authorization"].removeprefix("Bearer "))
+            except ExpiredSignatureError:
+                self.forget(code)
+            else:
+                return cached
+        email = self.people[code]["email"]
+        response = self.client.post("/api/auth/login", json={"email": email, "password": self.password})
+        token = js(response).get("access_token")
+        assert response.status_code == 200 and token, f"eval sign-in for {code} failed: {response.status_code}"
+        self._headers[code] = {"Authorization": f"Bearer {token}"}
         return self._headers[code]
 
     def forget(self, code: str) -> None:

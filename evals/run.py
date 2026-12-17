@@ -19,8 +19,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-import env
-from lib import Ctx, Finding, Outcome
+import env  # noqa: E402 - the eval directory must be on sys.path first
+from lib import TODAY, Ctx, Finding, Outcome  # noqa: E402
 
 
 def discover() -> list:
@@ -93,9 +93,8 @@ def keep_live(results: list[dict]) -> None:
 
 def companies() -> set[str]:
     """The companies in the evals' own control database."""
-    from sqlalchemy import text
-
     from p2p.platform import tenants
+    from sqlalchemy import text
 
     with tenants._owner_control_session() as s:
         return set(s.execute(text("select slug from tenant")).scalars())
@@ -125,13 +124,15 @@ def main() -> int:
         only={s.strip().upper() for s in args.only.split(",") if s.strip()},
     )
     results: list[dict] = []
+    from p2p.formulas.calendar import pin_today
+    from p2p.platform import ratelimit
+
     with env.environment():
         for mod in discover():
             if ctx.only and mod.ID.upper() not in ctx.only:
                 continue
             started = time.monotonic()
-            from p2p.platform import ratelimit
-
+            pin_today(TODAY)  # scenario-specific dates belong to that eval only
             ratelimit.reset()  # wrong links and sign-ins one eval plants must not lock the next one out (429)
             Outcome.latest = None
             before = companies()
