@@ -679,6 +679,16 @@ packaging bill is the packaging lines of the finished item's own formula bill, n
 to 100, so an assembly bill is unchanged. The ERP sends the three columns with every line of the parent
 (`erp/bom.csv`); absent, the bill is an assembly bill.
 
+Where no ERP keeps the bills, the Planner (`master.edit`) changes one on the screen (`masters/bom_edit.py`, `PUT
+/api/bom/{parent}`): the whole new list of components becomes the next `version`, `source` `platform`, from an
+`effective_from` of today or later; no version is edited in place, and the rows pass the same checks as the ERP's file
+(`bom_import.import_bom`, loops included). Each change is an audit row `bom.edit` with the lines before and after and the
+reason. An open production order (`production_order`), a sales order line (`product_demand`) or a material request line
+changed on the screen (`requests/demand_edit.py`) goes through the same change path as a re-sent file (rule Q21): a
+`demand_import` named "... edited in the app by <person>" (a line: "... edited on Material requests"), its
+`demand_change` rows, and the audit rows `production_order.edit`, `sales_order.edit` or `material_request.edit_line`.
+An order's components are scaled in proportion with it. With an ERP, what it sends is changed there.
+
 `erp_connection` is the link: name, system, `kind` (`simulated`, `sftp`, `api`), the schedule (e.g. `daily 05:00`),
 status, `last_sync_at`, and a `config` JSON that holds what the connector needs (the demo's dataset folder, a client's
 drop folder, or an endpoint and field map per entity — never a secret). `erp_sync_run` is one pull (connection, trigger

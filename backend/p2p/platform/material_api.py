@@ -21,7 +21,7 @@ from p2p.platform import decision_followup, input_policy, ratelimit, routing
 from p2p.platform.permissions import can, can_any, can_anywhere, require, require_any
 from p2p.platform.sod import user
 from p2p.receiving.stock import StockError
-from p2p.requests import demand_list, estimates, material, progress, stock_check
+from p2p.requests import demand_edit, demand_list, estimates, material, progress, stock_check
 
 router = APIRouter(prefix="/api/material-requests", tags=["material requests"])
 Db = Annotated[Session, Depends(routing.tenant_session)]
@@ -335,6 +335,25 @@ def cancel(no: str, payload: dict[str, Any], db: Db, ctx: Store) -> dict[str, An
     except material.MaterialError as exc:
         raise HTTPException(404 if "there is no" in str(exc) else 409, str(exc)) from None
     return {"status": "cancelled", **done}
+
+
+class LineChange(BaseModel):
+    qty: str | None = None
+    need_by: date | None = None
+    reason: str = ""
+
+
+@router.put("/{no}/lines/{line_no}")
+def change_line(no: str, line_no: int, body: LineChange, db: Db, ctx: Store) -> dict[str, Any]:
+    """A new quantity (stock unit) or need-by for an open line; zero cancels it. Less cuts and releases as a cancel
+    does; more is bought by the store check, which runs again for the item and place (`requests/demand_edit.py`)."""
+    try:
+        return demand_edit.edit_material_line(
+            db, user(ctx.user_id), no, line_no, qty=body.qty, need_by=body.need_by, reason=body.reason, tenant=ctx.slug
+        )
+    except demand_edit.DemandEditError as exc:
+        db.rollback()
+        raise HTTPException(exc.status, str(exc)) from None
 
 
 @router.post("/{no}/explain", dependencies=[ratelimit.limited("model")])
