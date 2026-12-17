@@ -377,8 +377,11 @@ def test_a_place_run_nets_all_open_orders_there_and_refuses_outside_scope(world:
     options = client.get("/api/mrp/run-options", headers=planner).json()
     assert options["default_location"] == LOC
     assert {row["order_no"] for row in options["orders"]} == {ORDER, "MO-T2", "MO-T3"}
-    blocked = client.post("/api/mrp/run", headers=planner, json={})
-    assert blocked.status_code == 422 and "Choose a place or one production order" in blocked.json()["detail"]
+    assert options["default_scope"] == "all"
+    swept = client.post("/api/mrp/run", headers=planner, json={})  # no choice: every place, one run each
+    assert swept.status_code == 200, swept.text
+    assert {place["location"] for place in swept.json()["sweep"]["places"]} == {LOC, other}
+    assert "no" not in swept.json()
     missing = client.post("/api/mrp/run", headers=planner, json={"location": "UNKNOWN-PLANT"})
     assert missing.status_code == 422 and "no place called UNKNOWN-PLANT" in missing.json()["detail"]
     assert client.post("/api/mrp/run", headers=planner, json={"location": LOC, "plan": ORDER}).status_code == 422

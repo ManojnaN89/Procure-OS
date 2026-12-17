@@ -28,7 +28,7 @@ Reader = Annotated[routing.TenantContext, Depends(require("master.view"))]
 
 @router.post("/run")
 def run_mrp(db: Db, ctx: Runner, payload: dict[str, Any] | None = None) -> Any:
-    """Run MRP for one place or order. Keep empty bodies for callers with a single-place plan."""
+    """Run MRP for one place or one order; an empty body sweeps every place in the planner's scope, one run each."""
     choices = payload or {}
     plan, location = choices.get("plan"), choices.get("location")
     try:

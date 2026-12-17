@@ -19,12 +19,12 @@ from sqlalchemy.orm import Session
 from p2p.agents import autonomy, autopilot, autopilot_policy, triggers
 from p2p.formulas import mrp
 from p2p.formulas.calendar import IST, BusinessCalendar, business_now, business_today
-from p2p.formulas.words import count
 from p2p.masters import org
 from p2p.mrp import buy_preview, exceptions, policy, quantities, release_guard, run_page
 from p2p.platform import audit, notifications, numbering, permissions, reference, task_lifecycle, tenants
 from p2p.platform.sod import Actor
-from p2p.requests import demand_sources, drafts, material, reservation, stock_check
+from p2p.receiving.stock import stock_levels
+from p2p.requests import demand_sources, drafts, material, replenishment, reservation, stock_check
 from p2p.sourcing import route as buying_route
 
 ZERO = Decimal(0)
@@ -115,12 +115,6 @@ def _orders(
         if location:
             raise MrpError(f"There are no open production orders at {location}.")
         raise MrpError("there is nothing to plan: no open production order")
-    places = sorted({str(o["location_code"]) for o in orders})
-    if len(places) > 1:
-        raise MrpError(
-            f"The open plan covers {count(len(places), 'place')} ({', '.join(places)}). "
-            "Choose a place or one production order."
-        )
     return orders
 
 
@@ -140,6 +134,7 @@ def run_options(db: Session, user_id: int) -> dict[str, Any]:
     ]
     permitted = {place["code"] for place in places}
     return {
+        "default_scope": "all",  # the sweep over every place below that has open orders
         "default_location": home if home in permitted else places[0]["code"] if len(places) == 1 else None,
         "locations": places,
         "orders": [
@@ -586,9 +581,12 @@ def run(
     automatic: bool = False,
 ) -> dict[str, Any]:
     """Run the plan through the bills of materials and store the result: supersedes the run before it, writes one
-    `mrp_line` per item and audits `mrp.run`. Background callers set `automatic=True`. Commits."""
+    `mrp_line` per item and audits `mrp.run`. With no place and no order it is the sweep over every place (`sweep`).
+    Background callers set `automatic=True`. Commits."""
     if plan and location:
         raise MrpError("Choose either a place or a production order.")
+    if not plan and not location:
+        return sweep(db, actor, today=today, locations=locations, automatic=automatic)
     if location:
         _scope(db, actor, "mrp.run", location)
         if db.execute(text("select 1 from location where code = :loc"), {"loc": location}).scalar() is None:
@@ -724,6 +722,7 @@ def run(
         _confirm_release_checks(db, released)
     return {
         "no": no,
+        "location": location,
         "status": "released" if released else "done",
         "run_at": head["run_at"].isoformat(),
         "lines": lines(db, run_id),
@@ -733,6 +732,128 @@ def run(
         "checks": released["checks"] if released else [],
         "store_checks": released["store_checks"] if released else [],
     }
+
+
+REORDER_NOTE = (
+    "Items at or below their reorder point are listed for information. MRP does not request them: "
+    "the daily replenishment run does."
+)
+
+
+def sweep(
+    db: Session,
+    actor: Actor,
+    *,
+    today: date | None = None,
+    locations: set[str] | None = None,
+    automatic: bool = False,
+) -> dict[str, Any]:
+    """Plan every place with open production orders in one call: one run per place, each netted on that place's own
+    stock and supply only, so release, supersede, firm orders and exceptions stay per place. A place that cannot be
+    planned is reported and does not stop the others. A planner limited to some places sweeps only those.
+
+    The result lists each place's run, the places that failed and, for information, the items at or below their reorder
+    point at the places swept (never requested here). One place planned and none failed: the run's own result as well,
+    so a single-place company reads the same answer as before. Nothing planned anywhere: the reason is raised."""
+    day = today or business_today()
+    _require_local_mrp(db, day)
+    orders = _open_orders(db)
+    places = sorted({str(o["location_code"]) for o in orders})
+    if actor.kind == "user":
+        places = [p for p in places if permissions.can(db, int(actor.id), "mrp.run", location=p)]
+    if locations is not None:
+        places = [p for p in places if p in locations]
+    if not places:
+        if orders:
+            raise NoSuchRun("There is no open production order in your scope")
+        raise MrpError("there is nothing to plan: no open production order")
+    names = {
+        str(r[0]): str(r[1] or r[0])
+        for r in db.execute(text("select code, name from location where code = any(:p)"), {"p": places})
+    }
+    made: list[dict[str, Any]] = []
+    failed: list[tuple[str, MrpError]] = []
+    for place in places:
+        try:
+            made.append(run(db, actor, location=place, today=day, automatic=automatic))
+        except MrpError as exc:
+            db.rollback()
+            if isinstance(exc, Conflict) and exc.code == "stage_conflict":
+                raise
+            failed.append((place, exc))
+    if not made:
+        if len(failed) == 1:
+            raise failed[0][1]
+        raise MrpError(
+            "MRP planned no place: " + "; ".join(f"{names.get(p) or p}: {str(e).rstrip('.')}" for p, e in failed) + "."
+        )
+    reorder = reorder_points(db, places)
+    result: dict[str, Any] = {
+        "sweep": {
+            "places": [
+                {"location": p, "location_name": names.get(p) or p} | _place_summary(made, failed, p) for p in places
+            ],
+            "planned": len(made),
+            "failed": len(failed),
+            "reorder_points": reorder,
+            "reorder_note": REORDER_NOTE,
+        }
+    }
+    audit.record(
+        db, actor, "mrp.sweep", "mrp_run", ",".join(r["no"] for r in made),
+        after={
+            "date": day.isoformat(), "runs": [r["no"] for r in made],
+            "failed": {p: str(e) for p, e in failed}, "reorder_points": len(reorder),
+        },
+    )  # fmt: skip
+    db.commit()
+    if len(made) == 1 and not failed:
+        return {**made[0], **result}
+    return result
+
+
+def _place_summary(made: list[dict[str, Any]], failed: list[tuple[str, MrpError]], place: str) -> dict[str, Any]:
+    """One place's line in the sweep: its run in short, or why it could not be planned."""
+    for found in made:
+        if found["location"] == place:
+            lines = found["lines"]
+            return {
+                "outcome": "planned",
+                "no": found["no"],
+                "status": found["status"],
+                "lines": len(lines),
+                "short": sum(1 for ln in lines if ln["make_or_buy"] != "make" and Decimal(ln["net"]) > 0),
+                "make": sum(1 for ln in lines if ln["make_or_buy"] == "make" and Decimal(ln["net"]) > 0),
+                "exception_count": found["exception_count"],
+                "release_guard": found["release_guard"],
+                "material_requests": found["material_requests"],
+            }
+    reason = next(e for p, e in failed if p == place)
+    return {"outcome": "failed", "detail": str(reason), "code": getattr(reason, "code", "invalid_planning_facts")}
+
+
+def reorder_points(db: Session, places: Sequence[str]) -> list[dict[str, Any]]:
+    """Read only: the stocked items at each place at or below their reorder point that nothing yet covers. The daily
+    replenishment run owns the requests for them; MRP only shows them."""
+    found = []
+    for place in places:
+        for line in stock_levels(db, location=place):
+            if line.policy in (None, "none") or line.status not in replenishment.NEEDS_ORDER:
+                continue
+            found.append(
+                {
+                    "location": line.location_code,
+                    "location_name": line.location_name,
+                    "item_code": line.item_code,
+                    "item_name": line.item_name,
+                    "uom": line.uom,
+                    "free": _q(line.free),
+                    "reorder_point": _q(line.reorder_point) if line.reorder_point is not None else None,
+                    "on_order": _q(line.on_order),
+                    "status": line.status,
+                }
+            )
+    return found
 
 
 def _guard_release(
