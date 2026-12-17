@@ -36,6 +36,7 @@ DOCUMENT_TYPES = (
     "payment",
     "payment_run",
     "po",
+    "production_order",
     "recovery_claim",
     "request",
     "rfq",

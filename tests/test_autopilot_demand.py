@@ -231,10 +231,17 @@ def test_material_only_form_records_demand_and_waits_for_the_manager(
     user_id = users.create_user(slug, email, "synthetic test phrase", "Requester", "Requester")
     shop.execute(
         text("""
-        insert into org_user (code, name, designation, email, active, manager_code, location_code)
-        values ('U-REQ', 'Requester', 'Requester', :email, true, 'U-PM', 'WH-BLR')
+        insert into org_user (code, name, designation, email, active, manager_code, location_code, department_code)
+        values ('U-REQ', 'Requester', 'Requester', :email, true, 'U-PM', 'WH-BLR', 'REQ')
     """),
         {"email": email},
+    )
+    shop.execute(text("insert into department (code, name) values ('REQ', 'Requesters') on conflict (code) do nothing"))
+    shop.execute(
+        text(
+            "insert into cost_centre (code, name, department_code, location_code, active) "
+            "values ('CC-REQ', 'Requesters', 'REQ', 'WH-BLR', true) on conflict (code) do nothing"
+        )
     )
     shop.execute(
         text("""

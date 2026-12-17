@@ -969,6 +969,13 @@ def seed_stock_and_approvals(company: Company, *, price: int) -> None:
             ),
             {"c": code, "lo": low, "hi": high, "ch": chain},
         )
+    # a person's request needs a cost centre to charge (manual requests are refused without one)
+    db.execute(
+        text(
+            "insert into cost_centre (code, name, department_code, location_code, active) "
+            "values ('CC-LOG', 'Logistics', 'LOG', 'WH-BLR', true) on conflict (code) do nothing"
+        )
+    )
     db.execute(
         text(
             "insert into app_setting (key, value) values ('replenishment_department', 'LOG') "
@@ -979,6 +986,7 @@ def seed_stock_and_approvals(company: Company, *, price: int) -> None:
 
 
 def clear_stock_and_approvals(company: Company) -> None:
+    company.db.execute(text("delete from cost_centre where code = 'CC-LOG'"))
     for table in STOCK_TABLES:
         company.db.execute(text(f"delete from {table}"))
     company.db.execute(text("delete from app_setting where key = 'replenishment_department'"))

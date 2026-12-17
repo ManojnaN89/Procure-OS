@@ -28,7 +28,7 @@
     "mrp_results": {"plan_no": "PLN-01", "line_no": 1, "item_code": "RM-01", "qty": "6", "need_by": "2026-11-30", "basis": "net"},
     "planned_orders": {"plan_no": "PLN-01", "line_no": 1, "item_code": "RM-01", "qty": "6", "need_by": "2026-11-30", "basis": "net", "proposal_no": "P00009"},
     "erp_purchase_requests": {"pr_no": "ERP-01", "line_no": 1, "item_code": "RM-01", "qty": "2", "need_by": "2026-11-30", "basis": "gross"},
-    "sales_orders": {"order_no": "SO-0001", "product_code": "PMP-100", "qty": "2", "need_date": "2026-11-30", "status": "cancelled"},
+    "sales_orders": {"order_no": "SO-0001", "product_code": "PMP-100", "qty": "2", "need_date": "2026-11-30", "location_code": "PLT-CKN", "status": "cancelled"},
     "demand_plan": {"plan_no": "DP-01", "product_code": "PMP-100", "qty": "5", "period": "2026-11"},
     "goods_receipts": {"erp_receipt_no": "CKN/IN/00002", "erp_line": "300", "po_no": "P00008", "po_line_no": 182, "received_on": "2026-11-30", "qty_received": "2", "reverses": "CKN/IN/00001"},
     "invoices": {"supplier_code": "SUP-001", "invoice_no": "INV-01", "invoice_date": "2026-11-30", "taxable": "250.00", "gst": "45.00", "total": "295.00", "currency": "INR", "status": "paid"},
