@@ -21,7 +21,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.formulas.calendar import business_today
-from p2p.formulas.combining import combined_quantity, within_window
+from p2p.formulas.combining import combined_size, within_window
 from p2p.formulas.money import format_qty
 from p2p.platform import audit, input_policy
 from p2p.platform.sod import Actor
@@ -121,16 +121,21 @@ def _resize(db: Session, request_no: str, line_no: int, *, may_grow: bool) -> tu
     item = drafts.item_info(db, [line["item_code"]])[line["item_code"]]
     unit, factor = drafts.purchase_unit(item)
     policy = input_policy.load(db)
-    qty = combined_quantity(
-        [Decimal(line["stock_qty"]), Decimal(linked.qty) if linked else Decimal(0)],
+    sources = Decimal(line["stock_qty"]) + (Decimal(linked.qty) if linked else Decimal(0))
+    sized = combined_size(
+        [sources],
         base_per_purchase_unit=factor,
         moq=Decimal(item["moq"] or 0),
         whole=policy.whole(item["base_uom"], item["attributes"]),
         whole_purchase=policy.whole(unit),
+        round_up_moq=drafts.rounds_up_moq(db),
     )
+    qty = sized.qty
     old = Decimal(line["qty"])
     if not may_grow:
         qty = min(qty, old)
+    excess = max(qty * factor - sources, Decimal(0))
+    record_excess(db, request_no, line_no, excess, (sized.reason or "pack") if excess else None)
     if qty:
         db.execute(
             text("update request_line set qty = :q, base_qty = :b where request_no = :n and line_no = :l"),
@@ -151,6 +156,21 @@ def _resize(db: Session, request_no: str, line_no: int, *, may_grow: bool) -> tu
         {"n": request_no},
     )
     return old, qty
+
+
+def record_excess(db: Session, request_no: str, line_no: int, excess: Decimal, reason: str | None) -> None:
+    """What the line buys above its sources for a minimum order or a pack (B4), recorded once: on its first link to a
+    material request line (none when it buys only for stock). The caller commits."""
+    db.execute(
+        text(
+            "update material_request_buy set excess_qty = case when id = (select min(id) from material_request_buy "
+            "where request_no = :n and request_line_no = :l) then :q else 0 end, "
+            "excess_reason = case when id = (select min(id) from material_request_buy "
+            "where request_no = :n and request_line_no = :l) and :q > 0 then cast(:why as text) end "
+            "where request_no = :n and request_line_no = :l"
+        ),
+        {"n": request_no, "l": line_no, "q": excess, "why": reason},
+    )
 
 
 def join(
@@ -182,6 +202,7 @@ def join(
         {"s": stock_qty, "d": need_by, "note": note, "n": no, "l": line_no},
     )
     old, new = _resize(db, no, line_no, may_grow=True)
+    _redate(db, no, line_no)
     audit.record(
         db,
         actor,
@@ -200,6 +221,28 @@ def join(
         reason=f"combined with {note}",
     )
     return new
+
+
+def _redate(db: Session, request_no: str, line_no: int) -> None:
+    """The line's order-by day for its need-by and quantity as they now stand (B3)."""
+    line = db.execute(
+        text(
+            "select rl.item_code, rl.delivery_location, rl.uom, rl.qty, rl.need_by, r.ship_to_location "
+            "from request_line rl join request r on r.no = rl.request_no where rl.request_no = :n and rl.line_no = :l"
+        ),
+        {"n": request_no, "l": line_no},
+    ).one()
+    if not line.item_code or not line.qty:
+        return
+    day, _ = drafts.order_by(
+        db, line.item_code, line.delivery_location or line.ship_to_location, line.uom, Decimal(line.qty),
+        line.need_by, business_today(),
+    )  # fmt: skip
+    if day is not None:
+        db.execute(
+            text("update request_line set order_by = :d where request_no = :n and line_no = :l"),
+            {"d": day, "n": request_no, "l": line_no},
+        )
 
 
 def reduce(

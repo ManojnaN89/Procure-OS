@@ -2136,6 +2136,7 @@ const RequisitionsView = {
       ["Rate source", UI.documentText(this.rateSource(line.est_source, true))],
       ["Unit estimate", UI.money(line.est_price, true)],
       ["Needed by", line.need_by ? UI.date(line.need_by) : ""],
+      ["Order by", line.order_by ? UI.date(line.order_by) : ""],
       ["Reason", UI.documentText(line.reason || this.splitReason(r.description).spoken)],
     ];
     const linked = sources.map((s) => s.stock ? `Restock ${q(s.qty, s.uom)}`

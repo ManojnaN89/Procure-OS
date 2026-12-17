@@ -11,6 +11,13 @@ formulas/material.py.
 
 Which order line covers which material request line is kept on the line (`LineCover.ordered`), because a confirmation
 records it (`supply_peg`): MRP must never count an order line a material request already relies on twice.
+
+An acknowledged order at the place that no material request bought for (B1) also counts, unless the company switches it
+off (`store_check_counts_open_orders`): what it still brings, less what a confirmation pegged to another line
+(`formulas/material.free_order_supply`), goes to the open lines there earliest need-by first, each only for what its own
+supply leaves short and only when it arrives in time (`allocate_supply`), so no two lines and no line twice count the same
+quantity. A line keeps what a confirmation pegged for it. Late free supply does not count. Stock comes first: setting
+stock aside never looks at it (`free_orders=False`).
 """
 
 from collections import defaultdict
@@ -63,7 +70,40 @@ _RFQS = """
     order by l.request_no, l.request_line_no, r.no desc
 """
 
-# acknowledged incoming at these places that no open purchase request and no stock check has pegged yet (D-5)
+COUNTS_OPEN_ORDERS = "store_check_counts_open_orders"
+ACKNOWLEDGED = ("acknowledged", "part_received")  # the supplier has said yes: the goods are expected and dated
+# acknowledged order sources at these places that no open material request bought for (D-5), with what confirmations
+# pegged on their line for open lines
+_FREE_SOURCES = """
+    select s.po_no, s.po_line_no, pl.item_code, p.ship_to_location as location_code, pl.promised_date, s.qty,
+           s.received_qty, pl.qty as line_qty, coalesce(pl.base_qty, pl.qty) as line_base,
+           coalesce(pl.short_closed_qty, 0) as short_closed, pl.unit_price, p.buyer, p.supplier_code,
+           sup.legal_name as supplier,
+           coalesce((select sum(sp.qty) from supply_peg sp
+                     join material_request_line pm on pm.id = sp.mr_line_id and pm.status = 'open'
+                     where sp.po_no = s.po_no and sp.po_line_no = s.po_line_no), 0) as pegged
+    from po_line_source s join po_line pl on pl.po_no = s.po_no and pl.line_no = s.po_line_no
+    join po p on p.no = s.po_no left join supplier sup on sup.code = p.supplier_code
+    where p.status = any(:ack) and pl.item_code = any(:items) and p.ship_to_location = any(:locs)
+      and pl.status not in ('cancelled', 'received', 'closed', 'short_closed') and pl.promised_date is not null
+      and s.status in ('open', 'part_received') and s.qty > 0
+      and not exists (select 1 from material_request_buy b join material_request_line ml on ml.id = b.mr_line_id
+                      where b.request_no = s.request_no and b.request_line_no = s.request_line_no
+                        and ml.status = 'open' and b.qty > 0)
+    order by s.po_no, s.po_line_no, s.request_no, s.request_line_no
+"""
+
+# what a confirmation pegged for a line on an order line not bought for it: that line's own, before anyone else's
+_FREE_PEGS = """
+    select sp.mr_line_id, sp.po_no, sp.po_line_no, sp.qty from supply_peg sp
+    join po_line pl on pl.po_no = sp.po_no and pl.line_no = sp.po_line_no join po p on p.no = pl.po_no
+    where sp.mr_line_id = any(:ids) and p.status = any(:ack) and pl.item_code = any(:items)
+      and p.ship_to_location = any(:locs) and pl.status not in ('cancelled', 'received', 'closed', 'short_closed')
+      and pl.promised_date is not null
+      and not exists (select 1 from po_line_source s join material_request_buy b
+                      on b.request_no = s.request_no and b.request_line_no = s.request_line_no
+                      where s.po_no = sp.po_no and s.po_line_no = sp.po_line_no and b.mr_line_id = sp.mr_line_id)
+"""
 
 
 @dataclass
@@ -84,8 +124,15 @@ class LineCover:
 
     @property
     def ordered(self) -> list[rules.Part]:
-        """The timely parts that stand on a purchase order the supplier has promised: what a confirmation pegs."""
-        return [p for p in self.parts if p.date <= self.latest_arrival and (p.ref or {}).get("doc_type") == "po"]
+        """The timely parts that stand on a purchase order the supplier has promised: what a confirmation pegs (a part
+        already pegged for the line is not pegged again)."""
+        return [
+            p
+            for p in self.parts
+            if p.date <= self.latest_arrival
+            and (p.ref or {}).get("doc_type") == "po"
+            and not (p.ref or {}).get("pegged")
+        ]
 
     def supply(self) -> list[dict[str, Any]]:
         """The parts as the screen and the planning tools show them."""
@@ -144,10 +191,26 @@ def _unordered(qty: Decimal, need_by: date, rfq: str | None, key: Any, today: da
     )  # fmt: skip
 
 
-def cover_by_date(db: Session, lines: list[dict[str, Any]], today: date | None = None) -> dict[int, LineCover]:
-    """Per material request line (rows with id, need_by, location_code): its supply still to come, dated, and its latest
-    arrival. The quantities add up to what `material_request_cover` says is still coming for the line."""
+def counts_open_orders(db: Session) -> bool:
+    """Whether the store check counts acknowledged orders no material request bought for (B1; on unless switched off)."""
+    return settings.value(db, COUNTS_OPEN_ORDERS, "true").strip().lower() != "false"
+
+
+def cover_by_date(
+    db: Session, lines: list[dict[str, Any]], today: date | None = None, *, free_orders: bool = True
+) -> dict[int, LineCover]:
+    """Per material request line (rows with id, need_by, location_code, item_code): its supply still to come, dated, and
+    its latest arrival. The quantities bought for the line add up to what `material_request_cover` says is still coming
+    for it; with `free_orders` (and the company setting) its share of acknowledged orders nobody bought for is added."""
     today = today or business_today()
+    out = _own_cover(db, lines, today)
+    if free_orders and out and all("item_code" in ln for ln in lines) and counts_open_orders(db):
+        _add_free_orders(db, out, lines, today)
+    return out
+
+
+def _own_cover(db: Session, lines: list[dict[str, Any]], today: date) -> dict[int, LineCover]:
+    """The supply bought for each line (`material_request_buy`), dated."""
     buffer = buffer_days(db)
     calendars: dict[str, Any] = {}
     out: dict[int, LineCover] = {}
@@ -191,6 +254,80 @@ def cover_by_date(db: Session, lines: list[dict[str, Any]], today: date | None =
                 got = [*got, _unordered(missing, head["rl_need_by"], rfqs.get(key), key, today)]
             line.parts.extend(got)
     return out
+
+
+def _free_ref(row: dict[str, Any], today: date, *, pegged: bool) -> dict[str, Any]:
+    asked = row["promised_date"]
+    return {
+        "doc_type": "po", "doc_no": row["po_no"], "line_no": row["po_line_no"],
+        "date_kind": "today" if asked < today else "promised", "asked": asked, "supplier": row["supplier"],
+        "supplier_code": row["supplier_code"], "buyer": row["buyer"],
+        "price": Decimal(row["unit_price"] or 0) * Decimal(row["line_qty"]) / Decimal(row["line_base"] or 1),
+        "free": True, "pegged": pegged,
+    }  # fmt: skip
+
+
+def _add_free_orders(db: Session, out: dict[int, LineCover], lines: list[dict[str, Any]], today: date) -> None:
+    """Give the lines their share of acknowledged orders at their places that nobody bought for, as the module says."""
+    from p2p.requests import reservation  # noqa: PLC0415 - reservation reads this module's cover
+
+    places = {(str(ln["item_code"]), str(ln["location_code"])) for ln in lines if int(ln["id"]) in out}
+    items, locs = sorted({i for i, _ in places}), sorted({loc for _, loc in places})
+    rows = [
+        dict(r)
+        for r in db.execute(text(_FREE_SOURCES), {"ack": list(ACKNOWLEDGED), "items": items, "locs": locs}).mappings()
+        if (r["item_code"], r["location_code"]) in places
+    ]
+    if not rows:
+        return
+    free = rules.free_order_supply(
+        [
+            rules.OrderSource(
+                r["po_no"], int(r["po_line_no"]), Decimal(r["qty"]), Decimal(r["received_qty"]),
+                Decimal(r["line_qty"]), Decimal(r["line_base"]), Decimal(r["short_closed"]), Decimal(r["pegged"]),
+                r["promised_date"], r,
+            )
+            for r in rows
+        ],
+        today,
+    )  # fmt: skip
+    # every open line at these places shares the pool, so a check of some lines never takes what an earlier one needs
+    every = [
+        r
+        for r in reservation.open_lines(db, items=items, today=today)
+        if (r["item_code"], r["location_code"]) in places and r.get("basis") != "net"
+    ]
+    covers = {**_own_cover(db, [r for r in every if int(r["id"]) not in out], today), **out}
+    for line_id, po_no, po_line, qty in db.execute(
+        text(_FREE_PEGS), {"ids": list(covers), "ack": list(ACKNOWLEDGED), "items": items, "locs": locs}
+    ):
+        found = free.get((po_no, int(po_line)))
+        if found is not None and qty > 0:
+            covers[int(line_id)].parts.append(
+                rules.Part(min(Decimal(qty), found.remaining), found.date, _free_ref(found.ref, today, pegged=True))
+            )
+    buffer = buffer_days(db)
+    for place in sorted(places):
+        pool = [
+            rules.Part(f.free, f.date, _free_ref(f.ref, today, pegged=False))
+            for f in free.values()
+            if f.free > 0 and (f.ref["item_code"], f.ref["location_code"]) == place
+        ]
+        needs = []
+        for r in every:
+            line = covers.get(int(r["id"]))
+            if line is None or (r["item_code"], r["location_code"]) != place:
+                continue
+            own = sum((p.qty for p in line.parts), ZERO)
+            want = Decimal(r["need_qty"]) - Decimal(r["issued_qty"]) - Decimal(r["reserved_qty"]) - own
+            if want > 0:
+                needs.append((int(r["id"]), r["need_by"], want))
+        if not pool or not needs:
+            continue
+        calendar = reference.calendar_for_location(db, place[1])
+        for line_id, got in rules.allocate_supply(pool, needs, buffer, calendar).items():
+            if line_id in out:
+                out[line_id].parts.extend(got)
 
 
 def last_rejected(db: Session, line_ids: list[int]) -> dict[int, str]:
