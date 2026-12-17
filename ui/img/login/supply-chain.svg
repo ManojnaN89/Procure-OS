@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 258">
+  <style>
+    svg {
+      color: #0f6f6b;
+      --teal-fill: #e5f3f1;
+      --paper: #f8fcfb;
+      --ai-line: #5b4bb7;
+      --ai-fill: #eee9fc;
+    }
+    @media (prefers-color-scheme: dark) {
+      svg {
+        color: #77d8cd;
+        --teal-fill: #1b3b3d;
+        --paper: #182d32;
+        --ai-line: #c9c1f7;
+        --ai-fill: #39334e;
+      }
+    }
+    .wash { fill: var(--teal-fill); }
+    .paper { fill: var(--paper); }
+    .ai { color: var(--ai-line); fill: var(--ai-fill); }
+    .label {
+      fill: currentColor;
+      font: 600 15px system-ui, sans-serif;
+      text-anchor: middle;
+    }
+  </style>
+
+  <g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Ground, motion and the three stops above the document route. -->
+    <path opacity=".36" d="M30 153h208m14 0h143m18 0h196M221 130h17m-23 11h17m165 0h16m-10-11h24" />
+    <path opacity=".5" stroke-dasharray="3 5" d="M126 154v13q0 12 12 12h42q12 0 12 10v1m128-35v35m194-35v12q0 12-12 12h-42q-12 0-12 10v1" />
+
+    <!-- Factory and loading bay. -->
+    <path class="paper" d="M61 152V88l43-23v23l43-23v23h41v64Z" />
+    <path class="wash" d="m151 88 5-47h17l5 47m-23-38h19M136 151v-38h35v38" />
+    <path d="M57 91l47-26m0 23 43-23m0 23h45M136 122h35m-35 9h35m-35 9h35" />
+    <rect class="wash" x="75" y="105" width="16" height="13" rx="2" />
+    <rect class="wash" x="103" y="105" width="16" height="13" rx="2" />
+    <path opacity=".58" d="M75 130h44m-44 8h29m62-106c5-2 6-8 2-11m9 14c8-4 11-13 7-19" />
+
+    <!-- Truck and cargo. -->
+    <rect class="paper" x="251" y="91" width="87" height="49" rx="4" />
+    <path class="wash" d="M338 105h24a6 6 0 0 1 5 3l16 20v12h-45Z" />
+    <path class="paper" d="M349 112h13l11 14h-24Z" />
+    <path d="M251 131h87m-31-25h14m-14 8h14m52 20h10" />
+    <path class="wash" d="m270 108 12-6 12 6v12l-12 6-12-6Zm0 0 12 6 12-6m-12 6v12" />
+    <circle class="paper" cx="273" cy="140" r="11" />
+    <circle class="paper" cx="358" cy="140" r="11" />
+    <circle class="wash" cx="273" cy="140" r="3" />
+    <circle class="wash" cx="358" cy="140" r="3" />
+
+    <!-- Warehouse, open loading door and stacked boxes. -->
+    <path class="paper" d="M448 152V80l66-36 66 36v72Z" />
+    <path class="wash" d="m441 82 73-40 73 40-5 8-68-37-68 37Z" />
+    <path class="wash" d="M475 152v-48h78v48m-78-38h78" />
+    <rect class="wash" x="501" y="76" width="26" height="15" rx="2" />
+    <path d="M514 76v15m-56 13v38m112-38v38" />
+    <path class="paper" d="M486 133h22v19h-22Zm22 0h22v19h-22Zm-11-16h22v16h-22Z" />
+    <path d="M497 133v6m22-6v6m-11-22v5m28 30h9" />
+
+    <!-- Request, purchase order, delivery, AI-assisted invoice and payment. -->
+    <path opacity=".62" d="M91 206h74m-5-5 5 5-5 5m59-5h74m-5-5 5 5-5 5m59-5h74m-5-5 5 5-5 5m59-5h74m-5-5 5 5-5 5" />
+    <g transform="translate(64 206)">
+      <rect class="paper" x="-18" y="-18" width="36" height="36" rx="9" />
+      <path d="M-8 0h16M0-8v16" />
+    </g>
+    <g transform="translate(192 206)">
+      <rect class="paper" x="-18" y="-18" width="36" height="36" rx="9" />
+      <path d="M-7-10h9l5 5v15H-7Zm9 0v5h5M-3 0h6m-6 4h6" />
+    </g>
+    <g transform="translate(320 206)">
+      <rect class="paper" x="-18" y="-18" width="36" height="36" rx="9" />
+      <path d="m-9-5 9-5 9 5V5L0 10-9 5Zm0 0 9 5 9-5M0 0v10" />
+    </g>
+    <g transform="translate(448 206)" stroke="currentColor" class="ai">
+      <rect x="-18" y="-18" width="36" height="36" rx="9" />
+      <path d="M0-11q0 11 11 11Q0 0 0 11Q0 0-11 0Q0 0 0-11Z" />
+    </g>
+    <g transform="translate(576 206)">
+      <rect class="paper" x="-18" y="-18" width="36" height="36" rx="9" />
+      <path d="m-8 0 5 5 11-11" />
+    </g>
+  </g>
+  <g class="label">
+    <text x="64" y="246">Request</text>
+    <text x="192" y="246">PO</text>
+    <text x="320" y="246">Delivery</text>
+    <text x="448" y="246">Invoice</text>
+    <text x="576" y="246">Payment</text>
+  </g>
+</svg>

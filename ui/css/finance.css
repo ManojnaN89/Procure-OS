@@ -1,0 +1,81 @@
+/* Finance pages (invoices, payments, reconciliation, period close): loaded by FinKit.styles(). The record header, trail
+   and More menu come from standards.css. */
+.fin-form-wide { grid-column: 1 / -1; }
+.fin-trail { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); }
+.fin-trail-flags { display: inline-flex; flex-wrap: wrap; gap: var(--space-1); }
+.fin-inline-trail { padding: 0 0 var(--space-3); }
+.fin-gap-top { margin-top: var(--space-4); }
+.fin-narrow-filter { max-width: 240px; }
+.fin-figures { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-6); margin: 0 0 var(--space-3); }
+.fin-figures > div { display: grid; gap: 2px; }
+.fin-figures dt { color: var(--color-text-muted); font-size: var(--text-sm); }
+.fin-figures dd { margin: 0; font-size: var(--text-lg); font-weight: 600; font-variant-numeric: tabular-nums; }
+.fin-figures .is-bad dd { color: var(--color-danger-text); }
+
+/* ---- Round 2: the Finance screens' own pieces (trail card with status line, list head, page tabs, total row, paging
+   foot, AI line). Scoped with fin-; the kit takes them over when it draws the same pieces. ---- */
+.fin-list-title { display: flex; align-items: baseline; gap: var(--space-3); min-width: 0; }
+.fin-list-title h1 { margin: 0; }
+.fin-list-sub { color: var(--color-text-muted); font-size: var(--type-label, 12px); white-space: nowrap; }
+.fin-page-tabs { display: flex; gap: var(--space-6); margin: 0 0 var(--space-4); padding: 0; border-bottom: 1px solid var(--color-border); overflow-x: auto; }
+.fin-page-tabs button { min-height: 44px; padding: 0; font-size: var(--text-base); font-weight: var(--weight-medium); }
+.fin-page-tabs button.is-active { font-weight: var(--weight-semibold); }
+
+/* the tabs card of a record: its table is flush too (the card rule is in kit.css) */
+.fin-tabs-card .suite-table-scroll .suite-table :is(th, td):first-child { padding-inline-start: var(--space-4); }
+.fin-tabs-card .suite-table-scroll .suite-table :is(th, td):last-child { padding-inline-end: var(--space-4); }
+.suite-table td.table-empty { height: 56px; padding-inline: var(--space-4); color: var(--color-text-muted); white-space: normal; text-align: start; }
+.suite-table td.table-empty a { margin-inline-start: var(--space-2); font-weight: var(--weight-medium); }
+.suite-table tfoot td { height: var(--row-h, 40px); padding-inline: var(--space-2); border-top: 1px solid var(--color-border-strong);
+  font-weight: var(--weight-semibold); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.suite-table tfoot td:first-child { padding-inline-start: var(--space-4); }
+.suite-table tfoot td:last-child { padding-inline-end: var(--space-4); }
+.suite-table tfoot td.num { text-align: end; }
+.suite-table .is-late, .suite-table td.is-late .suite-cell-text { color: var(--color-danger-text); font-weight: var(--weight-medium); }
+.fin-table-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-height: var(--row-h, 40px);
+  padding: 0 var(--space-4); border-top: 1px solid var(--color-border); font-size: var(--type-label, 12px); color: var(--color-text-muted); }
+.fin-table-foot-end { display: inline-flex; gap: var(--space-2); }
+.fin-table-foot .btn { min-height: 28px; block-size: 28px; }
+
+.fin-code-field { display: flex; align-items: center; gap: var(--space-2); flex: none; }
+.fin-code-field input { inline-size: 120px; height: 36px; min-height: 36px; padding: 0 var(--space-3); letter-spacing: 0.1em; }
+.fin-code-field a, .fin-code-field button.fin-link { font-size: var(--type-label, 12px); font-weight: var(--weight-medium); white-space: nowrap; }
+
+/* the tabs card of a record: the table inside is flush */
+.fin-tabs-card { padding: 0; }
+.fin-tabs-card .suite-table-scroll { border: 0; border-radius: 0; }
+.fin-sub-head { display: flex; align-items: center; justify-content: space-between; min-height: 48px; padding: 0 var(--space-4); border-top: 1px solid var(--color-border); }
+.fin-sub-head h3 { margin: 0; font-size: var(--text-lg); line-height: 24px; font-weight: var(--weight-semibold); }
+.fin-sub-head .fin-sub-note { font-size: var(--type-label, 12px); color: var(--color-text-muted); }
+
+/* one AI suggestion: a single violet line */
+.fin-ai-line { display: flex; align-items: center; gap: var(--space-2); min-height: 40px; padding: 0 var(--space-4); background: var(--color-ai-soft);
+  border-bottom: 1px solid var(--color-ai-border); color: var(--color-ai-text); font-size: var(--text-base); }
+.fin-ai-line .ti { flex: none; }
+.fin-ai-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fin-ai-link { flex: none; margin-inline-start: auto; padding: 0; border: 0; background: none; color: var(--color-ai-text); font: inherit; font-weight: var(--weight-medium); cursor: pointer; }
+.fin-contents { display: contents; }
+.fin-not-numbered, .fin-not-numbered * { color: var(--color-text-muted); font-weight: var(--weight-regular, 400); }
+.fin-select select { min-height: 32px; height: 32px; padding: 0 var(--space-3); }
+.fin-toolbar { flex-wrap: nowrap; padding: 0; margin-block-end: var(--space-3); }
+.fin-toolbar .suite-filters { flex-wrap: nowrap; }
+.fin-toolbar .suite-list-tools-end { flex-wrap: nowrap; }
+.fin-toolbar input[type="search"] { inline-size: 220px; flex: none; min-height: 32px; height: 32px; padding: 0 var(--space-3); }
+.fin-toolbar select { min-height: 32px; height: 32px; padding: 0 var(--space-3); inline-size: auto; max-inline-size: 220px; }
+.fin-late-text { color: var(--color-danger-text); font-weight: var(--weight-medium); }
+.fin-tabs-card [role="tabpanel"] { padding: 0; }
+.fin-tabs-card [role="tabpanel"] > .u-stack { gap: 0; }
+.fin-tabs-card .cx-tabs { margin: 0; padding: 0 var(--space-4); gap: var(--space-6); border-bottom: 1px solid var(--color-border); }
+.fin-tabs-card .cx-tabs button { min-height: 44px; font-weight: var(--weight-medium); }
+.fin-tabs-card .cx-tabs .is-active { font-weight: var(--weight-semibold); }
+.fin-pad { padding: var(--space-4); margin: 0; }
+.fin-code-field .fin-link, .fin-link { min-height: 0; border: 0; background: none; padding: 0; color: var(--color-link); font-weight: var(--weight-medium); white-space: nowrap; }
+.fin-slot { display: contents; }
+.fin-toolbar label.field { display: inline-flex; align-items: center; gap: var(--space-2); margin: 0; white-space: nowrap; font-size: var(--type-label, 12px); color: var(--color-text-muted); }
+.fin-toolbar label.field input { inline-size: 130px; min-height: 32px; height: 32px; padding: 0 var(--space-3); font-size: var(--text-base); color: var(--color-text); }
+/* a phone: the one-row toolbar wraps (chips, then the filter and the search on their own lines), so no page scrolls sideways */
+@media (max-width: 760px) {
+  .fin-toolbar, .fin-toolbar .suite-filters, .fin-toolbar .suite-list-tools-end { flex-wrap: wrap; }
+  .fin-toolbar .suite-list-tools-end, .fin-toolbar .suite-list-tools-end > * { inline-size: 100%; }
+  .fin-toolbar input[type="search"], .fin-toolbar select { inline-size: 100%; max-inline-size: none; flex: 1 1 auto; }
+}

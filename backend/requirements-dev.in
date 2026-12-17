@@ -1,0 +1,8 @@
+-r requirements.in
+pytest
+ruff
+mypy
+playwright
+python-docx
+numpy
+pyyaml

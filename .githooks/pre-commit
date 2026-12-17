@@ -1,0 +1,21 @@
+#!/bin/sh
+# Enable with: git config core.hooksPath .githooks
+# A quick check before each commit: lint, format, types and the Node checks of the screens (no database needed).
+# The full check (every pytest including the browser tests, biome, tsc; about 2h20m) is `python scripts/check.py`:
+# run it before calling a task done.
+set -e
+ROOT=$(pwd)
+MAIN=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)  # a worktree uses the main checkout's venv
+PY=python
+for venv in "$ROOT/backend/.venv" "$MAIN/backend/.venv"; do
+  for candidate in "$venv/Scripts/python" "$venv/bin/python"; do
+    if [ "$PY" = python ] && [ -x "$candidate" ]; then PY="$candidate"; fi
+  done
+done
+eval "$("$PY" "$ROOT/scripts/tool_caches.py")"  # the tool caches go to the shared folder when there is one
+cd "$ROOT/backend"
+"$PY" -m ruff check . ../tests ../scripts
+"$PY" -m ruff format --check . ../tests ../scripts
+"$PY" -m mypy
+cd "$ROOT"
+node --test tests/check_*.cjs

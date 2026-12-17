@@ -1,0 +1,1022 @@
+{
+  "provenance": "Synthetic examples using SAP Help OData shapes; YY1 service examples are hypothetical tenant projections, not documented standard APIs. No live requests recorded.",
+  "maps": {
+    "plant": {
+      "0010": "PLT-CKN"
+    },
+    "store": {
+      "0010:0001": "STORE-CKN"
+    },
+    "uom": {
+      "EA": "EA",
+      "CS": "CASE"
+    },
+    "cost_centre": {
+      "0001:0000000090": "CC-90"
+    },
+    "gl": {
+      "YCOA:0000000140": "GL-140"
+    },
+    "bom_version": {
+      "000000000000000123:0010:00000021:01": "1"
+    },
+    "open_po.status": {
+      "ACK": "acknowledged"
+    },
+    "plant_location": {
+      "0010": "PLT-CKN"
+    },
+    "department": {
+      "0000000090": "PROD"
+    },
+    "demand_status": {
+      "false": "open",
+      "true": "cancelled"
+    },
+    "contract_type": {
+      "MK": "quantity"
+    },
+    "contract_status": {
+      "A": "active"
+    },
+    "budget_status": {
+      "OPEN": "hard"
+    },
+    "source_status": {
+      "false": "active",
+      "true": "inactive"
+    },
+    "forecast_status": {
+      "true": "open",
+      "false": "cancelled"
+    },
+    "payment_kind": {
+      "partial": "part_paid",
+      "cleared_without_payment": "nonpayment_clearing"
+    }
+  },
+  "currency": "INR",
+  "usable_stock_type": "01",
+  "receipt_movements": {
+    "101": "receipt",
+    "102": "reversal"
+  },
+  "fixtures": {
+    "plants": {
+      "operation": {
+        "service": "sap/opu/odata/sap/API_PLANT_SRV",
+        "collection": "A_Plant",
+        "version": 2,
+        "maps": {
+          "code": "plant"
+        }
+      },
+      "response": {
+        "d": {
+          "results": [
+            {
+              "Plant": "0010",
+              "PlantName": "Synthetic plant"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "code": "PLT-CKN"
+      }
+    },
+    "store_locations": {
+      "operation": {
+        "service": "sap/opu/odata/sap/API_STORAGELOCATION_SRV",
+        "collection": "A_StorageLocation",
+        "version": 2
+      },
+      "response": {
+        "d": {
+          "results": [
+            {
+              "Plant": "0010",
+              "StorageLocation": "0001",
+              "StorageLocationName": "Synthetic stores"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "code": "STORE-CKN",
+        "plant_code": "PLT-CKN"
+      }
+    },
+    "cost_centres": {
+      "operation": {
+        "service": "sap/opu/odata/sap/API_COSTCENTER_SRV",
+        "collection": "A_CostCenterText",
+        "version": 2,
+        "fields": {
+          "name": "CostCenterName"
+        }
+      },
+      "response": {
+        "d": {
+          "results": [
+            {
+              "ControllingArea": "0001",
+              "CostCenter": "0000000090",
+              "CostCenterName": "Synthetic cost centre"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "code": "CC-90"
+      }
+    },
+    "gl_accounts": {
+      "operation": {
+        "service": "sap/opu/odata/sap/API_GLACCOUNTINCHARTOFACCOUNTS_SRV",
+        "collection": "A_GLAccountText",
+        "version": 2,
+        "fields": {
+          "name": "GLAccountName"
+        }
+      },
+      "response": {
+        "d": {
+          "results": [
+            {
+              "ChartOfAccounts": "YCOA",
+              "GLAccount": "0000000140",
+              "GLAccountName": "Synthetic account"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "code": "GL-140"
+      }
+    },
+    "supplier_master": {
+      "operation": {
+        "service": "sap/opu/odata/sap/API_BUSINESS_PARTNER",
+        "collection": "A_BusinessPartner",
+        "version": 2,
+        "filter": "Supplier ne ''"
+      },
+      "response": {
+        "d": {
+          "results": [
+            {
+              "Supplier": "0000000042",
+              "BusinessPartnerFullName": "Synthetic Supplies",
+              "BusinessPartnerBankAccount": "SYNTHETIC-OMITTED"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "code": "0000000042",
+        "legal_name": "Synthetic Supplies"
+      }
+    },
+    "item_master": {
+      "operation": {
+        "service": "sap/opu/odata/sap/API_PRODUCT_SRV",
+        "collection": "A_Product",
+        "version": 2,
+        "expand": "to_Description",
+        "nav": {
+          "text": {
+            "name": "to_Description",
+            "mode": "one",
+            "where": {
+              "Language": "EN"
+            }
+          }
+        }
+      },
+      "response": {
+        "d": {
+          "results": [
+            {
+              "Product": "000000000000000123",
+              "ProductGroup": "RAW",
+              "BaseUnit": "EA",
+              "to_Description": {
+                "results": [
+                  {
+                    "Language": "EN",
+                    "ProductDescription": "Synthetic component"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "expected": {
+        "code": "000000000000000123",
+        "base_uom": "EA",
+        "name": "Synthetic component"
+      }
+    },
+    "unit_conversions": {
+      "operation": {
+        "service": "sap/opu/odata/sap/API_PRODUCT_SRV",
+        "collection": "A_Product",
+        "version": 2,
+        "expand": "to_ProductUnitsOfMeasure",
+        "nav": {
+          "uom_row": {
+            "name": "to_ProductUnitsOfMeasure",
+            "mode": "many"
+          }
+        },
+        "fields": {
+          "item_code": "Product",
+          "from_uom": "uom_row.AlternativeUnit",
+          "to_uom": "BaseUnit"
+        },
+        "conversion_fields": {
+          "numerator": "uom_row.QuantityNumerator",
+          "denominator": "uom_row.QuantityDenominator"
+        }
+      },
+      "response": {
+        "d": {
+          "results": [
+            {
+              "Product": "000000000000000123",
+              "ProductGroup": "RAW",
+              "BaseUnit": "EA",
+              "to_Description": {
+                "results": [
+                  {
+                    "Language": "EN",
+                    "ProductDescription": "Synthetic component"
+                  }
+                ]
+              },
+              "to_ProductUnitsOfMeasure": {
+                "results": [
+                  {
+                    "Product": "000000000000000123",
+                    "AlternativeUnit": "CS",
+                    "QuantityNumerator": "12",
+                    "QuantityDenominator": "1"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "expected": {
+        "from_uom": "CASE",
+        "to_uom": "EA",
+        "factor": "12"
+      }
+    },
+    "contracts": {
+      "operation": {
+        "service": "sap/opu/odata/sap/API_PURCHASECONTRACT_PROCESS_SRV;v=2",
+        "collection": "A_PurchaseContract",
+        "version": 2,
+        "maps": {
+          "type": "contract_type",
+          "status": "contract_status"
+        }
+      },
+      "response": {
+        "d": {
+          "results": [
+            {
+              "PurchaseContract": "4600000001",
+              "Supplier": "0000000042",
+              "PurchaseContractType": "MK",
+              "ValidityStartDate": "2026-11-30",
+              "DocumentCurrency": "INR",
+              "TargetAmount": "1400",
+              "PurchasingProcessingStatus": "A"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "code": "4600000001",
+        "max_value": "1400.00"
+      }
+    },
+    "prices": {
+      "operation": {
+        "service": "sap/opu/odata/sap/API_INFORECORD_PROCESS_SRV",
+        "collection": "A_PurgInfoRecdPrcgCndnValidity",
+        "version": 2,
+        "expand": "to_PurgInfoRecd",
+        "nav": {
+          "source": {
+            "name": "to_PurgInfoRecd",
+            "mode": "one"
+          }
+        },
+        "constants": {
+          "version": "1"
+        }
+      },
+      "response": {
+        "d": {
+          "results": [
+            {
+              "ConditionRecord": "0001",
+              "ConditionRateValue": "300",
+              "ConditionQuantity": "10",
+              "ConditionQuantityUnit": "EA",
+              "ConditionCurrency": "INR",
+              "ConditionValidityStartDate": "2026-11-30",
+              "to_PurgInfoRecd": {
+                "results": [
+                  {
+                    "Supplier": "0000000042",
+                    "Material": "000000000000000123"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "expected": {
+        "price": "30.00",
+        "version": "1"
+      }
+    },
+    "item_supplier_sources": {
+      "operation": {
+        "service": "sap/opu/odata/sap/API_INFORECORD_PROCESS_SRV",
+        "collection": "A_PurchasingInfoRecord",
+        "version": 2,
+        "expand": "to_PurgInfoRecdOrgPlantData",
+        "nav": {
+          "purchasing": {
+            "name": "to_PurgInfoRecdOrgPlantData",
+            "mode": "one"
+          }
+        },
+        "maps": {
+          "location_code": "plant",
+          "status": "source_status"
+        }
+      },
+      "response": {
+        "d": {
+          "results": [
+            {
+              "Material": "000000000000000123",
+              "Supplier": "0000000042",
+              "PurchasingInfoRecordOrderUnit": "EA",
+              "IsDeleted": false,
+              "to_PurgInfoRecdOrgPlantData": {
+                "results": [
+                  {
+                    "Plant": "0010"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "expected": {
+        "location_code": "PLT-CKN",
+        "order_uom": "EA",
+        "status": "active"
+      }
+    },
+    "budgets": {
+      "operation": {
+        "service": "sap/opu/odata/sap/YY1_TENANT_BUDGET_CDS",
+        "collection": "Budget",
+        "version": 2,
+        "fields": {
+          "period": "Period",
+          "amount": "Amount",
+          "version": "Version"
+        }
+      },
+      "response": {
+        "d": {
+          "results": [
+            {
+              "Period": "2026-11",
+              "Amount": "1000.00",
+              "Currency": "INR",
+              "Version": "1"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "period": "2026-11",
+        "amount": "1000.00",
+        "version": "1"
+      }
+    },
+    "bom": {
+      "operation": {
+        "service": "sap/opu/odata/sap/API_BILL_OF_MATERIAL_SRV;v=2",
+        "collection": "MaterialBOMItem",
+        "version": 2,
+        "component_quantities_per_base_unit": true
+      },
+      "response": {
+        "d": {
+          "results": [
+            {
+              "Material": "000000000000000123",
+              "Plant": "0010",
+              "BillOfMaterial": "00000021",
+              "BillOfMaterialVariant": "01",
+              "BillOfMaterialItemNodeNumber": "00000010",
+              "ValidityStartDate": "2026-11-06",
+              "BillOfMaterialComponent": "000000000000000124",
+              "BillOfMaterialItemQuantity": "2",
+              "BillOfMaterialItemUnit": "EA"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "line_no": "00000010",
+        "qty_per": "2",
+        "version": "1"
+      }
+    },
+    "stock": {
+      "operation": {
+        "service": "sap/opu/odata/sap/API_MATERIAL_STOCK_SRV",
+        "collection": "A_MatlStkInAcctMod",
+        "version": 2
+      },
+      "response": {
+        "d": {
+          "results": [
+            {
+              "Material": "000000000000000123",
+              "Plant": "0010",
+              "StorageLocation": "0001",
+              "InventoryStockType": "01",
+              "InventorySpecialStockType": "",
+              "MatlWrhsStkQtyInMatlBaseUnit": "4",
+              "MaterialBaseUnit": "EA"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "location_code": "STORE-CKN",
+        "qty": "4",
+        "uom": "EA"
+      }
+    },
+    "open_po": {
+      "operation": {
+        "service": "sap/opu/odata/sap/API_PURCHASEORDER_PROCESS_SRV",
+        "collection": "A_PurchaseOrder",
+        "version": 2,
+        "received_quantity_field": "item.schedule.RoughGoodsReceiptQty",
+        "acknowledgement_field": "item.AcknowledgementState",
+        "expand": "to_PurchaseOrderItem,to_PurchaseOrderItem/to_ScheduleLine",
+        "nav": {
+          "item": {
+            "name": "to_PurchaseOrderItem",
+            "mode": "many",
+            "nav": {
+              "schedule": {
+                "name": "to_ScheduleLine",
+                "mode": "one"
+              }
+            }
+          }
+        }
+      },
+      "response": {
+        "d": {
+          "results": [
+            {
+              "PurchaseOrder": "4500000001",
+              "DocumentCurrency": "INR",
+              "Supplier": "0000000042",
+              "to_PurchaseOrderItem": {
+                "results": [
+                  {
+                    "Material": "000000000000000123",
+                    "Plant": "0010",
+                    "StorageLocation": "0001",
+                    "PurchaseOrderItem": "00010",
+                    "PurchaseOrderQuantityUnit": "EA",
+                    "OrderPriceUnit": "EA",
+                    "NetPriceAmount": "300",
+                    "NetPriceQuantity": "10",
+                    "OrderQuantity": "10",
+                    "IsCompletelyDelivered": false,
+                    "PurchasingDocumentDeletionCode": "",
+                    "AcknowledgementState": "ACK",
+                    "to_ScheduleLine": {
+                      "results": [
+                        {
+                          "ScheduleLineDeliveryDate": "2026-11-30",
+                          "ScheduleLineOrderQuantity": "10",
+                          "RoughGoodsReceiptQty": "5"
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "expected": {
+        "po_line_no": "00010",
+        "qty": "5",
+        "price": "30.00"
+      }
+    },
+    "production_plan": {
+      "operation": {
+        "service": "sap/opu/odata/sap/API_PRODUCTION_ORDER_2_SRV",
+        "collection": "A_ProductionOrder_2",
+        "version": 2,
+        "maps": {
+          "location_code": "plant",
+          "status": "demand_status"
+        }
+      },
+      "response": {
+        "d": {
+          "results": [
+            {
+              "ManufacturingOrder": "000001",
+              "Material": "000000000000000123",
+              "TotalQuantity": "10",
+              "MfgOrderScheduledEndDate": "2026-11-30",
+              "ProductionPlant": "0010",
+              "OrderIsClosed": false
+            }
+          ]
+        }
+      },
+      "expected": {
+        "order_no": "000001",
+        "qty": "10",
+        "need_by": "2026-11-30"
+      }
+    },
+    "production_order_line": {
+      "operation": {
+        "service": "sap/opu/odata/sap/API_PRODUCTION_ORDER_2_SRV",
+        "collection": "A_ProductionOrderComponent_4",
+        "version": 2,
+        "maps": {
+          "status": "demand_status"
+        }
+      },
+      "response": {
+        "d": {
+          "results": [
+            {
+              "ManufacturingOrder": "000001",
+              "Material": "000000000000000123",
+              "RequiredQuantity": "6",
+              "BaseUnit": "EA",
+              "MatlCompRequirementDate": "2026-11-30",
+              "MatlCompIsMarkedForDeletion": false,
+              "Reservation": "000111",
+              "ReservationItem": "0001"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "order_no": "000001",
+        "qty": "6"
+      }
+    },
+    "mrp_results": {
+      "operation": {
+        "service": "sap/opu/odata/sap/YY1_TENANT_MRP_CDS",
+        "collection": "Requirements",
+        "version": 2,
+        "fields": {
+          "plan_no": "Run",
+          "line_no": "Line",
+          "item_code": "Material",
+          "qty": "Quantity",
+          "unit": "Unit",
+          "need_by": "RequirementDate",
+          "basis": "Basis",
+          "location_code": "Plant"
+        },
+        "maps": {
+          "location_code": "plant"
+        },
+        "expand": "to_OwningPR",
+        "nav": {
+          "pr": {
+            "name": "to_OwningPR",
+            "mode": "optional"
+          }
+        },
+        "planning": {
+          "provenance": "Synthetic agreed net requirement view",
+          "planned_order": "PlannedOrder",
+          "owning_pr": "pr",
+          "match": {
+            "qty": "Quantity",
+            "need_by": "Date",
+            "item_code": "Material",
+            "location_code": "Location",
+            "unit": "Unit",
+            "basis": "Basis",
+            "active": "IsActive"
+          }
+        }
+      },
+      "response": {
+        "d": {
+          "results": [
+            {
+              "Run": "000001",
+              "Line": "00010",
+              "Material": "000000000000000123",
+              "Plant": "0010",
+              "Quantity": "6",
+              "Unit": "EA",
+              "RequirementDate": "2026-11-30",
+              "Basis": "net",
+              "PlannedOrder": "000066",
+              "to_OwningPR": {
+                "results": [
+                  {
+                    "PurchaseRequisition": "001000",
+                    "PurchaseRequisitionItem": "00010",
+                    "Material": "000000000000000123",
+                    "Location": "PLT-CKN",
+                    "Quantity": "6",
+                    "Unit": "EA",
+                    "Date": "2026-11-30",
+                    "Basis": "net",
+                    "IsActive": true
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "expected": {
+        "qty": "6",
+        "basis": "net",
+        "owning_pr": "001000",
+        "planned_order": "000066"
+      }
+    },
+    "planned_orders": {
+      "operation": {
+        "service": "sap/opu/odata/sap/API_PLANNED_ORDERS",
+        "collection": "A_PlannedOrder",
+        "version": 2,
+        "maps": {
+          "location_code": "plant"
+        }
+      },
+      "response": {
+        "d": {
+          "results": [
+            {
+              "PlannedOrder": "000066",
+              "Material": "000000000000000123",
+              "TotalQuantity": "6",
+              "BaseUnit": "EA",
+              "PlndOrderPlannedEndDate": "2026-11-30",
+              "ProductionPlant": "0010"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "plan_no": "000066",
+        "qty": "6"
+      }
+    },
+    "erp_purchase_requests": {
+      "operation": {
+        "service": "sap/opu/odata/sap/API_PURCHASEREQ_PROCESS_SRV",
+        "collection": "A_PurchaseRequisitionItem",
+        "version": 2,
+        "constants": {
+          "basis": "net"
+        },
+        "maps": {
+          "location_code": "plant",
+          "department_code": "department",
+          "status": "demand_status"
+        },
+        "expand": "to_PurchaseReqnAcctAssgmt",
+        "nav": {
+          "account": {
+            "name": "to_PurchaseReqnAcctAssgmt",
+            "mode": "one"
+          }
+        }
+      },
+      "response": {
+        "d": {
+          "results": [
+            {
+              "PurchaseRequisition": "001000",
+              "PurchaseRequisitionItem": "00010",
+              "Material": "000000000000000123",
+              "RequestedQuantity": "6",
+              "BaseUnit": "EA",
+              "DeliveryDate": "2026-11-30",
+              "Plant": "0010",
+              "IsDeleted": false,
+              "to_PurchaseReqnAcctAssgmt": {
+                "results": [
+                  {
+                    "CostCenter": "0000000090"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "expected": {
+        "pr_no": "001000",
+        "line_no": "00010",
+        "department_code": "PROD",
+        "basis": "net"
+      }
+    },
+    "sales_orders": {
+      "operation": {
+        "service": "sap/opu/odata/sap/API_SALES_ORDER_SRV",
+        "collection": "A_SalesOrder",
+        "version": 2,
+        "expand": "to_Item,to_Item/to_ScheduleLine",
+        "nav": {
+          "item": {
+            "name": "to_Item",
+            "mode": "many",
+            "nav": {
+              "schedule": {
+                "name": "to_ScheduleLine",
+                "mode": "one"
+              }
+            }
+          }
+        }
+      },
+      "response": {
+        "d": {
+          "results": [
+            {
+              "SalesOrder": "000002",
+              "SoldToParty": "000099",
+              "to_Item": {
+                "results": [
+                  {
+                    "Material": "000000000000000123",
+                    "RequestedQuantity": "6",
+                    "SalesDocumentRjcnReason": "",
+                    "to_ScheduleLine": {
+                      "results": [
+                        {
+                          "RequestedDeliveryDate": "2026-11-30"
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "expected": {
+        "order_no": "000002",
+        "qty": "6"
+      }
+    },
+    "demand_plan": {
+      "operation": {
+        "service": "sap/opu/odata/sap/API_PLND_INDEP_RQMT_SRV",
+        "collection": "A_PlndIndepRqmtItem",
+        "version": 2,
+        "maps": {
+          "status": "forecast_status"
+        }
+      },
+      "response": {
+        "d": {
+          "results": [
+            {
+              "Product": "000000000000000123",
+              "Plant": "0010",
+              "PlndIndepRqmtType": "VSF",
+              "PlndIndepRqmtVersion": "00",
+              "PlndIndepRqmtQuantity": "8",
+              "PlndIndepRqmtPeriod": "2026-11-30",
+              "PlndIndepRqmtVersionIsActive": true
+            }
+          ]
+        }
+      },
+      "expected": {
+        "period": "2026-11",
+        "qty": "8"
+      }
+    },
+    "goods_receipts": {
+      "operation": {
+        "service": "sap/opu/odata/sap/API_MATERIAL_DOCUMENT_SRV",
+        "collection": "A_MaterialDocumentHeader",
+        "version": 2,
+        "expand": "to_MaterialDocumentItem",
+        "nav": {
+          "item": {
+            "name": "to_MaterialDocumentItem",
+            "mode": "many"
+          }
+        }
+      },
+      "response": {
+        "d": {
+          "results": [
+            {
+              "MaterialDocumentYear": "2026",
+              "MaterialDocument": "5000000001",
+              "PostingDate": "2026-11-30",
+              "to_MaterialDocumentItem": {
+                "results": [
+                  {
+                    "MaterialDocumentItem": "0001",
+                    "PurchaseOrder": "4500000001",
+                    "PurchaseOrderItem": "00010",
+                    "GoodsMovementType": "101",
+                    "EntryUnit": "EA",
+                    "QuantityInEntryUnit": "5",
+                    "Material": "000000000000000123"
+                  }
+                ]
+              }
+            },
+            {
+              "MaterialDocumentYear": "2026",
+              "MaterialDocument": "5000000002",
+              "PostingDate": "2026-11-30",
+              "to_MaterialDocumentItem": {
+                "results": [
+                  {
+                    "MaterialDocumentItem": "0001",
+                    "PurchaseOrder": "4500000001",
+                    "PurchaseOrderItem": "00010",
+                    "GoodsMovementType": "102",
+                    "EntryUnit": "EA",
+                    "QuantityInEntryUnit": "5",
+                    "Material": "000000000000000123",
+                    "ReversedMaterialDocumentYear": "2026",
+                    "ReversedMaterialDocument": "5000000001",
+                    "ReversedMaterialDocumentItem": "0001"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "expected": {
+        "po_line_no": "00010",
+        "qty_received": "5",
+        "received_on": "2026-11-30"
+      }
+    },
+    "invoices": {
+      "operation": {
+        "service": "sap/opu/odata/sap/API_SUPPLIERINVOICE_PROCESS_SRV",
+        "collection": "A_SupplierInvoice",
+        "version": 2,
+        "expand": "to_SupplierInvoiceTax",
+        "nav": {
+          "taxes": {
+            "name": "to_SupplierInvoiceTax",
+            "mode": "all"
+          }
+        }
+      },
+      "response": {
+        "d": {
+          "results": [
+            {
+              "InvoicingParty": "0000000042",
+              "SupplierInvoice": "5100000010",
+              "FiscalYear": "2026",
+              "SupplierInvoiceIDByInvcgParty": "SUP-100",
+              "DocumentDate": "2026-11-30",
+              "InvoiceGrossAmount": "118.00",
+              "DocumentCurrency": "INR",
+              "SupplierInvoiceStatus": "5",
+              "to_SupplierInvoiceTax": {
+                "results": [
+                  {
+                    "TaxAmount": "18"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "expected": {
+        "invoice_no": "2026:5100000010",
+        "gst": "18.00",
+        "taxable": "100.00"
+      }
+    },
+    "payment_status": {
+      "operation": {
+        "service": "sap/opu/odata/sap/YY1_TENANT_AP_CDS",
+        "collection": "Payments",
+        "version": 2,
+        "fields": {
+          "payment_ref": "NativePayment",
+          "invoice_no": "Invoice",
+          "supplier_code": "Supplier",
+          "amount": "PaidAmount",
+          "currency": "Currency",
+          "as_of": "AsOf",
+          "paid_on": "PaidOn",
+          "status": "Kind"
+        },
+        "maps": {
+          "status": "payment_kind"
+        }
+      },
+      "response": {
+        "d": {
+          "results": [
+            {
+              "NativePayment": "2026:000010",
+              "Invoice": "2026:5100000010",
+              "Supplier": "0000000042",
+              "PaidAmount": "59.00",
+              "Currency": "INR",
+              "AsOf": "2026-11-30",
+              "PaidOn": "2026-11-30",
+              "Kind": "partial"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "status": "part_paid",
+        "amount": "59.00",
+        "invoice_no": "2026:5100000010"
+      }
+    }
+  },
+  "v4": {
+    "operation": {
+      "service": "sap/opu/odata4/sap/api_product/srvd_a2x/sap/product/0002",
+      "collection": "Product",
+      "version": 4,
+      "nav": {
+        "text": {
+          "name": "_ProductDescription",
+          "mode": "one",
+          "where": {
+            "Language": "EN"
+          }
+        }
+      },
+      "expand": "_ProductDescription"
+    },
+    "response": {
+      "value": [
+        {
+          "Product": "000000000000000123",
+          "ProductGroup": "RAW",
+          "BaseUnit": "EA",
+          "_ProductDescription": [
+            {
+              "Language": "EN",
+              "ProductDescription": "Synthetic component"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,159 @@
+/* Tablet and phone. Below 900 px the menu becomes a drawer; below 600 px tables scroll inside their card and the
+   goods receipt form stacks into one column with large fields, for one-handed use in the store. */
+.menu-btn { display: none !important; }
+.nav-backdrop { display: none; }
+
+@media (max-width: 1100px) {
+  .topbar-place { display: none; }
+}
+
+@media (max-width: 900px) {
+  #app { flex-direction: column; }
+  .main { width: 100%; }
+
+  .menu-btn { display: inline-flex !important; }
+  .sidebar {
+    position: fixed; left: 0; top: 0; bottom: 0; height: 100%; z-index: 60;
+    transform: translateX(-100%); transition: transform 0.18s ease, visibility 0.18s; visibility: hidden;
+  }
+  body.nav-open .sidebar { transform: none; visibility: visible; box-shadow: var(--shadow-lg); }
+  body.nav-open .nav-backdrop { display: block; position: fixed; inset: 0; z-index: 55; background: var(--scrim-dialog); }
+  .nav-item { min-height: 40px; font-size: var(--text-base); }
+
+  .topbar { padding: 0 var(--space-2); gap: var(--space-1); }
+  .topbar-sync { display: none; }
+  .topbar-actions { gap: 2px; }
+  .user-badge { padding-left: var(--space-2); margin-left: 0; gap: 4px; border-left: 0; }
+  .user-badge .meta, .user-menu-btn .chev { display: none; }
+  .user-menu-pop { position: fixed; top: calc(var(--topbar-h) + 4px); right: 8px; left: auto; width: min(280px, 92vw); }
+  .notif-dropdown { position: fixed; top: calc(var(--topbar-h) + 4px); left: 8px; right: 8px; width: auto; }
+
+  .page { padding: var(--space-4) var(--space-3) 110px; }
+  .page-header { margin-bottom: var(--space-4); }
+  .page-header h1 { font-size: var(--text-xl); }
+  .page-header p { font-size: var(--text-base); }
+  .page-header-row { gap: var(--space-3); }
+  .page-header:not(.page-header-row, .dash-header):has(> .page-actions) { grid-template-columns: minmax(0, 1fr); }
+  .page-header:not(.page-header-row, .dash-header):has(> .page-actions) > .page-actions,
+  .page-header:not(.page-header-row, .dash-header):has(> :is(.page-context, .back-link) + h1) > .page-actions {
+    grid-column: 1; grid-row: auto; margin-top: var(--space-3);
+  }
+  .stat-grid, .two-col, .card-grid { grid-template-columns: 1fr !important; }
+  .stage-row { grid-template-columns: repeat(2, 1fr); }
+  #operationalStrip { flex-wrap: wrap; gap: 8px 14px !important; }
+
+  /* wide tables scroll inside their own card, never the page */
+  .table-wrap, .panel { overflow-x: auto; max-width: 100%; }
+  .data-table { min-width: 560px; }
+  .data-table thead th { position: static; }
+  .panel table { font-size: var(--text-xs); }
+  #ctTower, #ctDrill, #ctKpis { overflow-x: auto; max-width: 100%; }
+  #ctTower table, #ctDrill table { min-width: 640px; }
+
+  .fs-steps { padding: var(--space-3); }
+  .fs-name { display: none; }
+  .fs-current .fs-name { display: inline; }
+  .fs-step:not(:last-child)::after { min-width: 6px; margin: 0 6px; }
+  .fs-note { padding: 10px var(--space-3); font-size: var(--text-sm); }
+
+  .todo-row { flex-wrap: wrap; }
+  .todo-row .go { margin-left: auto; }
+  .toast-host { left: var(--space-3); right: var(--space-3); bottom: 84px; }
+  .toast { max-width: none; }
+}
+
+/* ---------- Lists on a phone: each row becomes a card, the first cell its title, the rest "LABEL  value" ---------- */
+@media (max-width: 700px) {
+  .topbar-company { display: none; } /* the company is in the account menu at this width */
+}
+
+@media (max-width: 600px) {
+  #tableWrap .data-table, #receiptsWrap .data-table { min-width: 0; }
+  #tableWrap .data-table thead, #receiptsWrap .data-table thead { display: none; }
+  #tableWrap .data-table tbody tr, #receiptsWrap .data-table tbody tr { display: block; padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--color-border); }
+  #tableWrap .data-table tbody tr:last-child, #receiptsWrap .data-table tbody tr:last-child { border-bottom: 0; }
+  #tableWrap .data-table tbody td, #receiptsWrap .data-table tbody td { display: flow-root; overflow-wrap: anywhere; padding: 3px 0 !important; border: 0; text-align: right; font-size: var(--text-sm); }
+  :is(#tableWrap, #receiptsWrap, #waitingWrap) .data-table .doc-no { white-space: normal; overflow-wrap: anywhere; }
+  #tableWrap .data-table tbody td[data-label]::before, #receiptsWrap .data-table tbody td[data-label]::before {
+    content: attr(data-label); float: left; max-width: 45%; margin-right: var(--space-3); text-align: left;
+    color: var(--color-text-muted); font-size: 12px; font-weight: var(--weight-semibold); line-height: 1.9;
+  }
+  #tableWrap .data-table tbody td:first-child, #receiptsWrap .data-table tbody td:first-child { text-align: left; font-size: var(--text-base); font-weight: var(--weight-semibold); padding-bottom: 6px !important; }
+  #tableWrap .data-table tbody td:first-child::before, #receiptsWrap .data-table tbody td:first-child::before { display: none; }
+  #tableWrap .data-table tbody td:empty, #receiptsWrap .data-table tbody td:empty { display: none; }
+}
+
+/* ---------- New request on a phone: the item on its own line, quantity, unit and remove under it ---------- */
+@media (max-width: 600px) {
+  .req-line { grid-template-columns: minmax(0, 1fr) 70px 44px !important; }
+  .req-line > label:first-child { grid-column: 1 / -1; }
+}
+
+/* ---------- The store's receive screen on a phone: one column, big fields, the action at thumb height ---------- */
+@media (max-width: 600px) {
+  #waitingWrap .panel { padding: var(--space-4); overflow: visible; }
+  #waitingWrap .panel > div:first-child { flex-direction: column; align-items: stretch !important; }
+  #waitingWrap .recv-open { width: 100%; min-height: 48px; font-size: var(--text-base); }
+  #waitingWrap .data-table { min-width: 0; }
+  #waitingWrap .data-table thead { display: none; }
+  #waitingWrap .data-table, #waitingWrap .data-table tbody, #waitingWrap .data-table tr, #waitingWrap .data-table td { display: block; width: 100%; }
+  #waitingWrap .data-table tr {
+    border: 1px solid var(--color-border); border-radius: var(--radius-lg);
+    padding: var(--space-3); margin-bottom: var(--space-3); background: var(--color-surface-muted);
+  }
+  #waitingWrap .data-table tbody td { border: 0; padding: 4px 0 !important; font-size: var(--text-base); }
+  #waitingWrap .data-table td[data-label]::before {
+    content: attr(data-label); display: block;
+    font-size: var(--text-xs); font-weight: var(--weight-semibold); color: var(--color-text-muted);
+    margin-bottom: 2px;
+  }
+  #waitingWrap .data-table td:not(.num) { text-align: left; }
+  #waitingWrap .data-table td:first-child { font-weight: var(--weight-semibold); font-size: var(--text-md); }
+  #waitingWrap .data-table td:first-child::before { display: none; }  #waitingWrap input:not([type="checkbox"]) { width: 100% !important; min-height: 48px; font-size: 16px !important; padding: 10px 12px !important; }
+  #waitingWrap .recv-send {
+    position: sticky; bottom: 12px; z-index: 5;
+    width: 100%; min-height: 52px; font-size: var(--text-md); box-shadow: var(--shadow-lg);
+  }
+}
+
+/* development only: the super admin's switcher stays usable on a phone */
+@media (max-width: 600px) {
+  .dev-switch select { max-width: 92px; font-size: var(--text-xs); }
+}
+
+/* ---------- Phone: the top bar keeps its icons, the page keeps its width ---------- */
+@media (max-width: 600px) {
+  #askBtn { padding: 0 10px; }
+  .cx-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
+  .cx-kpi { padding: var(--space-3); }
+  .cx-section-body.flush, .cx-section .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .cx-table { min-width: 520px; }
+  .cx-step-actions { width: 100%; }
+  .cx-step-actions .btn { flex: 1; justify-content: center; }
+  .cx-section-head { flex-wrap: wrap; }
+  .cx-tabs { gap: var(--space-4); }
+}
+
+/* ---------- Touch: every control is at least 44 px high and wide (padding, not larger type) ---------- */
+@media (max-width: 900px) {
+  .btn, .btn-sm, .btn-lg { min-height: 44px; }
+  .icon-btn { width: 44px; height: 44px; flex: 0 0 44px; }
+  #askBtn { min-width: 44px; }
+  .table-search { min-height: 44px; }
+  .table-search input { min-height: 40px !important; }
+  .user-menu-btn { min-width: 44px; min-height: 44px; justify-content: center; }
+  .page input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]), .page select, .field input, .field select { min-height: 44px; }
+  .page input[type="checkbox"], .page input[type="radio"] { width: 20px; height: 20px; }
+  .cx-tabs button, .cx-tabs a, .tabs .tab { min-height: 44px; display: inline-flex; align-items: center; }
+  .chip { min-height: 44px; }
+  .nav-item { min-height: 44px; }
+  .back-link, .page-header > a:first-child:not(.btn) { display: inline-flex; align-items: center; min-height: 44px; }
+  .data-table td a:not(.btn), .cx-table td a:not(.btn), .todo-row a:not(.btn), .page td a:not(.btn) {
+    display: inline-flex; align-items: center; min-height: 44px; padding: 0; margin: 0;
+  }
+  .user-menu-item { min-height: 44px; }
+  .dev-switch select { min-height: 44px; }
+  .drawer-close, .fm-chart-modal-close { width: 44px; height: 44px; }
+  .floating-panel-composer .send-btn { width: 44px; height: 44px; }
+  .floating-panel-composer input { min-height: 44px; }
+}

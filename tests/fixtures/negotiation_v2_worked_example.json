@@ -1,0 +1,898 @@
+{
+ "before-r2": {
+  "rfqNo": "RFQ-2627-00067",
+  "stage": {
+   "key": "before-r2",
+   "nextRound": 2,
+   "finalRound": 2,
+   "awarded": false,
+   "canSend": true,
+   "steps": [
+    {
+     "label": "First quotes",
+     "state": "done",
+     "detail": "3 of 3 in"
+    },
+    {
+     "label": "Round 1",
+     "state": "done",
+     "detail": "3 of 3 answered"
+    },
+    {
+     "label": "Round 2",
+     "state": "now",
+     "detail": "To draft · Last round"
+    }
+   ]
+  },
+  "sender": {
+   "name": "Neha Kulkarni"
+  },
+  "suppliers": [
+   {
+    "id": "shree",
+    "name": "Shree Wires",
+    "freight": "3000.00"
+   },
+   {
+    "id": "pune",
+    "name": "Pune Copper",
+    "freight": "2000.00"
+   },
+   {
+    "id": "deccan",
+    "name": "Deccan Castings",
+    "freight": "1500.00"
+   }
+  ],
+  "approvalLimit": "100000.00",
+  "figures": [
+   {
+    "key": "plan-total",
+    "label": "Award plan now",
+    "value": "239300.00",
+    "sub": "3 orders · ₹6,500.00 freight",
+    "tone": ""
+   },
+   {
+    "key": "goods-at-target",
+    "label": "Goods at target",
+    "value": "226797.00",
+    "sub": "",
+    "tone": ""
+   },
+   {
+    "key": "saving-at-target",
+    "label": "Saving if leads reach target",
+    "value": "6003.00",
+    "sub": "₹4,968.00 + ₹870.00 + ₹165.00",
+    "tone": "good"
+   },
+   {
+    "key": "ticked",
+    "label": "Round 2 ticked",
+    "value": "3 suppliers",
+    "sub": "8 asks queued",
+    "tone": ""
+   }
+  ],
+  "items": [
+   {
+    "id": "copper",
+    "lineNo": 1,
+    "name": "Copper winding wire",
+    "qty": "200",
+    "unit": "kg",
+    "limits": {
+     "lastPaid": "858.00",
+     "target": "875.16",
+     "walkAway": "900.90",
+     "basis": "Last paid + 2%",
+     "walkAwayNote": "",
+     "agedDays": null
+    },
+    "suggestion": null,
+    "savingAtTarget": "4968.00",
+    "rows": [
+     {
+      "supplierId": "shree",
+      "name": "Shree Wires",
+      "short": "Shree",
+      "role": "lead",
+      "roleLabel": "Lead",
+      "first": "927.00",
+      "round1": "900.00",
+      "round2": null,
+      "round2Note": "",
+      "current": "900.00",
+      "previous": "927.00",
+      "gapToTarget": "24.84",
+      "gapToLead": "0.00",
+      "outcome": null,
+      "r2Tick": true,
+      "canTick": true,
+      "awardable": true,
+      "note": ""
+     },
+     {
+      "supplierId": "pune",
+      "name": "Pune Copper",
+      "short": "Pune",
+      "role": "backup",
+      "roleLabel": "Backup",
+      "first": "941.50",
+      "round1": "910.00",
+      "round2": null,
+      "round2Note": "",
+      "current": "910.00",
+      "previous": "941.50",
+      "gapToTarget": "34.84",
+      "gapToLead": "10.00",
+      "outcome": null,
+      "r2Tick": true,
+      "canTick": true,
+      "awardable": true,
+      "note": ""
+     },
+     {
+      "supplierId": "deccan",
+      "name": "Deccan Castings",
+      "short": "Deccan",
+      "role": "no-reply",
+      "roleLabel": "No reply",
+      "first": null,
+      "round1": null,
+      "round2": null,
+      "round2Note": "",
+      "current": null,
+      "previous": null,
+      "gapToTarget": null,
+      "gapToLead": null,
+      "outcome": null,
+      "r2Tick": false,
+      "canTick": false,
+      "awardable": false,
+      "note": ""
+     }
+    ]
+   },
+   {
+    "id": "bearing",
+    "lineNo": 2,
+    "name": "Bearing 6205",
+    "qty": "100",
+    "unit": "nos",
+    "limits": {
+     "lastPaid": "415.00",
+     "target": "423.30",
+     "walkAway": "435.75",
+     "basis": "Last paid + 2%",
+     "walkAwayNote": "",
+     "agedDays": null
+    },
+    "suggestion": null,
+    "savingAtTarget": "870.00",
+    "rows": [
+     {
+      "supplierId": "pune",
+      "name": "Pune Copper",
+      "short": "Pune",
+      "role": "lead",
+      "roleLabel": "Lead",
+      "first": "440.00",
+      "round1": "432.00",
+      "round2": null,
+      "round2Note": "",
+      "current": "432.00",
+      "previous": "440.00",
+      "gapToTarget": "8.70",
+      "gapToLead": "0.00",
+      "outcome": null,
+      "r2Tick": true,
+      "canTick": true,
+      "awardable": true,
+      "note": ""
+     },
+     {
+      "supplierId": "deccan",
+      "name": "Deccan Castings",
+      "short": "Deccan",
+      "role": "backup",
+      "roleLabel": "Backup",
+      "first": "445.00",
+      "round1": "436.00",
+      "round2": null,
+      "round2Note": "",
+      "current": "436.00",
+      "previous": "445.00",
+      "gapToTarget": "12.70",
+      "gapToLead": "4.00",
+      "outcome": null,
+      "r2Tick": true,
+      "canTick": true,
+      "awardable": true,
+      "note": ""
+     },
+     {
+      "supplierId": "shree",
+      "name": "Shree Wires",
+      "short": "Shree",
+      "role": "backup",
+      "roleLabel": "Backup",
+      "first": "450.00",
+      "round1": "445.00",
+      "round2": null,
+      "round2Note": "",
+      "current": "445.00",
+      "previous": "450.00",
+      "gapToTarget": "21.70",
+      "gapToLead": "13.00",
+      "outcome": null,
+      "r2Tick": true,
+      "canTick": true,
+      "awardable": true,
+      "note": ""
+     }
+    ]
+   },
+   {
+    "id": "gasket",
+    "lineNo": 3,
+    "name": "Gasket set",
+    "qty": "500",
+    "unit": "nos",
+    "limits": {
+     "lastPaid": "18.50",
+     "target": "18.87",
+     "walkAway": "19.43",
+     "basis": "Last paid + 2%",
+     "walkAwayNote": "",
+     "agedDays": null
+    },
+    "suggestion": null,
+    "savingAtTarget": "165.00",
+    "rows": [
+     {
+      "supplierId": "deccan",
+      "name": "Deccan Castings",
+      "short": "Deccan",
+      "role": "lead",
+      "roleLabel": "Lead",
+      "first": "19.50",
+      "round1": "19.20",
+      "round2": null,
+      "round2Note": "",
+      "current": "19.20",
+      "previous": "19.50",
+      "gapToTarget": "0.33",
+      "gapToLead": "0.00",
+      "outcome": null,
+      "r2Tick": true,
+      "canTick": true,
+      "awardable": true,
+      "note": ""
+     },
+     {
+      "supplierId": "shree",
+      "name": "Shree Wires",
+      "short": "Shree",
+      "role": "backup",
+      "roleLabel": "Backup",
+      "first": "21.00",
+      "round1": "20.00",
+      "round2": null,
+      "round2Note": "",
+      "current": "20.00",
+      "previous": "21.00",
+      "gapToTarget": "1.13",
+      "gapToLead": "0.80",
+      "outcome": null,
+      "r2Tick": true,
+      "canTick": true,
+      "awardable": true,
+      "note": ""
+     },
+     {
+      "supplierId": "pune",
+      "name": "Pune Copper",
+      "short": "Pune",
+      "role": "backup",
+      "roleLabel": "Backup",
+      "first": "23.00",
+      "round1": "22.00",
+      "round2": null,
+      "round2Note": "",
+      "current": "22.00",
+      "previous": "23.00",
+      "gapToTarget": "3.13",
+      "gapToLead": "2.80",
+      "outcome": null,
+      "r2Tick": true,
+      "canTick": true,
+      "awardable": true,
+      "note": ""
+     }
+    ]
+   }
+  ],
+  "award": {
+   "plan": {
+    "assignments": {
+     "copper": "shree",
+     "bearing": "pune",
+     "gasket": "deccan"
+    },
+    "orders": [
+     {
+      "supplierId": "shree",
+      "supplierName": "Shree Wires",
+      "items": [
+       {
+        "itemId": "copper",
+        "name": "Copper winding wire",
+        "qty": "200",
+        "unit": "kg",
+        "price": "900.00",
+        "lineTotal": "180000.00",
+        "aboveWalkAway": false
+       }
+      ],
+      "goods": "180000.00",
+      "freight": "3000.00",
+      "total": "183000.00",
+      "approver": "purchase-manager",
+      "approverLabel": "Purchase manager approves"
+     },
+     {
+      "supplierId": "pune",
+      "supplierName": "Pune Copper",
+      "items": [
+       {
+        "itemId": "bearing",
+        "name": "Bearing 6205",
+        "qty": "100",
+        "unit": "nos",
+        "price": "432.00",
+        "lineTotal": "43200.00",
+        "aboveWalkAway": false
+       }
+      ],
+      "goods": "43200.00",
+      "freight": "2000.00",
+      "total": "45200.00",
+      "approver": "buyer",
+      "approverLabel": "Buyer issues"
+     },
+     {
+      "supplierId": "deccan",
+      "supplierName": "Deccan Castings",
+      "items": [
+       {
+        "itemId": "gasket",
+        "name": "Gasket set",
+        "qty": "500",
+        "unit": "nos",
+        "price": "19.20",
+        "lineTotal": "9600.00",
+        "aboveWalkAway": false
+       }
+      ],
+      "goods": "9600.00",
+      "freight": "1500.00",
+      "total": "11100.00",
+      "approver": "buyer",
+      "approverLabel": "Buyer issues"
+     }
+    ],
+    "orderCount": 3,
+    "goods": "232800.00",
+    "freight": "6500.00",
+    "total": "239300.00",
+    "purchaseManagerCount": 1,
+    "buyerCount": 2,
+    "managerCount": 0
+   },
+   "approvalLimit": "100000.00",
+   "reason": "Each item has one supplier inside its walk-away: 3 orders, ₹2,39,300.00; no single supplier can take every item.",
+   "beforeTotal": null,
+   "cheapestPerItem": null,
+   "singleSupplier": {
+    "allowed": false,
+    "blockedBy": [
+     {
+      "name": "Shree Wires",
+      "why": "bearing and gasket above the walk-away"
+     },
+     {
+      "name": "Pune Copper",
+      "why": "copper and gasket above the walk-away"
+     },
+     {
+      "name": "Deccan Castings",
+      "why": "copper not quoted"
+     }
+    ]
+   }
+  }
+ },
+ "after-r2": {
+  "rfqNo": "RFQ-2627-00067",
+  "stage": {
+   "key": "after-r2",
+   "nextRound": 2,
+   "finalRound": 2,
+   "awarded": false,
+   "canSend": true,
+   "steps": [
+    {
+     "label": "First quotes",
+     "state": "done",
+     "detail": "3 of 3 in"
+    },
+    {
+     "label": "Round 1",
+     "state": "done",
+     "detail": "3 of 3 answered"
+    },
+    {
+     "label": "Round 2",
+     "state": "done",
+     "detail": "3 of 3 answered"
+    }
+   ]
+  },
+  "sender": {
+   "name": "Neha Kulkarni"
+  },
+  "suppliers": [
+   {
+    "id": "shree",
+    "name": "Shree Wires",
+    "freight": "3000.00"
+   },
+   {
+    "id": "pune",
+    "name": "Pune Copper",
+    "freight": "2000.00"
+   },
+   {
+    "id": "deccan",
+    "name": "Deccan Castings",
+    "freight": "1500.00"
+   }
+  ],
+  "approvalLimit": "100000.00",
+  "figures": [
+   {
+    "key": "plan-total",
+    "label": "Award plan total",
+    "value": "230250.00",
+    "sub": "2 orders · ₹4,500.00 freight",
+    "tone": ""
+   },
+   {
+    "key": "saved-vs-before",
+    "label": "Saved against before round 2",
+    "value": "9050.00",
+    "sub": "From ₹2,39,300.00",
+    "tone": "good"
+   },
+   {
+    "key": "vs-cheapest",
+    "label": "Saved against cheapest per item",
+    "value": "1800.00",
+    "sub": "3 orders ₹2,32,050.00",
+    "tone": "good"
+   },
+   {
+    "key": "approvals",
+    "label": "Approvals",
+    "value": "1 purchase manager",
+    "sub": "1 buyer",
+    "tone": ""
+   }
+  ],
+  "items": [
+   {
+    "id": "copper",
+    "lineNo": 1,
+    "name": "Copper winding wire",
+    "qty": "200",
+    "unit": "kg",
+    "limits": {
+     "lastPaid": "858.00",
+     "target": "875.16",
+     "walkAway": "900.90",
+     "basis": "Last paid + 2%",
+     "walkAwayNote": "",
+     "agedDays": null
+    },
+    "suggestion": null,
+    "savingAtTarget": null,
+    "rows": [
+     {
+      "supplierId": "shree",
+      "name": "Shree Wires",
+      "short": "Shree",
+      "role": "lead",
+      "roleLabel": "Lead",
+      "first": "927.00",
+      "round1": "900.00",
+      "round2": "875.00",
+      "round2Note": "",
+      "current": "875.00",
+      "previous": "900.00",
+      "gapToTarget": "-0.16",
+      "gapToLead": "0.00",
+      "outcome": "award",
+      "r2Tick": false,
+      "canTick": false,
+      "awardable": true,
+      "note": ""
+     },
+     {
+      "supplierId": "pune",
+      "name": "Pune Copper",
+      "short": "Pune",
+      "role": "dropped",
+      "roleLabel": "Dropped",
+      "first": "941.50",
+      "round1": "910.00",
+      "round2": "910.00",
+      "round2Note": "Declined",
+      "current": "910.00",
+      "previous": "910.00",
+      "gapToTarget": "34.84",
+      "gapToLead": "35.00",
+      "outcome": "drop",
+      "r2Tick": false,
+      "canTick": false,
+      "awardable": true,
+      "note": ""
+     },
+     {
+      "supplierId": "deccan",
+      "name": "Deccan Castings",
+      "short": "Deccan",
+      "role": "no-reply",
+      "roleLabel": "No reply",
+      "first": null,
+      "round1": null,
+      "round2": null,
+      "round2Note": "",
+      "current": null,
+      "previous": null,
+      "gapToTarget": null,
+      "gapToLead": null,
+      "outcome": null,
+      "r2Tick": false,
+      "canTick": false,
+      "awardable": false,
+      "note": ""
+     }
+    ]
+   },
+   {
+    "id": "bearing",
+    "lineNo": 2,
+    "name": "Bearing 6205",
+    "qty": "100",
+    "unit": "nos",
+    "limits": {
+     "lastPaid": "415.00",
+     "target": "423.30",
+     "walkAway": "435.75",
+     "basis": "Last paid + 2%",
+     "walkAwayNote": "",
+     "agedDays": null
+    },
+    "suggestion": null,
+    "savingAtTarget": null,
+    "rows": [
+     {
+      "supplierId": "pune",
+      "name": "Pune Copper",
+      "short": "Pune",
+      "role": "lead",
+      "roleLabel": "Lead",
+      "first": "440.00",
+      "round1": "432.00",
+      "round2": "418.00",
+      "round2Note": "",
+      "current": "418.00",
+      "previous": "432.00",
+      "gapToTarget": "-5.30",
+      "gapToLead": "0.00",
+      "outcome": "award",
+      "r2Tick": false,
+      "canTick": false,
+      "awardable": true,
+      "note": ""
+     },
+     {
+      "supplierId": "deccan",
+      "name": "Deccan Castings",
+      "short": "Deccan",
+      "role": "backup",
+      "roleLabel": "Backup",
+      "first": "445.00",
+      "round1": "436.00",
+      "round2": "420.00",
+      "round2Note": "",
+      "current": "420.00",
+      "previous": "436.00",
+      "gapToTarget": "-3.30",
+      "gapToLead": "2.00",
+      "outcome": "award",
+      "r2Tick": false,
+      "canTick": false,
+      "awardable": true,
+      "note": ""
+     },
+     {
+      "supplierId": "shree",
+      "name": "Shree Wires",
+      "short": "Shree",
+      "role": "dropped",
+      "roleLabel": "Dropped",
+      "first": "450.00",
+      "round1": "445.00",
+      "round2": "445.00",
+      "round2Note": "Did not move",
+      "current": "445.00",
+      "previous": "445.00",
+      "gapToTarget": "21.70",
+      "gapToLead": "27.00",
+      "outcome": "drop",
+      "r2Tick": false,
+      "canTick": false,
+      "awardable": true,
+      "note": ""
+     }
+    ]
+   },
+   {
+    "id": "gasket",
+    "lineNo": 3,
+    "name": "Gasket set",
+    "qty": "500",
+    "unit": "nos",
+    "limits": {
+     "lastPaid": "18.50",
+     "target": "18.87",
+     "walkAway": "19.43",
+     "basis": "Last paid + 2%",
+     "walkAwayNote": "",
+     "agedDays": null
+    },
+    "suggestion": null,
+    "savingAtTarget": null,
+    "rows": [
+     {
+      "supplierId": "deccan",
+      "name": "Deccan Castings",
+      "short": "Deccan",
+      "role": "lead",
+      "roleLabel": "Lead",
+      "first": "19.50",
+      "round1": "19.20",
+      "round2": "17.50",
+      "round2Note": "",
+      "current": "17.50",
+      "previous": "19.20",
+      "gapToTarget": "-1.37",
+      "gapToLead": "0.00",
+      "outcome": "award",
+      "r2Tick": false,
+      "canTick": false,
+      "awardable": true,
+      "note": ""
+     },
+     {
+      "supplierId": "shree",
+      "name": "Shree Wires",
+      "short": "Shree",
+      "role": "dropped",
+      "roleLabel": "Dropped",
+      "first": "21.00",
+      "round1": "20.00",
+      "round2": "20.00",
+      "round2Note": "Did not move",
+      "current": "20.00",
+      "previous": "20.00",
+      "gapToTarget": "1.13",
+      "gapToLead": "2.50",
+      "outcome": "drop",
+      "r2Tick": false,
+      "canTick": false,
+      "awardable": true,
+      "note": ""
+     },
+     {
+      "supplierId": "pune",
+      "name": "Pune Copper",
+      "short": "Pune",
+      "role": "dropped",
+      "roleLabel": "Dropped",
+      "first": "23.00",
+      "round1": "22.00",
+      "round2": "22.00",
+      "round2Note": "No reply",
+      "current": "22.00",
+      "previous": "22.00",
+      "gapToTarget": "3.13",
+      "gapToLead": "4.50",
+      "outcome": "drop",
+      "r2Tick": false,
+      "canTick": false,
+      "awardable": true,
+      "note": ""
+     }
+    ]
+   }
+  ],
+  "award": {
+   "plan": {
+    "assignments": {
+     "copper": "shree",
+     "bearing": "deccan",
+     "gasket": "deccan"
+    },
+    "orders": [
+     {
+      "supplierId": "shree",
+      "supplierName": "Shree Wires",
+      "items": [
+       {
+        "itemId": "copper",
+        "name": "Copper winding wire",
+        "qty": "200",
+        "unit": "kg",
+        "price": "875.00",
+        "lineTotal": "175000.00",
+        "aboveWalkAway": false
+       }
+      ],
+      "goods": "175000.00",
+      "freight": "3000.00",
+      "total": "178000.00",
+      "approver": "purchase-manager",
+      "approverLabel": "Purchase manager approves"
+     },
+     {
+      "supplierId": "deccan",
+      "supplierName": "Deccan Castings",
+      "items": [
+       {
+        "itemId": "bearing",
+        "name": "Bearing 6205",
+        "qty": "100",
+        "unit": "nos",
+        "price": "420.00",
+        "lineTotal": "42000.00",
+        "aboveWalkAway": false
+       },
+       {
+        "itemId": "gasket",
+        "name": "Gasket set",
+        "qty": "500",
+        "unit": "nos",
+        "price": "17.50",
+        "lineTotal": "8750.00",
+        "aboveWalkAway": false
+       }
+      ],
+      "goods": "50750.00",
+      "freight": "1500.00",
+      "total": "52250.00",
+      "approver": "buyer",
+      "approverLabel": "Buyer issues"
+     }
+    ],
+    "orderCount": 2,
+    "goods": "225750.00",
+    "freight": "4500.00",
+    "total": "230250.00",
+    "purchaseManagerCount": 1,
+    "buyerCount": 1,
+    "managerCount": 0
+   },
+   "approvalLimit": "100000.00",
+   "reason": "Bearing goes to Deccan, not cheaper Pune: ₹2,000.00 less freight, ₹1,800.00 below 3 orders (₹2,32,050.00); one supplier for everything is not allowed.",
+   "beforeTotal": "239300.00",
+   "cheapestPerItem": {
+    "assignments": {
+     "copper": "shree",
+     "bearing": "pune",
+     "gasket": "deccan"
+    },
+    "orders": [
+     {
+      "supplierId": "shree",
+      "supplierName": "Shree Wires",
+      "items": [
+       {
+        "itemId": "copper",
+        "name": "Copper winding wire",
+        "qty": "200",
+        "unit": "kg",
+        "price": "875.00",
+        "lineTotal": "175000.00",
+        "aboveWalkAway": false
+       }
+      ],
+      "goods": "175000.00",
+      "freight": "3000.00",
+      "total": "178000.00",
+      "approver": "purchase-manager",
+      "approverLabel": "Purchase manager approves"
+     },
+     {
+      "supplierId": "pune",
+      "supplierName": "Pune Copper",
+      "items": [
+       {
+        "itemId": "bearing",
+        "name": "Bearing 6205",
+        "qty": "100",
+        "unit": "nos",
+        "price": "418.00",
+        "lineTotal": "41800.00",
+        "aboveWalkAway": false
+       }
+      ],
+      "goods": "41800.00",
+      "freight": "2000.00",
+      "total": "43800.00",
+      "approver": "buyer",
+      "approverLabel": "Buyer issues"
+     },
+     {
+      "supplierId": "deccan",
+      "supplierName": "Deccan Castings",
+      "items": [
+       {
+        "itemId": "gasket",
+        "name": "Gasket set",
+        "qty": "500",
+        "unit": "nos",
+        "price": "17.50",
+        "lineTotal": "8750.00",
+        "aboveWalkAway": false
+       }
+      ],
+      "goods": "8750.00",
+      "freight": "1500.00",
+      "total": "10250.00",
+      "approver": "buyer",
+      "approverLabel": "Buyer issues"
+     }
+    ],
+    "orderCount": 3,
+    "goods": "225550.00",
+    "freight": "6500.00",
+    "total": "232050.00",
+    "purchaseManagerCount": 1,
+    "buyerCount": 2,
+    "managerCount": 0
+   },
+   "singleSupplier": {
+    "allowed": false,
+    "blockedBy": [
+     {
+      "name": "Shree Wires",
+      "why": "bearing and gasket above the walk-away"
+     },
+     {
+      "name": "Pune Copper",
+      "why": "copper and gasket above the walk-away"
+     },
+     {
+      "name": "Deccan Castings",
+      "why": "copper not quoted"
+     }
+    ]
+   }
+  }
+ }
+}

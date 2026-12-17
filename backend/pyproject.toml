@@ -1,0 +1,40 @@
+[project]
+name = "p2p"
+version = "0.0.1"
+description = "Agentic procure-to-pay platform"
+requires-python = ">=3.12"
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+src = ["."]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S", "DTZ", "FLY"]
+ignore = ["S101", "E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"../tests/*" = ["S", "E501", "F811"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+plugins = ["pydantic.mypy"]
+files = ["p2p"]
+
+[[tool.mypy.overrides]]
+module = ["openpyxl", "openpyxl.*", "reportlab", "reportlab.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["../tests"]
+cache_dir = "$P2P_PYTEST_CACHE_DIR"  # set by tests/conftest.py (scripts/tool_caches.py)
+pythonpath = ["."]
+markers = [
+    "scenario: a written scenario of SAP or Dynamics 365 behaviour we copy",
+    "odoo_live: the pinned local Odoo Community test service with owner credentials",
+    "sap_sandbox: opted-in live SAP Business Accelerator Hub reads",
+    "sap_test_system: opted-in SAP non-production purchase order proof",
+    "shipped_demo: builds Apex as `demo reset` leaves it (its Autopilot policy, five people), not the scenario company",
+]
+filterwarnings = ["ignore:Using `httpx` with `starlette.testclient`"]

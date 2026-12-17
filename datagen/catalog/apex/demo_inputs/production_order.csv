@@ -1,0 +1,3 @@
+order_no,product_code,qty,need_by,reason,location_code,status
+PRO-CKN-2627-00001,FG-01,50,2026-12-05,SO-1001,PLT-CKN,
+PRO-CKN-2627-00002,FG-02,100,2026-12-15,DP-2026-12,PLT-CKN,

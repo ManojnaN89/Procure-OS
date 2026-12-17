@@ -1,0 +1,19 @@
+/* Purchase request record: the standard header (css/standards.css), the approver's decision under it, the tabs.
+   Shared record and UI kit styles supply the card, tables and tabs. */
+.req-page #reqActionFields:not(:has(#actionNote:not(:empty), #reasonBox:not([hidden]), #lowerBox:not([hidden]))) { display: none; }
+.req-overdue { color: var(--color-danger-text); }
+.req-system { cursor: help; }
+
+/* The approver's decision, only for the person whose turn it is. */
+.req-decision { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-block: 0 var(--space-3); }
+
+
+.req-record-tabs .cx-tabs { overflow-x: auto; }
+.req-record-tabs [role="tabpanel"]:not([hidden]) { margin-top: var(--space-2); }
+.req-page .data-table tfoot td { padding: 11px var(--space-4); font-size: var(--text-sm); font-weight: 600; background: var(--color-surface-muted); }
+
+/* Download PDF prints the record alone: no menu, top bar or controls. */
+@media print {
+  .sidebar, .topbar, #workTabs, .nav-backdrop, .rec-head-actions, .req-decision, .cx-tabs, .back-link { display: none !important; }
+  .req-record-tabs [role="tabpanel"][hidden] { display: none; }
+}

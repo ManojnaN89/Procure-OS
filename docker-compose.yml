@@ -1,0 +1,114 @@
+# Local services for development. The app code runs natively, not in a container.
+# Host ports are off the defaults because other projects on this machine use 5432-5434.
+name: p2p
+
+services:
+  postgres:
+    image: postgres:17
+    # The default 64 MB of shared memory runs out under parallel queries and the database crashes.
+    shm_size: 512mb
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-p2p}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-p2p_control}
+    ports:
+      - "${POSTGRES_PORT:-5440}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-p2p} -d ${POSTGRES_DB:-p2p_control}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  mailpit:
+    image: axllent/mailpit:latest
+    ports:
+      - "${MAILPIT_SMTP_PORT:-1025}:1025"
+      - "${MAILPIT_UI_PORT:-8025}:8025"
+    volumes:
+      - mailpitdata:/data
+    environment:
+      MP_DATABASE: /data/mailpit.db
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  odoo-db:
+    image: postgres:17
+    profiles: ["odoo"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_USER:-p2p}
+      PGDATABASE: postgres
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      ODOO_DB_PASSWORD: ${ODOO_DB_PASSWORD:-}
+    volumes:
+      - ./odoo/init-db.sh:/opt/p2p/init-db.sh:ro
+    entrypoint: ["sh", "/opt/p2p/init-db.sh"]
+
+  odoo-init:
+    image: odoo:19.0-20261123
+    profiles: ["odoo"]
+    depends_on:
+      odoo-db:
+        condition: service_completed_successfully
+    environment: &odoo-db-login
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGUSER: p2p_odoo
+      PGPASSWORD: ${ODOO_DB_PASSWORD:-}
+    volumes: &odoo-volumes
+      - odoo-data:/var/lib/odoo
+      - ./odoo/addons:/mnt/extra-addons:ro
+      - ./odoo/odoo.conf:/etc/odoo/odoo.conf:ro
+    command: ["odoo", "-i", "p2p_bridge", "--without-demo=all", "--stop-after-init", "--no-http"]
+
+  odoo:
+    image: odoo:19.0-20261123
+    profiles: ["odoo"]
+    depends_on:
+      odoo-init:
+        condition: service_completed_successfully
+    environment: *odoo-db-login
+    volumes: *odoo-volumes
+    ports:
+      - "127.0.0.1:${ODOO_PORT:-8069}:8069"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8069/web/health', timeout=3).close()"]
+      interval: 5s
+      timeout: 4s
+      retries: 30
+
+  odoo-seed:
+    image: odoo:19.0-20261123
+    profiles: ["odoo-seed"]
+    depends_on:
+      odoo:
+        condition: service_healthy
+    environment:
+      <<: *odoo-db-login
+      ODOO_SEED_LOGIN: ${ODOO_SEED_LOGIN:-}
+      ODOO_SEED_PASSWORD: ${ODOO_SEED_PASSWORD:-}
+      ODOO_TENANT: ${ODOO_TENANT:-}
+      ODOO_PREPARE: ${ODOO_PREPARE:-}
+      ODOO_PLAN: ${ODOO_PLAN:-}
+      ODOO_PLAN_DAY: ${ODOO_PLAN_DAY:-}
+      ODOO_REPLAY_DAY: ${ODOO_REPLAY_DAY:-}
+    volumes:
+      - odoo-data:/var/lib/odoo
+      - ./odoo/addons:/mnt/extra-addons:ro
+      - ./odoo/odoo.conf:/etc/odoo/odoo.conf:ro
+      - ./odoo/seed:/opt/p2p:ro
+      - ./data/datasets:/opt/datasets:ro
+    entrypoint: ["sh", "/opt/p2p/run.sh"]
+
+volumes:
+  pgdata:
+  mailpitdata:
+  odoo-data:

@@ -1,0 +1,23 @@
+/* Plan tracker list and production order detail. */
+.pt-plant { display: flex; align-items: center; gap: var(--space-2); }
+.pt-plant label { font-size: var(--text-sm); color: var(--color-text-secondary); }
+
+/* One bar per order: in stock or received, ordered, waiting for quotes, not started. */
+.pt-seg { display: flex; height: 10px; min-width: 160px; border-radius: var(--radius-pill); overflow: hidden; background: var(--color-surface-sunken); }
+.pt-seg > span { display: block; height: 100%; }
+.pt-done { background: var(--color-success); }
+.pt-ordered { background: var(--color-info); }
+.pt-quoting { background: var(--color-warning); }
+.pt-not-started { background: var(--color-border-strong); }
+.pt-bar-sub { margin-top: 3px; font-size: var(--text-xs); color: var(--color-text-secondary); white-space: nowrap; }
+.pt-key { display: inline-flex; gap: var(--space-3); flex-wrap: wrap; font-size: var(--text-xs); color: var(--color-text-secondary); }
+.pt-key i { display: inline-block; width: 10px; height: 10px; margin-right: 5px; border-radius: 3px; vertical-align: -1px; }
+
+.pt-late { color: var(--color-danger-text); }
+/* the order page's one line on what it waits for, under the header */
+.pt-order-hold { margin: 0 0 var(--space-3); padding: var(--space-2) var(--space-3); border: 1px solid var(--color-border);
+  border-radius: var(--radius-md); background: var(--color-surface-muted); font-size: var(--text-sm); }
+.pt-order-tabs > .cx-tabs { margin: 0; padding-inline: var(--space-3); overflow-x: auto; }
+.pt-order-tabs .data-table { margin: 0; }
+.pt-order-tabs [data-plan-purchase]:focus > td { background: var(--color-selected-hover); }
+.pt-stock-events td { background: var(--color-surface-muted); color: var(--color-text-secondary); }

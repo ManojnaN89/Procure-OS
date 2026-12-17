@@ -1,0 +1,584 @@
+# Brightwave Technologies Private Limited: a fictional IT services company with one office and no production.
+# Read by datagen/generator/company_profile.py.
+# Safety rules of this repo: PANs carry 0000 (never issued), phones are +91 00000 ..., emails end in .example.
+
+dataset: brightwave-v1
+description: One IT services office (a Hyderabad office opens in January 2027), ten people, sixteen items, five suppliers in use plus a prospect, a rate contract and a service contract, twelve months of history to 31 October 2026. New joiners as ERP input.
+tenant: brightwave
+hold_out_suppliers: [SUP-002]  # kept back from tuning the document readers (splits.json, used by generator/documents.py)
+operating_profile: services_trading  # IT services: no bills of material, stock only where it keeps office supplies
+
+# The demo's own ERP, as the Apex one: named by the profile, never by the product.
+erp:
+  name: Brightwave ERP
+  system: Oracle NetSuite (simulated)
+
+company:
+  code: BRIGHT
+  legal_name: Brightwave Technologies Private Limited
+  short_name: Brightwave Technologies
+  pan: BRTCB0000T
+  cin: U62011KA2016PTC000003
+  registered_address: 4th Floor, Tech Park Road, Bellandur, Bengaluru, Karnataka 560103
+  turnover_band: 10-500cr
+  currency: INR
+  email_domain: brightwave.example
+
+location:
+  code: OFF-BLR
+  name: Office, Bengaluru
+  type: office
+  address: 4th Floor, Tech Park Road, Bellandur
+  city: Bengaluru
+  state_code: "29"
+  pincode: "560103"
+  working_days: Mon-Fri
+  receiving_hours: "09:30-18:00"
+  loc_short: BLR
+
+# the locations after the first (`location:` is where the history happened); none of them has history or stock
+locations:
+  - code: OFF-HYD
+    name: Office, Hyderabad (HITEC City)
+    type: office
+    address: Level 6, Cyber Towers Annexe, HITEC City
+    city: Hyderabad
+    state_code: "36"
+    pincode: "500081"
+    working_days: Mon-Fri
+    receiving_hours: "09:30-18:00"
+    loc_short: HYD
+    stock: false  # opens January 2027: not yet a stock location
+
+# a region is a named group of locations; a supplier's approval or a contract price may be limited to one (D44)
+regions:
+  - {code: KA, name: Karnataka offices, locations: [OFF-BLR]}
+  - {code: TS, name: Telangana offices, locations: [OFF-HYD]}
+
+company_bank_account: {bank_code: ICICI, account_no: "000000000301", ifsc: ICIC0009993}
+opening_stock_date: "2026-11-01"
+price_list_dates: ["2026-10-01", "2026-12-30"]  # last prices paid: the date paid, and 90 days on
+replenishment_department: ADM  # office supplies are planned for Admin and Facilities
+supplier_activation_role: cfo
+
+# code, name, head
+departments:
+  - [ENG, Engineering, U07]
+  - [ITO, IT Operations, U08]
+  - [ADM, Admin and Facilities, U09]
+  - [FIN, Finance, U09]  # the CFO heads Finance: a Finance request goes to someone who may approve it (block 0d readiness)
+  - [MGT, Management, U09]
+
+# login is the part of the email before the @; roles are the jobs held in the organisation's own table
+people:
+  - {code: U01, name: Kiran Nair, designation: Software Engineer, department: ENG, manager: U07, limit: "0.00", login: employee, roles: [requester]}
+  - {code: U02, name: Lakshmi Menon, designation: Facilities Executive, department: ADM, manager: U09, limit: "0.00", login: facilities, roles: [requester, store]}
+  - {code: U03, name: Arjun Reddy, designation: Buyer, department: ADM, manager: U09, limit: "0.00", login: buyer, roles: [requester, buyer]}
+  - {code: U04, name: Deepa Iyengar, designation: AP Executive, department: FIN, manager: U05, limit: "0.00", login: ap, roles: [requester, ap]}
+  - {code: U05, name: Rohan Kapoor, designation: Finance Manager, department: FIN, manager: U09, limit: "0.00", login: finance, roles: [requester, finance]}
+  - {code: U06, name: Naveen Kumar, designation: System Administrator, department: ITO, manager: U08, limit: "0.00", login: admin, roles: [requester, admin]}
+  - {code: U07, name: Kavya Rao, designation: Head of Engineering, department: ENG, manager: U09, limit: "100000.00", login: depthead, roles: [requester, approver]}
+  - {code: U08, name: Vivek Menon, designation: IT Head, department: ITO, manager: U09, limit: "100000.00", login: ithead, roles: [requester, approver]}
+  - {code: U09, name: Farah Khan, designation: Chief Financial Officer, department: MGT, manager: "", limit: "99999999.00", login: cfo, roles: [requester, approver, top_approver]}
+  - {code: U10, name: Sneha Pillai, designation: IT Systems Administrator, department: ITO, manager: U08, limit: "0.00", login: admin2, roles: [requester, admin]}  # the second administrator who approves control changes (D-22)
+  - {code: U11, name: Ravi Shetty, designation: IT Support Engineer, department: ITO, manager: U08, limit: "0.00", login: itsupport, roles: [requester, quality]}
+
+# how a role named in an approval chain becomes a person (the approver_role table)
+# No Manager here: the monthly review goes to the top approver alone, the Chief Financial Officer (owner, 12 Dec)
+role_permissions:
+  Top approver: [sod.review]
+
+approver_roles:
+  - [dept_head, department_head, null]
+  - [buyer, designation, Buyer]
+  - [it_head, designation, IT Head]
+  - [cfo, designation, Chief Financial Officer]
+  - [finance_manager, designation, Finance Manager]
+
+# code, name, department, owner
+cost_centres:
+  - [CC-ENG, Engineering, ENG, U07]
+  - [CC-ITO, IT Operations, ITO, U08]
+  - [CC-ADM, Admin and Facilities, ADM, U09]
+
+# Up to Rs 10,000 approves itself, up to Rs 1 lakh the department head, above that the CFO. IT hardware and software
+# always need the IT head as well (rules for one category beat the ANY rules). Capital purchases from Rs 10,000 to
+# Rs 1 lakh are also seen by the CFO ('+' adds to the chain chosen by value). The lowest order band is the buyer's
+# from 1 Nov 2026 (PO-01 v2, as migration 0269 does for older companies); version 1 keeps the history's auto band.
+# From 1 Nov 2026 the Finance Manager approves a payment run alone up to Rs 5,00,000 (PAY-01 v2); above it the CFO
+# approves after the Finance Manager (PAY-02, owner 11 Dec); version 1 keeps the history's CFO band.
+approval_rules: |
+  rule_code,document,min_value,max_value,category_code,department_code,location_code,spend_type,approver_chain,version,effective_from,effective_to
+  REQ-01,request,0.00,10000.00,ANY,ANY,ANY,ANY,auto,1,2025-04-01,
+  REQ-02,request,10000.01,100000.00,ANY,ANY,ANY,ANY,dept_head,1,2025-04-01,
+  REQ-03,request,100000.01,999999999.00,ANY,ANY,ANY,ANY,cfo,1,2025-04-01,
+  REQ-04,request,0.00,10000.00,ITH,ANY,ANY,ANY,it_head,1,2025-04-01,
+  REQ-05,request,10000.01,100000.00,ITH,ANY,ANY,ANY,dept_head>it_head,1,2025-04-01,
+  REQ-06,request,100000.01,999999999.00,ITH,ANY,ANY,ANY,it_head>cfo,1,2025-04-01,
+  REQ-07,request,0.00,10000.00,SWS,ANY,ANY,ANY,it_head,1,2025-04-01,
+  REQ-08,request,10000.01,100000.00,SWS,ANY,ANY,ANY,dept_head>it_head,1,2025-04-01,
+  REQ-09,request,100000.01,999999999.00,SWS,ANY,ANY,ANY,it_head>cfo,1,2025-04-01,
+  REQ-10,request,10000.01,100000.00,ANY,ANY,ANY,capex,+cfo,1,2025-04-01,
+  PO-01,po,0.00,100000.00,ANY,ANY,ANY,ANY,auto,1,2025-04-01,2026-10-31
+  PO-01,po,0.00,100000.00,ANY,ANY,ANY,ANY,buyer,2,2026-11-01,
+  PO-02,po,100000.01,999999999.00,ANY,ANY,ANY,ANY,cfo,1,2025-04-01,
+  POA-01,po_amendment,0.00,100000.00,ANY,ANY,ANY,ANY,auto,1,2025-04-01,
+  POA-02,po_amendment,100000.01,999999999.00,ANY,ANY,ANY,ANY,cfo,1,2025-04-01,
+  VAR-01,price_variance,0.00,999999999.00,ANY,ANY,ANY,ANY,cfo,1,2025-04-01,
+  SC-01,short_close,0.00,25000.00,ANY,ANY,ANY,ANY,auto,1,2025-04-01,
+  SC-02,short_close,25000.01,999999999.00,ANY,ANY,ANY,ANY,cfo,1,2025-04-01,
+  PAY-01,payment_run,0.00,999999999.00,ANY,ANY,ANY,ANY,cfo,1,2025-04-01,2026-10-31
+  PAY-01,payment_run,0.00,500000.00,ANY,ANY,ANY,ANY,finance_manager,2,2026-11-01,
+  PAY-02,payment_run,500000.01,999999999.00,ANY,ANY,ANY,ANY,finance_manager>cfo,1,2026-11-01,
+  PAY-C1,payment_run_cosign,0.00,999999999.00,ANY,ANY,ANY,ANY,cfo,1,2026-11-01,
+  ADV-01,advance,0.00,999999999.00,ANY,ANY,ANY,ANY,cfo,1,2025-04-01,
+  SUP-01,supplier_activation,0.00,999999999.00,ANY,ANY,ANY,ANY,cfo,1,2025-04-01,
+  FWD-01,forward_buy,0.00,999999999.00,ANY,ANY,ANY,ANY,cfo,1,2025-04-01,
+  NPO-01,non_po_invoice,0.00,50000.00,ANY,ANY,ANY,ANY,auto,1,2025-04-01,
+  NPO-02,non_po_invoice,50000.01,500000.00,ANY,ANY,ANY,ANY,finance_manager,1,2025-04-01,
+  NPO-03,non_po_invoice,500000.01,999999999.00,ANY,ANY,ANY,ANY,cfo,1,2025-04-01,
+
+# Segregation of duties (owner, 12 Dec; `sod_rule`, loaded by `demo reset`): every item of a payment run needs a
+# signer with no duty on it (needs_independent); approving the request is no payment conflict (allowed_logged: on
+# the Manager's monthly review). The requester never receives their own goods here (block).
+sod_rules: |
+  code,version,duty_a,duty_b,mode,effective_from,effective_to
+  SOD-01,1,requester,payer,needs_independent,2025-04-01,
+  SOD-02,1,request_approver,payer,allowed_logged,2025-04-01,
+  SOD-03,1,po_maker,payer,needs_independent,2025-04-01,
+  SOD-04,1,po_approver,payer,needs_independent,2025-04-01,
+  SOD-05,1,receiver,payer,needs_independent,2025-04-01,
+  SOD-06,1,service_confirmer,payer,needs_independent,2025-04-01,
+  SOD-07,1,invoice_approver,payer,needs_independent,2025-04-01,
+  SOD-08,1,advance_requester,payer,needs_independent,2025-04-01,
+  SOD-09,1,bank_changer,payer,needs_independent,2025-04-01,
+  SOD-10,1,requester,receiver,block,2025-04-01,
+
+# the autonomy gate (set by `demo reset`): no touchless orders here, a buyer issues every order
+autonomy:
+  po.issue: propose
+
+settings:
+  - [payment_run_single_signer, "true", The Finance Manager prepares and signs a payment run up to the limit; the CFO also signs above it]
+  - [budget_policy, block, Budget check result when a request exceeds the available budget (warn or block)]
+  - [budget_warn_pct, "90", A request that brings the budget used to this percent or more carries a warning (decision D36)]
+  - [budget_block_pct, "100", A request that brings the budget used above this percent is over budget and follows budget_policy (decision D36)]
+  - [combine_window_days, "7", Shortfall and restock lines for the same item and delivery location needed within this many days of each other are bought on one requisition line]
+  - [duplicate_window_days, "14", A request for the same item and location within this many days is flagged as a possible duplicate]
+  - [split_order_window_days, "7", Requests to the same supplier or category within this window are summed to detect split orders]
+  - [default_rfq_response_days, "5", Working days suppliers get to respond to an RFQ]
+  - [rfq_reminder_after_days, "2", Working days after which a silent supplier is reminded]
+  - [supplier_ack_due_days, "2", Working days within which a PO acknowledgement is expected]
+  - [supplier_chase_days, "3", Working days between reminders to acknowledge an order]
+  - [supplier_chase_max, "3", Reminders to acknowledge one version of an order at most]
+  - [delivery_reminder_before_days, "2", Working days before the promised date a supplier is reminded (once)]
+  - [delivery_overdue_after_days, "1", Working days after a missed promised date the first reminder goes while nothing has arrived]
+  - [delivery_overdue_every_days, "3", Working days between further reminders about a missed delivery]
+  - [delivery_overdue_max, "3", Reminders about a missed delivery at most]
+  - [price_band_pct, "15", A quote deviating more than this percent from the request's estimate is flagged]
+  - [cost_of_capital_pct, "12", Used for early-payment discount decisions]
+  - [min_quotes_default, "2", Minimum quotes when the category does not say]
+  - [working_saturdays, none, Company rule for Saturdays at head office (none or 1st-3rd-5th)]
+  - [approval_reminder_hours, "24", Hours before an approver is reminded (one working day)]
+  - [approval_reminder_days, "1", Working days before a request approver is reminded by email (once)]
+  - [approval_escalation_days, "2", Working days before a waiting request approval escalates to the approver's manager or the next approver]
+  - [approval_otp_above, "500000.00", "Approving a purchase order above this value needs a code sent to the approver. Every decision from an email link needs a code whatever the value."]
+  - [auto_approve_requires_budget, "true", Auto-approval only when budget is available]
+  - [po_send_requires_confirmation, "true", A person confirms before a PO is sent to a supplier]
+  - [payment_run_otp_above, "0.00", "Approving a payment run above this total needs a one-time code (0: every run that pays money)"]
+  - [tds_auto_confirm_zero, "true", "A zero TDS under the item category's own section needs no confirmation"]
+  - [rtgs_from, "200000.00", "A payment above this goes by RTGS, else NEFT"]
+  - [grn_edit_window_days, "3", Working days after posting in which the store may reverse a goods receipt; later the purchase manager approves]
+  - [invoice_receipt_mailbox, invoices@brightwave.example, Mailbox where supplier invoices arrive]
+  - [request_mailbox, requests@brightwave.example, Mailbox where staff email requests]
+  - [purchase_mailbox, purchase@brightwave.example, Mailbox buyers use for supplier correspondence]
+  - [tds_applicable_on_goods, "true", Buyer turnover is above Rs 10 crore so TDS on purchase of goods applies]
+  - [msme_max_days, "45", Most days a micro or small supplier may be paid in when agreed in writing (MSMED Act section 15)]
+  - [msme_no_agreement_days, "15", Days a micro or small supplier must be paid in without a written agreement (MSMED Act section 15)]
+  - [msme_warn_days, "7", Invoices of small suppliers reaching their deadline within this many days are listed]
+  - [non_po_duplicate_window_days, "7", "A bill without an order with the same supplier, category and total within this many days of another is asked about"]
+  - [ppv_recognition, invoice, "When accounting PPV is recognised: invoice (default), receipt or both"]
+  - [accounts_export_format, generic_csv, The accounting export file format]
+
+# Versioned as a set (task 3.2): version 1 is the full set; a later version copies the one before it with its
+# changes [key, category, value]. A match keeps the version in force on the day the invoice was received.
+tolerances:
+  - version: 1
+    effective_from: "2000-01-01"
+    note: Set up with the company
+    values:
+      - [price_pct, "2.00", Invoice price above PO price by this percent is within tolerance]
+      - [price_abs, "500.00", And at most this many rupees per line]
+      - [qty_pct, "0.00", Invoiced quantity above received quantity is not allowed]
+      - [tax_line_abs, "1.00", GST on an invoice line may differ from the order's by at most this many rupees per tax]
+      - [small_diff_abs, "100.00", Total invoice difference up to this amount is accepted]
+      - [receipt_over_pct, "0.00", Receipt above ordered quantity is not accepted]
+      - [supplier_change_pct, "5.00", Supplier quantity change noted by the agent up to this percent]
+      - [supplier_price_pct, "2.00", "Supplier price rise the Autopilot may accept by itself (zero from 9 Dec: the buyer decides every supplier price change)"]
+      - [supplier_price_buyer_pct, "2.00", "Supplier price rise a buyer may accept (since 9 Dec the buyer decides every supplier price change, of any size)"]
+      - [supplier_date_days, "3", Supplier delivery date slip accepted by the agent up to this many working days]
+      - [gstr2b_diff_abs, "1.00", GSTR-2B and our books agree when each tax head and the taxable value differ by at most this]
+  - version: 2
+    effective_from: "2026-12-09"
+    note: "Every supplier price change is decided by the buyer, whatever its size and however it comes in (owner, 9 Dec)"
+    changes:
+      - [supplier_price_pct, ANY, "0.00", "No supplier price rise is accepted automatically. The buyer decides each one, whatever its size."]
+  - version: 3
+    effective_from: "2027-01-01"  # waiting to start
+    note: "IT hardware: rupee tolerance per line raised"
+    changes:
+      - [price_abs, ITH, "1000.00", "Laptops: Rs 500 is under 1% of a laptop line"]
+
+# The market-gap thresholds (D41, task 12.5): recommended defaults that still need validation with the company (O2)
+price_thresholds:
+  gap_pct: "5.0000"
+  gap_inr_per_unit: "10.00"
+  min_saving_inr: "25000.00"
+  evidence_max_age_days: 45
+  min_sources: 1
+  expiry_review_days: 60
+  note: Recommended default, needs validation (O2)
+
+budgets:
+  periods: ["2025-11", "2028-03"]
+  policy: block
+  # FY 2027-28 about 8% above (each cost centre's row rounded to Rs 10,000; a location row is the sum of its cost centres')
+  next_year: {from: "2027-04", rise_pct: "8", round_to: "10000"}
+  # months closed before the demo: the finance manager locks each on the 10th of the next month at 18:00 (next working
+  # day), after the GSTR-1 of the 11th is prepared; November 2026 is the first month that can still be locked
+  locks: {through: "2026-10", by: U05, reason: Month-end close, day: 10, time: "18:00"}
+  per_month:  # cost centre: total, then the total split by GL account (budgets are kept per GL)
+    CC-ENG: {total: "600000.00", gl: {"1230": "400000.00", "5320": "50000.00", "5440": "150000.00"}}
+    CC-ITO: {total: "930000.00", gl: {"1230": "250000.00", "5320": "50000.00", "5440": "600000.00", "5460": "30000.00"}}
+    CC-ADM: {total: "450000.00", gl: {"1230": "100000.00", "5320": "100000.00", "5340": "100000.00", "5350": "120000.00", "5260": "30000.00"}}
+  per_location:  # the office's own budget across its departments, checked as well as the cost centre's
+    OFF-BLR: {total: "1950000.00", gl: {"1230": "750000.00", "5320": "200000.00", "5440": "750000.00", "5340": "100000.00", "5350": "120000.00", "5260": "30000.00"}}
+
+categories:
+  - {code: ITH, name: IT hardware, kind: goods, gl: 1230, stocked: true, approval_category: capex_it, tds: 194Q}
+  - {code: SWS, name: Software and cloud, kind: service, gl: 5440, stocked: false, approval_category: software, tds: 194J(a)}
+  - {code: OFS, name: Office supplies, kind: goods, gl: 5320, stocked: true, approval_category: office, tds: 194Q}
+  - {code: FAC, name: Facility services, kind: service, gl: 5340, stocked: false, approval_category: services, tds: 194C}
+  - {code: TEL, name: Internet and telephone, kind: service, gl: 5460, stocked: false, approval_category: services, tds: 194J(a)}
+
+# Bills without a purchase order (D-14)
+non_po_rules:
+  - {category: TEL, version: 1, effective_from: "2025-04-01", enabled: true, max_value: "100000.00", supporting_doc: "", note: Office internet}
+
+# gst: [rate before 22 Sep 2025, rate from then]; on_hand: opening stock at the office (a stocked item);
+# reorder: [reorder point, order up to, safety stock] (min-max planning; safety stock 0 when not given); gl overrides the category's account.
+items:
+  - {code: LP-01, name: Standard laptop 14 inch, description: Business laptop 14 inch, 16 GB RAM, 512 GB SSD, category: ITH, unit: NOS, hsn: "847130", gst: [18, 18], price: "62000.00", lead: 5, capex: true, serialised: true, on_hand: 3}
+  - {code: LP-02, name: Developer laptop 16 inch, description: Developer laptop 16 inch, 32 GB RAM, 1 TB SSD, category: ITH, unit: NOS, hsn: "847130", gst: [18, 18], price: "105000.00", lead: 5, capex: true, serialised: true, on_hand: 1}
+  - {code: MN-01, name: Monitor 24 inch, description: 24 inch full HD IPS monitor, category: ITH, gl: 5320, unit: NOS, hsn: "852852", gst: [18, 18], price: "12500.00", lead: 5, on_hand: 2}
+  - {code: DK-01, name: Docking station, description: USB-C docking station with power delivery, category: ITH, gl: 5320, unit: NOS, hsn: "847180", gst: [18, 18], price: "9800.00", lead: 5, on_hand: 2}
+  - {code: HS-01, name: Headset, description: USB headset with noise-cancelling microphone, category: ITH, gl: 5320, unit: NOS, hsn: "851830", gst: [18, 18], price: "2400.00", lead: 4, on_hand: 5}
+  - {code: KB-01, name: Keyboard and mouse set, description: Wireless keyboard and mouse set, category: ITH, gl: 5320, unit: NOS, hsn: "847160", gst: [18, 18], price: "1800.00", lead: 4, on_hand: 6}
+  # everything one joiner needs at the desk except the laptop, which is on the distributor's contract: bought complete as
+  # one set from the same distributor (the ERP plans it like any finished good, and nothing is made here)
+  - {code: KIT-STD, name: Standard joiner kit, description: Monitor, docking station, headset, keyboard and office suite for one joiner, supplied as one set, category: ITH, unit: SET, hsn: "847130", gst: [18, 18], price: "34900.00", lead: 21, on_hand: 0}
+  - {code: SW-01, name: Office suite licence, description: Office suite licence, annual, per user, category: SWS, kind: service, unit: OTH, hsn: "997331", gst: [18, 18], gst_confidence: SECONDARY, price: "8400.00", lead: 1}
+  - {code: SW-02, name: Design tool licence, description: Design tool licence, annual, category: SWS, kind: service, unit: OTH, hsn: "997331", gst: [18, 18], gst_confidence: SECONDARY, price: "32000.00", lead: 1}
+  - {code: CL-01, name: Cloud hosting, description: Cloud hosting, monthly usage, category: SWS, kind: service, unit: OTH, hsn: "998315", gst: [18, 18], gst_confidence: SECONDARY, price: "120000.00", lead: 1}
+  - {code: OS-01, name: A4 paper ream, description: A4 copier paper 75 GSM, ream of 500 sheets, category: OFS, unit: PAC, hsn: "480256", gst: [12, 18], price: "280.00", lead: 2, on_hand: 30, reorder: [40, 120]}
+  - {code: OS-02, name: Printer toner, description: Black toner cartridge for the office laser printer, category: OFS, unit: NOS, hsn: "844399", gst: [18, 18], price: "3200.00", lead: 2, on_hand: 2, reorder: [3, 10, 1]}
+  - {code: OS-03, name: Pantry coffee, description: Roasted coffee beans for the pantry, per kg, category: OFS, unit: KGS, hsn: "090121", gst: [5, 5], price: "900.00", lead: 2, on_hand: 6, reorder: [5, 15]}
+  - {code: OS-04, name: Drinking water jar 20 L, description: Packaged drinking water, 20 litre jar, category: OFS, unit: NOS, hsn: "220110", gst: [12, 5], price: "90.00", lead: 2, on_hand: 25, reorder: [20, 60, 10]}
+  - {code: SV-01, name: Housekeeping, description: Office housekeeping, per month, category: FAC, kind: service, unit: OTH, hsn: "998533", gst: [18, 18], gst_confidence: SECONDARY, price: "85000.00", lead: 1}
+  - {code: SV-02, name: Security guard service, description: Security guards for the office, per month, category: FAC, kind: service, gl: 5350, unit: OTH, hsn: "998525", gst: [18, 18], gst_confidence: SECONDARY, price: "110000.00", lead: 1}
+  - {code: SV-03, name: AC maintenance, description: Air conditioner maintenance, per quarter, category: FAC, kind: service, gl: 5260, unit: OTH, hsn: "998719", gst: [18, 18], gst_confidence: SECONDARY, price: "24000.00", lead: 1}
+
+# hsn_digits follows turnover (6 digits above Rs 5 crore); agreed_days is the written MSME agreement
+suppliers:
+  - {code: SUP-001, name: Bangalore IT Distributors Pvt Ltd, form: pvt_ltd, pan: BANCB0000D, state: "29", city: Bengaluru, pincode: "560058", e_invoice: true, hsn_digits: "6", msme: none, terms: NET30, turnover: 20-100cr, bank: HDFC, domain: bangaloreit, categories: [ITH]}
+  - {code: SUP-002, name: Chennai Tech Resellers Pvt Ltd, form: pvt_ltd, pan: CHECC0000R, state: "33", city: Chennai, pincode: "600032", e_invoice: false, hsn_digits: "6", msme: none, terms: NET30, turnover: 5-20cr, bank: CANARA, domain: chennaitech, categories: [ITH], contacts: [{name: Order Desk, role: orders, email: orders@chennaitech.example, phone: "+91 00000 90012"}]}
+  - {code: SUP-003, name: Cloudline Software Pvt Ltd, form: pvt_ltd, pan: CLOCC0000S, state: "29", city: Bengaluru, pincode: "560037", e_invoice: false, hsn_digits: "6", msme: none, terms: NET30, turnover: 5-20cr, bank: ICICI, domain: cloudline, categories: [SWS], tds: 194J(a)}
+  - {code: SUP-004, name: Sri Office Supplies, form: proprietorship, pan: SRIPS0000O, state: "29", city: Bengaluru, pincode: "560068", e_invoice: false, hsn_digits: "4", msme: micro, udyam: UDYAM-KR-00-1000004, agreed_days: 45, terms: NET45, turnover: 1.5-5cr, bank: SBI, domain: srioffice, categories: [OFS], scopes: {OFS: [KA]}}  # a Bengaluru shop
+  - {code: SUP-005, name: Clean and Secure Facility Services Pvt Ltd, form: pvt_ltd, pan: CLECC0000F, state: "29", city: Bengaluru, pincode: "560100", e_invoice: false, hsn_digits: "6", msme: none, terms: NET30, turnover: 5-20cr, bank: AXIS, domain: cleansecure, categories: [FAC], tds: 194C, scopes: {FAC: [KA]}}  # local crews
+  # a prospect registered by the buyer to quote for the Hyderabad office (D-03): identity not yet checked, no bank account
+  - {code: SUP-006, name: Deccan Facility Management Services Pvt Ltd, form: pvt_ltd, pan: DEFCD0000M, state: "36", city: Hyderabad, pincode: "500081", e_invoice: false, hsn_digits: "6", msme: none, terms: NET30, turnover: 5-20cr, bank: HDFC, domain: deccanfacility, categories: [FAC], tds: 194C, status: prospect, registered_by: U03, registered_on: "2026-11-05"}
+  # a bill without an order (block 10): the office's internet provider
+  - {code: SUP-007, name: Nandi Fibernet Pvt Ltd, form: pvt_ltd, pan: NANCN0000F, state: "29", city: Bengaluru, pincode: "560001", e_invoice: false, hsn_digits: "6", msme: none, terms: NET30, turnover: 1.5-5cr, bank: SBI, domain: nandifibernet, categories: [TEL], contact_email: billing@nandifibernet.example, phone: "+91 00000 90017"}
+
+contracts:
+  - code: CNT-0001
+    supplier: SUP-001
+    type: rate_contract
+    valid_from: "2026-04-01"
+    valid_to: "2027-03-31"
+    max_value: "4000000.00"
+    terms: NET30
+    lead: 5
+    prices: {LP-01: "62000.00", LP-02: "105000.00", MN-01: "12500.00", DK-01: "9800.00"}
+    # the distributor cuts the standard laptop from 1 Jan 2027 after a model refresh: a draft version 2 to activate (D48)
+    revisions:
+      - {version: 2, valid_from: "2027-01-01", prices: {LP-01: "59500.00"}}
+  - code: CNT-0002
+    supplier: SUP-005
+    type: service_contract
+    valid_from: "2026-04-01"
+    valid_to: "2027-03-31"
+    max_value: "2500000.00"  # twelve months of housekeeping and guards, four AC services: Rs 24.36 lakh
+    terms: NET30
+    lead: 1
+    region: KA  # housekeeping and guards are local crews: not for Hyderabad
+    prices: {SV-01: "85000.00", SV-02: "110000.00", SV-03: "24000.00"}
+
+# last prices paid (a price list, no contract)
+price_records:
+  - {supplier: SUP-002, lead: 4, prices: {MN-01: "12200.00", HS-01: "2400.00", KB-01: "1800.00", DK-01: "9900.00"}}
+  - {supplier: SUP-003, lead: 1, prices: {SW-01: "8400.00", SW-02: "32000.00", CL-01: "120000.00"}}
+  - {supplier: SUP-004, lead: 2, region: KA, prices: {OS-01: "280.00", OS-02: "3200.00", OS-03: "900.00", OS-04: "90.00"}}
+
+# Market benchmarks (D52, task 13.1): evidence only, never a price to buy at. Monthly, effective on the month's last
+# day (Nov 2025 to Oct 2026), entered by the buyer and verified by the IT head 1-3 working days later. Sources are
+# fictional and the numbers made up (synthetic).
+benchmarks:
+  entered_by: U03
+  verified_by: U08
+  series:
+    - item: LP-01
+      uom: NOS
+      basis: delivered
+      region: ""
+      source_kind: price_list
+      source_name: OEM channel partner price list, south region
+      source_ref: Channel list {month}
+      # falling with the model refresh to 58,900 on 31 Oct 2026: 3,100 under CNT-0001's 62,000, exactly 5% (no review)
+      prices: ["64800", "64300", "63800", "63200", "62700", "62200", "61600", "61100", "60500", "60000", "59400", "58900"]
+    - item: OS-01
+      uom: PAC
+      basis: delivered
+      region: KA
+      source_kind: price_list
+      source_name: Wholesale stationery rate card, Bengaluru
+      source_ref: Rate card {month}
+      prices: ["272", "274", "270", "268", "271", "275", "278", "280", "282", "279", "276", "278"]
+    - item: OS-03
+      uom: KGS
+      basis: delivered
+      region: KA
+      source_kind: market_survey
+      source_name: Plantation coffee wholesale rate (three traders asked)
+      source_ref: Buyer's survey {month}
+      prices: ["840", "852", "861", "870", "884", "895", "905", "898", "889", "880", "872", "866"]
+
+# ERP input files, written to inputs/ as they are: what each new joiner gets, and who joins when
+# Forward buying (task 13.5): laptops lose value (IT hardware never qualifies); roasted beans keep three months. FB7
+# starts from a fresh reset (no store check), on Monday 23 Nov 2026.
+forward_buy:
+  entered_by: U03
+  verified_by: U08
+  stock_base: B0
+  rules:
+    - {category: ITH, enabled: false, note: Laptops and accessories lose value}
+    - {item: OS-03, shelf_life_months: 3, note: Roasted beans keep three months}
+  scenarios:
+    - name: FB7
+      title: Coffee is cheaper, but the saving is small
+      item: OS-03
+      location: OFF-BLR
+      on: "2026-11-23"
+      preview: true
+      stock: {scenario: B0, step: reset, requests: false}
+      benchmark: {price: "790.0000", uom: KGS, region: KA, effective_date: "2026-11-16", source_kind: market_survey, source_name: Plantation coffee wholesale rate (three traders asked), source_ref: Buyer's survey 2026-11 (mid-month)}
+    - name: FB7b
+      title: Coffee without the November survey
+      item: OS-03
+      location: OFF-BLR
+      on: "2026-11-23"
+      preview: true
+      stock: {scenario: B0, step: reset, requests: false}
+    - name: FB8c
+      title: A laptop
+      item: LP-01
+      location: OFF-BLR
+      on: "2026-11-23"
+      preview: true
+      stock: {scenario: B0, step: reset, requests: false}
+
+# The ERP's planning data for the MRP flow (datagen/generator/erp_mrp.py), written to erp/. An IT office buys its
+# finished goods: a joiner's kit comes complete from the distributor, and the laptop is on the distributor's contract,
+# so nothing is made and there are no bills of materials (bom.csv is an empty file). The plan is the January intake; the
+# December one is already asked for on the joiner plan above, and a 10-30 day lead could not serve a 1 December start.
+mrp:
+  plant: OFF-BLR
+  department: ADM
+  bom_version: 1
+  bom_effective_from: "2026-04-01"
+  bom_status: active
+  # order_no, product, quantity, the day the goods are wanted, why
+  plan:
+    - {order_no: MO-BLR-2627-0001, product: LP-01, qty: "2", need_by: "2026-12-28", reason: "JP-2027-01 / ADM: laptops for two admin joiners who start on 4 January"}
+    - {order_no: MO-BLR-2627-0002, product: KIT-STD, qty: "2", need_by: "2026-12-28", reason: "JP-2027-01 / ADM: standard kits for the same two joiners"}
+  # bought, not made: each is netted on its own at level 0, with nothing below it. `lead` is the ERP's planning lead time
+  # (the distributor's delivery), longer than the lead the item was last bought on.
+  items:
+    LP-01: {make_or_buy: buy, low_level: 0, lot: "1", lead: 14}
+    KIT-STD: {make_or_buy: buy, low_level: 0, lot: "2", lead: 21}
+  bom: {}  # nothing is made here
+  # an acknowledged order the distributor has promised, arriving before the kits are needed
+  open_pos:
+    - {po_no: PO-BLR-2627-00121, supplier: SUP-001, item: KIT-STD, qty: "1", price: "34900.00", promised: "2026-11-26", note: "The second standard kit of the November order, promised for 26 November"}
+
+inputs:
+  joiner_kit:
+    columns: [kit, item_code, qty]
+    rows:
+      - [standard, LP-01, "1"]
+      - [standard, MN-01, "1"]
+      - [standard, DK-01, "1"]
+      - [standard, HS-01, "1"]
+      - [standard, KB-01, "1"]
+      - [standard, SW-01, "1"]
+      - [developer, LP-02, "1"]
+      - [developer, MN-01, "1"]
+      - [developer, DK-01, "1"]
+      - [developer, HS-01, "1"]
+      - [developer, KB-01, "1"]
+      - [developer, SW-01, "1"]
+  joiner_plan:
+    columns: [plan_no, department, kit, count, start_date, location_code]  # the office: Brightwave has two
+    rows:
+      - [JP-2026-12, ENG, developer, "4", "2026-12-01", OFF-BLR]
+      - [JP-2026-12, ADM, standard, "2", "2026-12-01", OFF-BLR]
+
+# Changes the ERP sends after the base demand (Q21); see datagen/catalog/apex/company.yaml. The base: demo reset (the
+# joiner files are loaded) and one store check.
+demand_changes:
+  - name: B1-cut
+    title: One admin offer withdrawn
+    joiner_plan: [[JP-2026-12, ADM, standard, "1", "2026-12-01", OFF-BLR, ""]]
+  - name: B2-cancel
+    title: December engineering intake on hold
+    setup: [approve JP-2026-12/ENG, source]  # the ENG request approved through its chain and sourced
+    joiner_plan: [[JP-2026-12, ENG, developer, "4", "2026-12-01", OFF-BLR, cancelled]]
+  - name: B3-up
+    title: A fifth developer joins
+    joiner_plan: [[JP-2026-12, ENG, developer, "5", "2026-12-01", OFF-BLR, ""]]
+  - name: B4-moved
+    title: Admin joiners start on 30 Nov
+    joiner_plan:
+      - [JP-2026-12, ADM, standard, "2", "2026-12-01", OFF-BLR, cancelled]
+      - [JP-2026-12, ADM, standard, "2", "2026-11-30", OFF-BLR, ""]
+    after: [store_check]
+
+# Stock held back from use at the cutoff (task 4.1); see datagen/catalog/apex/company.yaml.
+held:
+  - [H-BWT-01, MN-01, OFF-BLR, "2026-10-30", quarantine, "2", "Waiting for IT's burn-in test", DC 1187]
+  - [H-BWT-02, LP-01, OFF-BLR, "2026-10-27", blocked, "1", "Cracked screen; waiting for the vendor's RMA", RMA-5521]
+
+# Stock check scenarios (block 2); see datagen/catalog/apex/company.yaml. B0: demo reset and one store check.
+stock_scenarios:
+  - name: B0
+    title: "Base: demo reset and one store check"
+    base: null
+    steps:
+      - {do: reset, who: U06, on: "2026-11-23", label: reset}
+      - {do: store_check, who: U02, on: "2026-11-23", args: {submit: true, button: true}, label: base}
+  - name: Q2-monitors
+    title: Burn-in passed
+    base: B0
+    steps:
+      - {do: decide_hold, who: U02, on: "2026-11-23", args: {hold_id: H-BWT-01, to_usable: "2", to_blocked: "0", reason: Burn-in test passed}, label: after_decision}
+  - name: BT1-late
+    title: Laptops and screens promised for 3 Dec
+    base: B0
+    steps:
+      - {do: approve_request, who: chain, on: "2026-11-23", args: {mr_order_no: JP-2026-12/ENG}, label: after_approval}
+      - {do: source, who: U03, on: "2026-11-23", label: after_source}
+      - {do: issue_po, who: U03, on: "2026-11-23", args: {item_code: LP-02}, label: after_issue}
+      - {do: acknowledge, who: U03, on: "2026-11-23", args: {item_code: LP-02, promised: "2026-12-03"}, label: after_ack}
+      - {do: decide_hold, who: U02, on: "2026-11-23", args: {hold_id: H-BWT-01, to_usable: "2", to_blocked: "0", reason: Burn-in test passed}, label: after_decision}
+  - name: BT2-buffer
+    title: Saturday delivery, two-day buffer
+    base: B0
+    steps:
+      - {do: approve_request, who: chain, on: "2026-11-23", args: {mr_order_no: JP-2026-12/ENG}, label: after_approval}
+      - {do: source, who: U03, on: "2026-11-23", label: after_source}
+      - {do: issue_po, who: U03, on: "2026-11-23", args: {item_code: LP-02}, label: after_issue}
+      - {do: acknowledge, who: U03, on: "2026-11-23", args: {item_code: LP-02, promised: "2026-11-28"}, label: after_ack}
+      - {do: set_setting, who: U06, on: "2026-11-23", args: {key: receiving_buffer_days, value: "2", approved_by: U10}, label: after_buffer}
+
+# Twelve months of history before the cutoff (decision D37), read by datagen/generator/history.py. It ends at the
+# opening stock above. The settings mean what they mean in datagen/catalog/apex/company.yaml.
+history:
+  start: "2025-11-01"
+  cutoff: "2026-10-31"
+  seed: 42
+  buying_days: [Mon, Wed, Fri]
+  payment_day: Wed
+  planned_buy_by: "2026-09-30"
+  people: {requester: U06, receiver: U02, ap: U04, payer: U05, buyer: U03}
+  cost_centre: {ITH: CC-ITO, SWS: CC-ITO, OFS: CC-ADM, FAC: CC-ADM}  # a joiner's kit is charged to the joiner's department
+  route:
+    reorder_within_days: 90
+    reorder_on_time_pct: 80
+    reorder_line_below: "25000.00"
+    reorder_price_pct: "2.00"
+    two_quotes_up_to: "200000.00"
+    value_window_days: 30
+    split_award: 0.1  # share of RFQ lines where the lowest quote offers only part and the next lowest supplies the rest
+  price_rise_pct_per_quarter: "0.50"
+  suppliers:
+    SUP-001: {on_time: 0.92, late: [1, 3], part: 0.05, reject: 0.0, ack: [0, 1], reply: [1, 2], date_change: 0.05, slip: [2, 4], lead_extra: 0}
+    SUP-002: {on_time: 0.8, late: [2, 5], part: 0.08, reject: 0.0, ack: [0, 2], reply: [1, 3], date_change: 0.1, slip: [2, 5], lead_extra: 1}
+    SUP-003: {on_time: 0.97, late: [1, 1], part: 0.0, reject: 0.0, ack: [0, 1], reply: [1, 1], date_change: 0.0, slip: [1, 1], lead_extra: 0}
+    SUP-004: {on_time: 0.9, late: [1, 2], part: 0.05, reject: 0.0, ack: [0, 1], reply: [1, 2], date_change: 0.03, slip: [1, 2], lead_extra: 0}
+    SUP-005: {on_time: 0.95, late: [1, 2], part: 0.0, reject: 0.0, ack: [0, 1], reply: [1, 2], date_change: 0.02, slip: [1, 2], lead_extra: 0}
+  quoters:
+    LP-01: {SUP-002: "1.03"}
+    LP-02: {SUP-002: "1.02"}
+  joiners:  # joiner plans: joiners a month per department in two intakes, each kit asked for some days ahead
+    per_month: {ENG: [2, 5], ITO: [1, 2], ADM: [0, 2]}
+    kit: {ENG: developer, ITO: standard, ADM: standard}
+    intakes: [1, 3]  # the first and third Monday of the month
+    notice_days: [12, 16]  # working days from the kit request to the start date
+    last_start: "2026-10-26"
+  peripherals:  # replacements asked for from stock, a few a month
+    HS-01: [1, 3]
+    KB-01: [1, 3]
+  consumption:
+    OS-01: {chance: 0.8, qty: [2, 6]}
+    OS-02: {chance: 0.2, qty: [1, 1]}
+    OS-03: {chance: 0.6, qty: [1, 1]}
+    OS-04: {chance: 0.9, qty: [2, 6]}
+  services:  # bought once in each month listed (all: every month); usage: the month's bill as a share of the price
+    - {item: SV-01, months: all}
+    - {item: SV-02, months: all}
+    - {item: SV-03, months: ["2026-01", "2026-04", "2026-07"]}
+    - {item: SV-03, months: ["2026-10"], day: 29}  # ordered at the end of October, done in November
+    - {item: CL-01, months: all, usage: [0.85, 1.2]}
+    - {item: SW-02, months: ["2026-02"], qty: 3}
+    - {item: SW-01, months: ["2026-04"], qty: 24}
+  emergency: {items: [OS-02, OS-04], count: 3, qty: [1, 2]}
+  split_orders:
+    - {item: MN-01, qty: "9", day: "2026-01-12"}
+  planted:
+    duplicate_invoice: 2
+    price_mismatch: 3
+    qty_mismatch: 2
+    receipt_without_po: 1
+    invoice_not_received: 1
+    grni_month_end: 2
+  closed_at_cutoff: []
+
+# The open documents moved to the platform at go-live (block 0d, task 7.4); see the same block in apex/company.yaml.
+cutover:
+  advance_terms: {PO-BLR-2627-00120: ADV30N30}  # the AC maintenance order was agreed with 30% in advance
+  advances:
+    - {payment_no: PAY-2627-000160, po_no: PO-BLR-2627-00120, paid_on: "2026-10-30", pct: "30", utr: HDFC26103000000160}
+  supplier_ytd_services: {SUP-003: "38000.00"}  # software services this year: 194J(a), not 194Q (block 12, E169)
+
+# The period RFQ scenario of block 5 here: two suppliers for a category that wants three quotes (see apex/company.yaml).
+period_scenarios:
+  - {name: B1, title: Too few quotes on a period award, as_of: "2026-11-23", location: OFF-BLR, period_from: "2027-04-01", period_to: "2028-03-31", contract: true, lines: [{item: HS-01, qty: "60", supplier: SUP-002, price: "2350.00"}, {item: KB-01, qty: "60", supplier: SUP-002, price: "1750.00"}]}
+
+# Block 7 (purchase order versions, section 7 of its spec): a delivery place in another state turns CGST and SGST into
+# IGST and is approved again (generator/version_scenarios.py, truth/truth_po_versions.csv)
+version_scenarios:
+  - {name: P4, title: The delivery place moves to another state, item: LP-01, supplier: SUP-001, gst: "18", need_by: "2026-12-14", versions: [{location: OFF-BLR, qty: "2", price: "62000.00", price_record_version: "1", terms: NET30}, {location: OFF-HYD}]}
+
+# Standard price versions (13.2, block 0b OP-19): version 2 is 2% above version 1 from 1 December 2026.
+standard_price_versions:
+  - [LP-01, "63240.00", 2, "2026-12-01", "OEM list rise of 2%"]

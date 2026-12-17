@@ -1,0 +1,68 @@
+/* The role home boards (js/views/home-board.js): header, four key figures, the "Needs you now" table (AI suggestions are
+   rows of it) and the Autopilot line. No charts: their styles stay here for Reports (js/views/board-charts.js). */
+.hb { display: flex; flex-direction: column; gap: var(--space-4); color: var(--color-text); }
+.hb :focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+
+.hb-head { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--space-4); }
+.hb-head h1 { margin: 2px 0 0; font-size: 20px; line-height: 1.3; font-weight: 700; letter-spacing: -0.01em; }
+.hb-head .btn { flex: none; display: inline-flex; align-items: center; gap: var(--space-2); }
+.hb-date { font-size: var(--text-sm); color: var(--color-text-muted); }
+
+.hb-main { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
+/* the work list, and beside it the 320 px "Coming up" column (design system section 4) */
+.hb-grid { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: var(--space-4); align-items: start; }
+.hb-coming .hb-card-head { gap: var(--space-2); justify-content: flex-start; align-items: baseline; }
+.hb-coming .hb-sub { font-size: var(--type-label, 12px); }
+.hb-coming tbody tr[data-row-key] { cursor: pointer; }
+@media (max-width: 1100px) { .hb-grid { grid-template-columns: minmax(0, 1fr); } }
+
+.hb-card { padding: 0; overflow: hidden; }
+.hb-card-head {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--space-3);
+  padding: 11px var(--space-4); border-bottom: 1px solid var(--color-border);
+}
+.hb-card-head h2 { margin: 0; font-size: 15px; font-weight: 600; display: flex; align-items: center; gap: var(--space-2); }
+.hb-title-row { display: flex; align-items: center; gap: var(--space-2); }
+.hb-sub { font-size: var(--text-sm); color: var(--color-text-muted); }
+.hb-count {
+  display: inline-flex; padding: 1px 8px; border-radius: var(--radius-pill); font-size: 12px; font-weight: 600;
+  background: var(--color-surface-sunken); color: var(--color-text-secondary);
+}
+.hb-empty { padding: var(--space-5) var(--space-4); color: var(--color-text-muted); font-size: var(--text-sm); }
+
+.hb-auto { display: flex; align-items: center; gap: var(--space-3); padding: 10px var(--space-4); color: var(--color-text); text-decoration: none; }
+.hb-auto:hover { border-color: var(--color-primary); color: var(--color-text); text-decoration: none; }
+.hb-auto-what { display: block; font-size: 12.5px; color: var(--color-text-muted); }
+.hb-auto-more { margin-inline-start: auto; display: inline-flex; align-items: center; gap: 6px; color: var(--color-link); font-weight: 600; white-space: nowrap; }
+
+.hb-charts { display: grid; gap: var(--space-4); }
+.hb-charts.is-pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.hb-table { inline-size: 100%; border-collapse: collapse; font-size: 14px; }
+.hb-table th, .hb-table td { padding: 9px var(--space-4); text-align: start; border-top: 1px solid var(--color-border); }
+.hb-table thead th { border-top: 0; font-size: 12px; font-weight: 600; color: var(--color-text-muted); }
+.hb-table tbody th { font-weight: 500; }
+.hb-table .num { text-align: end; font-variant-numeric: tabular-nums; }
+.hb-table tr.is-red th, .hb-table tr.is-red td { color: var(--color-danger-text, #A61B1B); font-weight: 600; }
+.hb-chart { padding: 10px var(--space-4) 12px; }
+.hb-chart svg { display: block; }
+.hb-legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--color-text-muted); }
+.hb-legend i { display: inline-block; inline-size: 10px; block-size: 10px; border-radius: 3px; margin-inline-end: 5px; vertical-align: -1px; }
+.hb-legend i.is-line { block-size: 3px; inline-size: 14px; border-radius: 2px; vertical-align: 2px; }
+.hb-legend i.is-dash { block-size: 0; inline-size: 14px; border-radius: 0; border-top: 2px dashed; vertical-align: 3px; }
+
+@media (max-width: 1100px) {
+  .hb-charts.is-pair { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 760px) {
+  .hb-head { flex-direction: column; align-items: stretch; }
+}
+
+/* The work list is the kit's table, flush in its card; an AI suggestion carries the sparkle in its Issue */
+.hb-card .suite-table-scroll { border: 0; border-radius: 0; }
+.hb-card tbody tr[data-row-key] { cursor: pointer; }
+.hb-issue-ai { display: inline-flex; align-items: center; gap: 2px; max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; font-size: var(--type-label); font-weight: var(--weight-semibold); color: var(--color-ai-text); }
+.hb-issue-ai .ap-star { font-size: 1em; margin-inline-end: 4px; }
+.hb-card .table-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-height: 40px;
+  padding: 0 var(--space-4); border-top: 1px solid var(--color-border); font-size: var(--type-label); color: var(--color-text-muted); }
+.hb-card .table-foot .foot-link { font-weight: var(--weight-medium); font-size: var(--text-base); }

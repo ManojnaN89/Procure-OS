@@ -1,0 +1,34 @@
+/* The supplier email thread of an order or a quotation request (js/message-thread.js). */
+.msg-split { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: var(--space-3); align-items: start; }
+.msg-split.is-single { grid-template-columns: minmax(0, 1fr); }
+.msg-list { padding: 0; overflow: hidden; }
+.msg-supplier { display: block; padding: 11px 14px; border-bottom: 1px solid var(--color-border); color: var(--color-text); text-decoration: none; }
+.msg-supplier:last-child { border-bottom: 0; }
+.msg-supplier.is-active { background: var(--color-selected-hover); box-shadow: inset 3px 0 0 var(--color-primary); }
+.msg-supplier-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: var(--text-sm); }
+.msg-supplier-top small { color: var(--color-text-secondary); font-weight: 400; }
+.msg-supplier-line { display: block; font-size: var(--text-xs); color: var(--color-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+.msg-pane { padding: 0; overflow: hidden; }
+.msg-pane-head { display: flex; justify-content: space-between; align-items: center; padding: 11px 18px; border-bottom: 1px solid var(--color-border); font-weight: 600; }
+.msg-pane-head small { font-weight: 400; color: var(--color-text-secondary); font-size: var(--text-xs); }
+.msg-who { font-weight: 400; color: var(--color-text-secondary); }
+.msg-thread { display: flex; flex-direction: column; gap: 14px; padding: 16px 18px; max-height: 560px; overflow-y: auto; }
+.msg { max-width: 660px; border: 1px solid var(--color-border); border-radius: 10px; padding: 10px 14px; background: var(--color-surface); }
+.msg.is-in { align-self: flex-start; }
+.msg.is-out { align-self: flex-end; background: var(--color-selected-hover); }
+.msg-head { display: flex; justify-content: space-between; gap: 20px; font-size: var(--text-xs); color: var(--color-text-secondary); margin-bottom: 4px; }
+.msg-head b { color: var(--color-text); font-weight: 600; }
+.msg-arrow { color: var(--color-text); }
+.msg-body { font-size: var(--text-sm); overflow-wrap: anywhere; }
+.msg-atts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+.msg-att { display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-xs); border: 1px solid var(--color-border); border-radius: 6px; padding: 2px 8px; background: var(--color-surface); color: var(--color-text); text-decoration: none; }
+.msg-status { margin-top: 6px; font-size: var(--text-xs); color: var(--color-warning-text); }
+.msg-read { display: flex; gap: 8px; align-items: baseline; margin-top: 8px; padding-top: 7px; border-top: 1px dashed var(--color-border-strong); font-size: var(--text-xs); }
+.msg-read-tag { flex: none; padding: 1px 8px; border-radius: var(--radius-pill); background: var(--color-info-soft, var(--c-gray-100)); color: var(--color-info-text, var(--color-text-secondary)); font-weight: 500; }
+.msg-empty { margin: 0; }
+.msg-reply { padding: 12px 18px; border-top: 1px solid var(--color-border); background: var(--color-surface-muted); }
+.msg-reply textarea { width: 100%; min-height: 64px; resize: vertical; }
+.msg-reply-row { display: flex; justify-content: space-between; align-items: center; margin-top: 8px; }
+@media (max-width: 900px) { .msg-split { grid-template-columns: minmax(0, 1fr); } }
+
+/* The timeline of an order or a quotation request (js/doc-timeline.js). */

@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="color-scheme" content="light dark" />
+<title>ProcureOS</title>
+<!-- Boot-time guesses, before any stylesheet or script has to finish loading, so nothing flashes:
+     the person's saved theme, and Focus Mode from the last known setting. -->
+<script>
+(function () {
+  try {
+    document.documentElement.dataset.theme = localStorage.getItem("procureos_theme") === "dark" ? "dark" : "light";
+    if (localStorage.getItem("procureos_launch_focus_mode") === "true") {
+      document.documentElement.classList.add("fm-boot-hide");
+    }
+  } catch (e) { /* storage unavailable — light theme and the dashboard normally */ }
+})();
+</script>
+<style>
+  html.fm-boot-hide #app { opacity: 0; }
+  html.fm-boot-hide .focus-mode-overlay { opacity: 1; transform: scale(1); pointer-events: auto; }
+</style>
+<link rel="stylesheet" href="vendor/tabler/tabler-icons.min.css">
+<script src="vendor/chart.umd.js"></script>
+<!-- One stylesheet per layer, in this order: tokens, base, shell, components, the design system's kit, assistant,
+     focus mode, sign-in, motion, phone. See docs/ui-guide.md. -->
+<link rel="stylesheet" href="css/tokens.css" />
+<link rel="stylesheet" href="css/base.css" />
+<link rel="stylesheet" href="css/layout.css" />
+<link rel="stylesheet" href="css/components.css" />
+<link rel="stylesheet" href="css/kit.css" />
+<link rel="stylesheet" href="css/side-panel.css" />
+<link rel="stylesheet" href="css/inbox.css" />
+<link rel="stylesheet" href="css/quote-sources.css" />
+<link rel="stylesheet" href="css/console.css" />
+<link rel="stylesheet" href="css/assistant.css" />
+<link rel="stylesheet" href="css/focus-mode.css" />
+<link rel="stylesheet" href="css/auth.css" />
+<link rel="stylesheet" href="css/motion.css" />
+<link rel="stylesheet" href="css/responsive.css" />
+<link rel="stylesheet" href="css/dashboard.css" />
+<link rel="stylesheet" href="css/buying.css" />
+<link rel="stylesheet" href="css/autopilot.css" />
+<link rel="stylesheet" href="css/activity.css" />
+<link rel="stylesheet" href="css/recs.css" />
+<link rel="stylesheet" href="css/items.css" />
+<link rel="stylesheet" href="css/item-cost-recipe.css" />
+<link rel="stylesheet" href="css/manager-pages.css" />
+<link rel="stylesheet" href="css/standards.css" />
+</head>
+<body>
+
+<div class="login-overlay" id="loginOverlay">
+  <section class="login-intro" aria-label="ProcureOS">
+    <div class="login-intro-inner">
+      <div class="brand login-brand"><span class="brandmark" aria-hidden="true"><i></i><i></i><i></i></span><span class="wordmark">Procure<span>OS</span></span></div>
+      <div class="login-intro-copy">
+        <h2>Procure to Pay <span>Powered by AI</span></h2>
+        <p>From purchase request to supplier payment in one flow — AI drafts, compares and matches; your team approves.</p>
+      </div>
+      <img class="login-illustration" src="img/login/supply-chain.svg" width="640" height="258"
+        alt="A factory, delivery truck and warehouse linked by the workflow from request to purchase order, delivery, AI-assisted invoice review and payment." />
+      <ul class="login-benefits">
+        <li><i class="ti ti-files" aria-hidden="true"></i>Requests, RFQs and purchase orders in one place</li>
+        <li><i class="ti ti-sparkles" aria-hidden="true"></i>AI reads quotes and invoices and checks every figure</li>
+        <li><i class="ti ti-user-check" aria-hidden="true"></i>Routine work automated, every decision stays with your team</li>
+      </ul>
+    </div>
+  </section>
+  <div class="login-workspace">
+    <div class="login-card">
+      <h1>Sign in to ProcureOS</h1>
+      <p>Access your company’s workspace.</p>
+      <form id="loginForm">
+        <label for="loginEmail">Email</label>
+        <input id="loginEmail" name="email" type="email" autocomplete="username" required />
+        <label for="loginPassword">Password</label>
+        <div class="login-password">
+          <input id="loginPassword" name="password" type="password" autocomplete="current-password" required />
+          <button type="button" id="loginPasswordToggle" aria-controls="loginPassword" aria-label="Show password" title="Show password"><i class="ti ti-eye" aria-hidden="true"></i></button>
+        </div>
+        <div class="login-error" id="loginError" role="alert"></div>
+        <button type="submit" id="loginButton">Sign in</button>
+      </form>
+    </div>
+  </div>
+</div>
+
+<div id="app">
+
+  <a class="skip-link" href="#appContent">Skip to the content</a>
+  <div class="nav-backdrop" id="navBackdrop" aria-hidden="true"></div>
+
+    <header class="topbar">
+      <button type="button" class="icon-btn menu-btn" id="menuBtn" title="Menu" aria-label="Open the menu" aria-expanded="false" aria-controls="sidebar"><i class="ti ti-menu-2" aria-hidden="true"></i></button>
+
+  <a class="brand shell-brand" href="#/dashboard" aria-label="ProcureOS dashboard"><span class="brandmark" aria-hidden="true"><i></i><i></i><i></i></span><span class="wordmark">Procure<span>OS</span></span></a>
+      <!-- Company, place and data freshness, in one line. Everything here comes from the API; a role that may not read
+           the master data sees the company only, never a made-up figure. -->
+      <div class="topbar-context" id="topbarContext">
+        <span class="topbar-company" id="companyName" title="Company"></span>
+        <span class="topbar-setup" id="companySetupBadge" title="Purchasing opens at go-live. Setup transactions are archived at cutover." hidden>Setup</span>
+        <a class="topbar-place" id="topbarPlace" href="#/locations" hidden></a>
+        <span class="topbar-sync" id="topbarSync" hidden></span>
+      </div>
+
+      <button type="button" class="btn btn-sm cx-ask" id="askBtn" aria-label="Ask ProcureOS" title="Ask ProcureOS (Ctrl+K)" aria-expanded="false" aria-controls="floatingPanel" aria-keyshortcuts="Control+K Meta+K">
+        <i class="ti ti-sparkles" aria-hidden="true"></i><span>Ask ProcureOS</span>
+        <span class="ask-hint" aria-hidden="true">Ask or type a document number…</span><kbd aria-hidden="true">Ctrl+K</kbd>
+      </button>
+
+      <div class="topbar-actions">
+        <button type="button" class="icon-btn topbar-quiet" id="focusModeToggle" title="Focus mode" aria-label="Focus mode"><i class="ti ti-focus-2" aria-hidden="true"></i></button>
+        <button type="button" class="icon-btn topbar-quiet" id="trailBellBtn" title="Agent trail" aria-label="Agent trail">
+          <i class="ti ti-history" aria-hidden="true"></i>
+          <span class="dot" id="trailDot" style="display:none;"></span>
+        </button>
+        <div class="notif-anchor">
+          <button type="button" class="icon-btn" id="notificationBellBtn" title="Notifications" aria-label="Notifications" aria-expanded="false" aria-controls="notifDropdown">
+            <i class="ti ti-bell" aria-hidden="true"></i>
+            <span class="notification-count" id="notificationDot" aria-hidden="true" hidden></span>
+          </button>
+          <div class="notif-dropdown" id="notifDropdown"></div>
+        </div>
+        <div class="user-badge">
+          <button type="button" class="user-menu-btn" id="userMenuBtn" aria-expanded="false" aria-controls="userMenuPop" title="Your account">
+            <span class="avatar-circle" aria-hidden="true">…</span>
+            <span class="meta"><span class="who">&nbsp;</span><span class="role">&nbsp;</span></span>
+            <i class="ti ti-chevron-down chev" aria-hidden="true"></i>
+          </button>
+          <div class="user-menu-pop" id="userMenuPop" role="menu" aria-label="Your account">
+            <div class="user-menu-head"><span class="menu-name" id="userMenuName">&nbsp;</span><span class="sub" id="userMenuRole">&nbsp;</span></div>
+            <div class="work-view-options" id="workViewOptions" role="group" aria-label="Work view" hidden></div>
+            <a class="user-menu-item" role="menuitem" href="#/settings" id="settingsBtn"><i class="ti ti-settings" aria-hidden="true"></i>My settings</a>
+            <a class="user-menu-item" role="menuitem" href="#/help"><i class="ti ti-help" aria-hidden="true"></i>Help</a>
+            <button type="button" class="user-menu-item" role="menuitem" id="themeBtn"></button>
+            <a class="user-menu-item" role="menuitem" id="adminLink" href="#/configuration" style="display:none;"><i class="ti ti-settings" aria-hidden="true"></i>Configuration</a>
+            <div class="user-menu-sep"></div>
+            <button type="button" class="user-menu-item" role="menuitem" id="signOutBtn"><i class="ti ti-logout" aria-hidden="true"></i>Sign out</button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+  <section id="setupNotice" class="setup-notice" aria-label="Company onboarding status" hidden>
+    <i class="ti ti-list-check setup-notice-icon" aria-hidden="true"></i>
+    <div class="setup-notice-copy">
+      <p data-setup-message role="status"></p>
+      <ul data-setup-checklist aria-label="Readiness summary" hidden></ul>
+    </div>
+    <a class="btn btn-sm" href="#/company-setup" data-setup-continue hidden>Continue onboarding</a>
+  </section>
+
+  <nav class="sidebar" id="sidebar" aria-label="Main menu">
+      <div class="nav-list" id="navList">
+      <div class="nav-group" id="navGroups"></div>
+      <!-- Permission grants for the existing screens used by the work-area tabs. -->
+      <template id="navCatalog">
+        <span data-route="trail" data-needs="audit.view request.approve po.approve invoice.approve payment.approve"></span>
+        <span data-route="plan-tracker" data-needs="mrp.run mrp.release demand.import material.manage rfq.create po.create request.approve po.approve"></span>
+        <span data-route="mrp" data-needs="mrp.run"></span>
+        <span data-route="demand" data-needs="demand.import"></span>
+        <span data-route="store-check" data-needs="material.manage"></span>
+        <span data-route="shortages" data-needs="stock.view"></span>
+        <span data-route="material-requests" data-needs="material.manage"></span>
+        <span data-route="inventory" data-needs="stock.view replenishment.run"></span>
+        <span data-route="receiving" data-needs="grn.create po.create grn.inspect"></span>
+        <span data-route="returns" data-needs="grn.create stock.quality grn.inspect"></span>
+        <span data-route="receive-without-order" data-needs="grn.create grn.unordered_approve po.create"></span>
+        <span data-route="requisitions" data-needs="request.view request.view_own request.create"></span>
+        <span data-route="rfqs" data-needs="rfq.create rfq.send po.approve"></span>
+        <span data-route="purchase-orders" data-needs="po.create po.approve po.send grn.create invoice.view"></span>
+        <span data-route="contracts" data-needs="contract.manage contract.activate"></span>
+        <span data-route="exceptions" data-needs="po.create grn.create grn.unordered_approve invoice.match invoice.approve payment.approve request.approve audit.view"></span>
+        <span data-route="control-tower" data-needs="po.approve payment.approve request.approve po.create payment.propose audit.view"></span>
+        <span data-route="invoices" data-needs="invoice.view invoice.book invoice.match invoice.approve"></span>
+        <span data-route="payments" data-needs="payment.view payment.propose payment.approve"></span>
+        <span data-route="finance-suppliers" data-needs="supplier.verify_docs supplier.verify_bank"></span>
+        <span data-route="reconciliation" data-needs="invoice.view payment.view"></span>
+        <span data-route="close" data-needs="budget.manage payment.view price.view gst.reconcile"></span>
+        <span data-route="items" data-needs="master.view"></span>
+        <span data-route="boms" data-needs="master.view"></span>
+        <span data-route="vendors" data-needs="supplier.view supplier.propose supplier.documents supplier.activate supplier.verify_bank"></span>
+        <span data-route="locations" data-needs="master.view"></span>
+        <span data-route="erp" data-needs="admin.erp"></span>
+        <span data-route="configuration-company" data-needs="admin.users admin.rules admin.settings audit.view"></span>
+        <span data-route="configuration-people" data-needs="admin.users"></span>
+        <span data-route="configuration-approvals" data-needs="admin.rules"></span>
+        <span data-route="configuration-buying" data-needs="admin.rules"></span>
+        <span data-route="configuration-ai-models" data-needs="admin.settings"></span>
+        <span data-route="configuration-email" data-needs="admin.settings"></span>
+        <span data-route="configuration-policies" data-needs="admin.settings"></span>
+        <span data-route="configuration-automation" data-needs="admin.settings audit.view"></span>
+        <span data-route="configuration-go-live" data-needs="admin.users admin.rules admin.settings audit.view company.cutover"></span>
+        <span data-route="audit-rule-decisions" data-needs="audit.view"></span>
+        <span data-route="audit-model-calls" data-needs="audit.view"></span>
+        <span data-route="audit-agent-runs" data-needs="audit.view"></span>
+        <span data-route="procurement-overview" data-needs="request.approve po.approve"></span>
+        <span data-route="report-spend" data-needs="reports.view"></span>
+        <span data-route="report-savings" data-needs="reports.view"></span>
+        <span data-route="report-supplier-performance" data-needs="reports.view"></span>
+        <span data-route="report-cycle-times" data-needs="reports.view"></span>
+      </template>
+      <div class="nav-foot" id="navFoot">
+        <a class="nav-item" data-route="emails" href="#/emails" title="Emails"><i class="ti ti-mail" aria-hidden="true"></i><span>Emails</span></a>
+      </div>
+    </div>
+  </nav>
+
+  <div class="main">
+
+    <div class="page">
+      <nav id="workTabs" class="suite-crumbs" aria-label="Breadcrumb" hidden></nav>
+      <p id="setupActionNote" class="help setup-action-note" hidden>Available after go-live</p>
+      <main id="appContent" tabindex="-1"></main>
+    </div>
+  </div>
+
+</div>
+
+<!-- Focus Mode: full-screen, assistant-only "Living Report" view.
+     Entered via the top-bar toggle, exited ONLY via Escape — no button
+     inside it, deliberately, so there's nothing to look at but the report. -->
+<div class="focus-mode-overlay" id="focusMode" role="dialog" aria-modal="true" aria-label="Focus mode" inert aria-hidden="true">
+  <div class="fm-ambient" id="fmAmbient"></div>
+  <div class="fm-pulse-rail" id="fmPulseRail"></div>
+  <div class="fm-story" id="fmStory"></div>
+  <div class="fm-composer">
+    <input type="text" id="fmInput" placeholder="Ask or type a document number…" aria-label="Ask a question" autocomplete="off" />
+    <button type="button" class="fm-send-btn" id="fmSendBtn" aria-label="Send" title="Send"><i class="ti ti-arrow-right" aria-hidden="true"></i></button>
+  </div>
+  <div class="fm-hint">Press <span>Esc</span> for the full dashboard</div>
+
+  <!-- Chart detail modal: click any inline sparkline to open this. Escape
+       closes the modal first, then Focus Mode itself on a second press. -->
+  <div class="fm-chart-modal" id="fmChartModal">
+    <div class="fm-chart-modal-inner">
+      <div class="fm-chart-modal-header">
+        <span id="fmChartModalTitle">Chart</span>
+        <button type="button" class="fm-chart-modal-close" id="fmChartModalClose" aria-label="Close the chart"><i class="ti ti-x" aria-hidden="true"></i></button>
+      </div>
+      <div class="fm-chart-modal-body">
+        <canvas id="fmChartModalCanvas"></canvas>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Agent Trail drawer (promoted from thin sidebar strip) -->
+<div class="drawer-overlay" id="drawerOverlay"></div>
+<div class="trail-drawer" id="trailDrawer" role="dialog" aria-label="Agent trail" inert aria-hidden="true">
+  <div class="drawer-header">
+    <h2>Agent Trail</h2>
+    <button type="button" class="drawer-close" id="trailDrawerClose" aria-label="Close the agent trail"><i class="ti ti-x" aria-hidden="true"></i></button>
+  </div>
+  <div class="trail-list" id="drawerTrailList"></div>
+  <div class="drawer-footer">
+    <button type="button" class="btn btn-sm" id="exportTrailBtn">Export log</button>
+    <a class="btn btn-sm btn-primary" href="#/trail" id="fullHistoryBtn" style="text-decoration:none;text-align:center;">Full history</a>
+  </div>
+</div>
+
+<!-- The panel and the legacy Assistant page share the same conversation. -->
+<div class="floating-panel" id="floatingPanel" role="dialog" aria-labelledby="floatingTitle">
+  <div class="floating-panel-header">
+    <div class="floating-panel-title">
+      <i class="ti ti-sparkles" aria-hidden="true"></i>
+      <div><span class="name" id="floatingTitle">Assistant</span>
+        <p>Answers from your records</p></div>
+    </div>
+    <span class="floating-context muted" id="floatingContext" hidden></span>
+    <button type="button" class="drawer-close" id="floatingPanelClose" aria-label="Close the assistant"><i class="ti ti-x" aria-hidden="true"></i></button>
+  </div>
+  <div class="floating-panel-body" id="floatingPanelBody"></div>
+  <div class="floating-panel-composer">
+    <input type="text" id="floatingInput" placeholder="Ask or type a document number…" aria-label="Ask the assistant" autocomplete="off" />
+    <button type="button" class="btn btn-primary" id="floatingSendBtn" aria-label="Send" title="Send">Ask</button>
+  </div>
+  <p class="assistant-permissions">Answers use the records your role may see.</p>
+</div>
+
+<script src="js/auth.js"></script>
+<script src="js/dev-switch.js"></script><!-- development only: the super admin's switcher; remove before release -->
+<script src="js/mobile-nav.js"></script>
+<script src="js/nav.js"></script>
+<script src="js/api.js"></script>
+<script src="js/labels.js"></script>
+<script src="js/badges.js"></script>
+<script src="js/flow-strip.js"></script>
+<script src="js/export-list.js"></script>
+<script src="js/why.js"></script>
+<script src="js/ui-kit.js"></script>
+<script src="js/decision-trail.js"></script>
+<script src="js/activity.js"></script>
+<script src="js/interactive-elements.js"></script>
+<script src="js/state.js"></script>
+<script src="js/trail.js"></script>
+<script src="js/trail-drawer.js"></script>
+<script src="js/assistant.js"></script>
+<script src="js/floating-assistant.js"></script>
+<script src="js/focus-mode.js"></script>
+<script src="js/notifications.js"></script>
+<script src="js/role-dashboards.js"></script>
+<script src="js/charts.js"></script>
+<script src="js/views/dashboard.js"></script>
+<script src="js/views/home-board.js"></script>
+<script src="js/views/board-charts.js"></script>
+<script src="js/views/workspace.js"></script>
+<script src="js/approvals-feed.js"></script>
+<script src="js/views/decisions.js"></script>
+<script src="js/views/approvals-inbox.js"></script>
+<script src="js/views/decision-page.js"></script>
+<script src="js/views/control-tower.js"></script>
+<script src="js/views/exceptions.js"></script>
+<script src="js/views/supplier-messages.js"></script>
+<script src="js/message-thread.js"></script>
+<script src="js/doc-timeline.js"></script>
+<script src="js/views/ops-kit.js"></script>
+<script src="js/views/fin-kit.js"></script>
+<script src="js/quote-sources.js"></script>
+<script src="js/views/tracker-tab.js"></script>
+<script src="js/views/rfqs.js"></script>
+<script src="js/views/requisition-tabs.js"></script>
+<script src="js/views/requisitions.js"></script>
+<script src="js/views/vendors.js"></script>
+<script src="js/views/supplier-checks.js"></script>
+<script src="js/views/inventory.js"></script>
+<script src="js/views/material-requests.js"></script>
+<script src="js/views/erp.js"></script>
+<script src="js/views/master-bulk.js"></script>
+<script src="js/views/mrp.js"></script>
+<script src="js/views/plan-tracker.js"></script>
+<script src="js/views/item-cost-recipe.js"></script>
+<script src="js/views/items.js"></script>
+<script src="js/views/boms.js"></script>
+<script src="js/views/locations.js"></script>
+<script src="js/views/demand.js"></script>
+<script src="js/views/store-check.js"></script>
+<script src="js/views/shortages.js"></script>
+<script src="js/views/receiving.js"></script>
+<script src="js/views/returns.js"></script>
+<script src="js/views/services.js"></script>
+<script src="js/views/unordered.js"></script>
+<script src="js/views/invoices.js"></script>
+<script src="js/views/po-delivery-view.js"></script>
+<script src="js/views/po-small-price.js"></script>
+<script src="js/views/purchase-orders.js"></script>
+<script src="js/views/statement-columns.js"></script>
+<script src="js/views/payments.js"></script>
+<script src="js/views/finance-payments.js"></script>
+<script src="js/views/supplier-invite.js"></script>
+<script src="js/views/finance-suppliers.js"></script>
+<script src="js/views/reconciliation.js"></script>
+<script src="js/views/close.js"></script>
+<script src="js/views/contracts.js"></script>
+<script src="js/views/assistant-page.js"></script>
+<script src="js/views/trail-page.js"></script>
+<script src="js/views/guide-me.js"></script>
+<script src="js/views/settings-page.js"></script>
+<script src="js/views/configuration-shared.js"></script>
+<script src="js/views/configuration-company.js"></script>
+<script src="js/views/configuration-people.js"></script>
+<script src="js/views/configuration-policies.js"></script>
+<script src="js/views/configuration-ai-models.js"></script>
+<script src="js/views/setup.js"></script>
+<script src="js/views/company-setup.js"></script>
+<script src="js/views/notification-history.js"></script>
+<script src="js/inbox.js"></script>
+<script src="js/views/emails.js"></script>
+<script src="js/views/track.js"></script>
+<script src="js/views/observation.js"></script>
+<script src="js/views/reports.js"></script>
+<script src="js/views/work-recommendations.js"></script>
+<script src="js/router.js"></script>
+<script src="js/views/config-rule-form.js"></script>
+<script src="js/views/config-approvals.js"></script>
+<script src="js/views/config-buying.js"></script>
+<script src="js/views/config-automation.js"></script>
+<script src="js/views/audit-list.js"></script>
+<script src="js/views/audit-rule-decisions.js"></script>
+<script src="js/views/audit-model-calls.js"></script>
+<script src="js/views/audit-agent-runs.js"></script>
+<!-- These bundles register their views when present. The shell and workspace can run on their own. -->
+<script src="js/views/manager-kit.js"></script>
+<script src="js/views/manager-budgets.js"></script>
+<script src="js/views/manager-reports.js"></script>
+<script src="js/views/monthly-review.js"></script>
+<script src="js/views/dash-ops.js"></script>
+<script src="js/views/dash-buy.js"></script>
+<script src="js/views/dash-money.js"></script>
+<script src="js/views/procurement-overview.js"></script>
+<script src="js/views/automated-report.js"></script>
+<script src="js/a11y.js"></script>
+<script src="js/app.js"></script>
+<script src="js/dash-kit.js"></script>
+<script src="js/autopilot-ui.js"></script>
+</body>
+</html>

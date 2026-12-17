@@ -1,0 +1,101 @@
+/**
+ * Assistant: ask where something stands, or say what is needed in plain words.
+ *
+ * A13a kit: .page-header/.page-actions, .card, .callout, .chip, .pill, UI.callout/UI.pill/UI.emptyState. The thread and
+ * its rendering stay in ui/js/assistant.js and the shared Conversation state; every answer comes from the tools the
+ * assistant may call, and the records it read are the links in the answer. It never sets a price, a ranking or a
+ * quantity, so this page has no figure of its own and no confidence percentage.
+ */
+const AssistantPageView = {
+  unsubscribe: null,
+  unsubscribeTrail: null,
+
+  async render(container) {
+    container.innerHTML = `
+      <div class="page-header page-header-row">
+        <div>
+          <h1>Assistant</h1>
+        </div>
+        <div class="page-actions">
+          <span class="pill pill-info" id="statusPill" role="status"><span class="dot" aria-hidden="true"></span>Assistant ready</span>
+        </div>
+      </div>
+      <div class="assistant-page">
+        <div class="card assistant-conversation">
+          <div class="card-body">
+            <div class="chat-thread" id="assistantThread" aria-label="Conversation"></div>
+            <div id="assistantPrompts"></div>
+            <div class="chat-composer">
+              <input type="text" id="assistantInput" placeholder="Ask or type a document number…" autocomplete="off" aria-label="Ask the assistant">
+              <button type="button" class="btn btn-primary" id="assistantSendBtn" aria-label="Send">Ask</button>
+            </div>
+            <p class="assistant-permissions">Answers use the records your role may see.</p>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">Agent trail</h2>
+            </div>
+            <div class="card-actions"><a class="btn btn-sm" id="openTrailBtn" href="#/trail"><i class="ti ti-history" aria-hidden="true"></i>Open agent trail</a></div>
+          </div>
+          <div class="card-body"><div class="trail-list" id="miniTrailList"></div></div>
+        </div>
+      </div>`;
+
+    const thread = document.getElementById("assistantThread");
+    const input = document.getElementById("assistantInput");
+    const sendBtn = document.getElementById("assistantSendBtn");
+    const statusPill = document.getElementById("statusPill");
+    const prompts = document.getElementById("assistantPrompts");
+    const miniTrail = document.getElementById("miniTrailList");
+
+    const prefill = Prefill.consume();
+    if (prefill) input.value = prefill;
+
+    const submit = () => {
+      const text = input.value.trim();
+      if (!text || sendBtn.disabled) return;
+      input.value = "";
+      sendBtn.disabled = true;
+      Conversation.send(text);
+    };
+    sendBtn.addEventListener("click", submit);
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) submit(); });
+    input.focus();
+
+    Assistant.renderThread(thread, Conversation.messages);
+    Assistant.renderStarterQuestions(prompts, Conversation.messages, input, submit);
+    sendBtn.disabled = Boolean(Conversation.messages.at(-1)?.pending);
+
+    this.unsubscribe = Conversation.subscribe((messages, category) => {
+      Assistant.renderThread(thread, messages);
+      statusPill.innerHTML = `<span class="dot" aria-hidden="true"></span>${Assistant.statusLabel(category)}`;
+      sendBtn.disabled = Boolean(messages.at(-1)?.pending);
+      if (messages.some((message) => message.role === "user")) prompts.replaceChildren();
+    });
+
+    const renderMiniTrail = () => {
+      miniTrail.innerHTML = "";
+      if (!Trail.recent.length) {
+        miniTrail.innerHTML = UI.emptyState({
+          title: "No agent activity yet",
+          text: "This card shows only this conversation. Every agent's steps, runs and recommendations in the company are on the agent trail.",
+          compact: true,
+          icon: "ti-route",
+        });
+        return;
+      }
+      Trail.recent.slice(0, 6).forEach((evt, i) => {
+        miniTrail.appendChild(Trail.renderEntry(evt, { isNew: i === 0 }));
+      });
+    };
+    renderMiniTrail();
+    this.unsubscribeTrail = Trail.subscribe(renderMiniTrail);
+  },
+
+  unmount() {
+    if (this.unsubscribe) this.unsubscribe();
+    if (this.unsubscribeTrail) this.unsubscribeTrail();
+  },
+};

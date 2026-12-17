@@ -1,0 +1,229 @@
+kind,column,alias
+*,item_code,Material
+*,item_code,Material No
+*,item_code,Material code
+*,item_code,Material ID
+*,item_code,SKU
+*,item_code,Part number
+*,item_code,Item ID
+*,item_code,Item number
+*,item_code,Product ID
+*,product_code,Material
+*,product_code,Material No
+*,product_code,Material code
+*,product_code,Item code
+*,product_code,SKU
+*,product_code,Part number
+*,product_code,Finished product
+*,product_code,Finished material
+*,product_code,Product ID
+*,qty,Quantity
+*,qty,Quantity required
+*,qty,Required quantity
+*,qty,Req qty
+*,qty,Order Qty
+*,qty,Order Quantity
+*,qty,Planned Qty
+*,qty,Demand Quantity
+*,qty,Requirement Quantity
+*,need_by,Due date
+*,need_by,Need by
+*,need_by,Finish date
+*,need_by,Basic Finish Date
+*,need_by,Requested Delivery Date
+*,need_by,Required Date
+*,need_by,Requirement Date
+*,need_by,Delivery Date
+*,need_date,Due date
+*,need_date,Need by
+*,need_date,Finish date
+*,need_date,Basic Finish Date
+*,need_date,Requested Delivery Date
+*,need_date,Required Date
+*,need_date,Requirement Date
+*,need_date,Delivery Date
+*,location_code,Plant
+*,location_code,Plant code
+*,location_code,Site
+*,location_code,Site code
+*,location_code,Storage Location
+*,location_code,Store code
+*,location_code,Warehouse
+*,unit,UOM
+*,unit,Base Unit
+*,unit,Base Unit of Measure
+*,unit,Unit of Measure
+*,unit,Order Unit
+*,order_no,Order
+*,order_no,Production Order
+*,order_no,Production Order No
+*,order_no,Production Order ID
+*,order_no,Manufacturing Order
+*,order_no,Sales Order
+*,order_no,Sales Order No
+*,line_no,Line
+*,line_no,Line Item
+*,line_no,Item Line
+*,line_no,Line ID
+*,line_no,Line Number
+*,line_no,Row Number
+*,plan_no,Plan
+*,plan_no,Plan ID
+*,plan_no,Planning Run
+*,plan_no,MRP Run
+*,plan_no,Plan Reference
+*,department_code,Department
+*,department_code,Dept
+*,department_code,Dept code
+*,supplier_code,Supplier
+*,supplier_code,Vendor
+*,supplier_code,Vendor code
+*,supplier_code,Vendor ID
+*,supplier_code,Vendor Number
+*,valid_from,Validity Start
+*,valid_from,Valid From Date
+*,valid_from,Start of Validity
+*,valid_to,Validity End
+*,valid_to,Valid To Date
+*,valid_to,End of Validity
+*,effective_from,Effective Date
+*,effective_from,Valid From
+*,effective_from,Validity Start
+*,effective_to,Valid To
+*,effective_to,Validity End
+*,status,Document Status
+*,status,Order Status
+*,status,System Status
+*,period,Planning Month
+*,period,Plan Month
+*,as_of,Stock Date
+*,as_of,Balance Date
+*,base_uom,UOM
+*,base_uom,Base Unit
+*,base_uom,Base Unit of Measure
+*,base_uom,Unit of Measure
+*,uom,Unit
+*,uom,Unit of Measure
+*,uom,Base Unit
+*,uom,Order Unit
+*,hsn_sac,HSN
+*,hsn_sac,HSN Code
+*,hsn_sac,SAC Code
+*,hsn_sac,HSN SAC Code
+production_order_line,item_code,Component
+production_order_line,item_code,Component Material
+production_order_line,item_code,Component Code
+erp_pr,pr_no,Purchase Requisition
+erp_pr,pr_no,Purchase Requisition Number
+erp_pr,pr_no,Requisition
+erp_pr,pr_no,Requisition Number
+erp_pr,pr_no,PR Number
+sales_order,customer,Sold-to Party
+sales_order,customer,Customer Name
+sales_order,customer,Sold To
+sales_order,order_no,Sales Document
+mrp_result,basis,Netting Basis
+mrp_result,basis,Planning Basis
+joiner_kit,kit,Kit Code
+joiner_kit,kit,Kit Name
+joiner_kit,kit,Kit ID
+joiner_plan,kit,Kit Code
+joiner_plan,kit,Kit Name
+joiner_plan,kit,Kit ID
+joiner_plan,department,Dept
+joiner_plan,department,Department Code
+joiner_plan,count,Headcount
+joiner_plan,count,Joiners
+joiner_plan,count,Joiner Count
+joiner_plan,start_date,Joining Date
+joiner_plan,start_date,Start On
+goods_receipt,erp_receipt_no,Material Document
+goods_receipt,erp_receipt_no,Goods Receipt
+goods_receipt,erp_receipt_no,Goods Receipt Number
+goods_receipt,erp_receipt_no,Receipt ID
+goods_receipt,erp_receipt_no,Receipt Number
+goods_receipt,erp_receipt_no,GRN Number
+goods_receipt,erp_line,Material Document Item
+goods_receipt,erp_line,Receipt Line
+goods_receipt,erp_line,Receipt Item
+goods_receipt,erp_line,GRN Line
+goods_receipt,po_no,PO
+goods_receipt,po_no,Purchase Order
+goods_receipt,po_no,Purchase Order Number
+goods_receipt,po_line_no,Purchase Order Item
+goods_receipt,po_line_no,PO Item
+goods_receipt,po_line_no,PO Line
+goods_receipt,received_on,Posting Date
+goods_receipt,received_on,Receipt Date
+goods_receipt,received_on,Goods Receipt Date
+goods_receipt,qty_received,Received Qty
+goods_receipt,qty_received,Quantity Received
+goods_receipt,qty_received,Receipt Quantity
+goods_receipt,qty_received,Quantity
+goods_receipt,qty_rejected,Rejected Quantity
+goods_receipt,qty_rejected,Rejected Qty
+goods_receipt,challan,Delivery Challan
+goods_receipt,challan,Delivery Note
+goods_receipt,received_by,Entered By
+goods_receipt,received_by,Receiver
+goods_receipt,serials,Serial Numbers
+goods_receipt,reverses,Reversal Of
+goods_receipt,reverses,Reversed Receipt
+masters:item,code,Material
+masters:item,code,Material No
+masters:item,code,Material code
+masters:item,code,Item code
+masters:item,code,SKU
+masters:item,code,Part number
+masters:item,name,Material Description
+masters:item,name,Item Description
+masters:item,name,Description
+masters:item,description,Material Description
+masters:item,category_code,Material Group
+masters:item,category_code,Item Category
+masters:item,default_lead_days,Planned Delivery Time
+masters:item,default_lead_days,Lead Time
+masters:item,moq,Minimum Order Quantity
+masters:supplier,code,Vendor
+masters:supplier,code,Vendor Code
+masters:supplier,code,Vendor ID
+masters:supplier,code,Supplier Code
+masters:supplier,code,Supplier Number
+masters:supplier,legal_name,Vendor Name
+masters:supplier,legal_name,Supplier Name
+masters:supplier,legal_name,Registered Name
+masters:location,code,Plant
+masters:location,code,Plant Code
+masters:location,code,Location Code
+masters:location,code,Site
+masters:location,code,Warehouse Code
+masters:location,name,Plant Name
+masters:location,name,Site Name
+masters:location,name,Location Name
+masters:contract,code,Contract Number
+masters:contract,code,Contract ID
+masters:contract,code,Agreement Number
+masters:contract,code,Outline Agreement
+masters:price_record,price,Unit Price
+masters:price_record,price,Net Price
+masters:price_record,price,Rate
+masters:stock_opening,qty,Opening Balance
+masters:stock_opening,qty,Opening Quantity
+masters:stock_opening,qty,Stock Quantity
+masters:stock_opening,unit_cost,Unit Price
+masters:stock_opening,unit_cost,Valuation Price
+masters:bom,parent_item_code,Parent
+masters:bom,parent_item_code,Parent Material
+masters:bom,parent_item_code,Assembly Material
+masters:bom,parent_item_code,Header Material
+masters:bom,parent_item_code,Material
+masters:bom,parent_item_code,Material No
+masters:bom,component_item_code,Component
+masters:bom,component_item_code,Component Material
+masters:bom,component_item_code,Component Code
+masters:bom,component_item_code,BOM Component
+masters:bom,qty_per,Component Quantity
+masters:bom,qty_per,Quantity
+masters:bom,qty_per,Qty
+masters:bom,line_no,BOM Item
+masters:bom,line_no,BOM Line

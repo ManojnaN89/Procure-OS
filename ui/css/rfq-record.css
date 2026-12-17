@@ -1,0 +1,122 @@
+/* The RFQ record page (its header and trail are the shared ones in standards.css): the quote grid (entering a quote and checking one read from email),
+   Suppliers asked and the add-supplier picker. Loaded by js/views/rfq-quotes.js after rfq-compare.css. */
+
+/* ---- The quote grid: one row per item, fixed columns so every field lines up from 1366 to 1920 px ---- */
+.rfq-grid-wrap { overflow-x: auto; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); }
+.rfq-grid { inline-size: 100%; min-inline-size: 880px; border-collapse: collapse; table-layout: fixed; font-size: var(--text-sm); }
+.rfq-grid col.c-item { inline-size: auto; }
+.rfq-grid col.c-qty { inline-size: 150px; }
+.rfq-grid col.c-price { inline-size: 130px; }
+.rfq-grid col.c-disc, .rfq-grid col.c-gst { inline-size: 96px; }
+.rfq-grid col.c-date { inline-size: 168px; }
+.rfq-grid col.c-total { inline-size: 136px; }
+.rfq-grid :is(th, td) { padding: var(--space-2) var(--space-3); text-align: start; vertical-align: top; border-block-end: 1px solid var(--color-border); }
+.rfq-grid tbody tr:last-child > * { border-block-end: 0; }
+.rfq-grid thead th { background: var(--color-surface-muted); color: var(--color-text-secondary); font-size: var(--text-xs); font-weight: 600; white-space: nowrap; }
+.rfq-grid .num { text-align: end; }
+.rfq-grid .rfq-grid-item { font-weight: 500; color: var(--color-text); padding-block-start: 14px; }
+.rfq-grid .rfq-grid-item small { display: block; margin-block-start: 2px; color: var(--color-text-muted); font-weight: 400; font-size: var(--text-xs); }
+.page .rfq-grid input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]) { box-sizing: border-box; inline-size: 100%; min-block-size: 34px; padding: 5px 8px; font: inherit; font-variant-numeric: tabular-nums;
+  border: 1px solid var(--color-input-border); border-radius: var(--radius-sm); background: var(--color-surface); color: var(--color-text); }
+.page .rfq-grid input[type="number"]:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]) { text-align: end; }
+.page .rfq-grid input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]):focus-visible { outline: 2px solid var(--color-focus); outline-offset: 0; border-color: var(--color-primary); }
+.page .rfq-grid input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"])[aria-invalid="true"] { border-color: var(--color-danger); }
+.rfq-grid .field-error { display: block; margin-block-start: 2px; font-size: var(--text-xs); text-align: start; }
+.rfq-with-unit { display: flex; align-items: center; gap: 6px; }
+.rfq-with-unit span { color: var(--color-text-muted); font-size: var(--text-xs); min-inline-size: 28px; }
+.rfq-qty-fixed { display: inline-block; padding-block-start: 6px; font-variant-numeric: tabular-nums; }
+.rfq-grid .rfq-delivery-offset, .rfq-grid-date small { display: block; margin-block-start: 2px; color: var(--color-text-muted); font-size: var(--text-xs); }
+.rfq-grid .rfq-grid-total { padding-block-start: 14px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* A value read from an email: tinted until checked; one the buyer changed is marked, with what was read under it */
+.page .rfq-grid.is-draft input[data-read]:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]):not(.is-edited) { background: var(--color-warning-soft); border-color: color-mix(in srgb, var(--color-warning) 35%, var(--color-input-border)); }
+.page .rfq-grid.is-draft input.is-edited:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]) { border-color: var(--color-primary); box-shadow: inset 3px 0 0 var(--color-primary); }
+.rfq-was { display: block; margin-block-start: 2px; color: var(--color-text-muted); font-size: var(--text-xs); text-align: end; }
+.rfq-was:empty { display: none; }
+.rfq-read-mark { display: inline-block; inline-size: 18px; block-size: 8px; margin-inline-end: 6px; border-radius: 4px; vertical-align: 1px;
+  background: color-mix(in srgb, var(--color-warning) 45%, var(--color-warning-soft)); }
+
+/* Totals beside the grid */
+.rfq-totals { display: grid; gap: 4px; margin: 0; min-inline-size: 280px; font-size: var(--text-sm); }
+.rfq-totals > div { display: flex; justify-content: space-between; gap: var(--space-4); }
+.rfq-totals dt { color: var(--color-text-secondary); }
+.rfq-totals dd { margin: 0; font-variant-numeric: tabular-nums; }
+.rfq-totals .is-total { margin-block-start: 4px; padding-block-start: 6px; border-block-start: 1px solid var(--color-border); font-weight: 650; }
+.rfq-totals .is-total dt { color: var(--color-text); }
+
+/* ---- Entering a quote ---- */
+.rfq-entry { margin-block-end: var(--space-4); }
+.rfq-entry-card { padding: var(--space-4); display: grid; gap: var(--space-4); }
+.rfq-entry-head { display: flex; align-items: baseline; gap: var(--space-3); }
+.rfq-entry-head h2 { margin: 0; font-size: var(--text-lg); font-weight: 650; }
+.rfq-entry-terms { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-3); align-items: end; }
+.rfq-entry-terms .field, .rfq-entry-charges .field { margin: 0; font-size: var(--text-sm); color: var(--color-text-secondary); }
+.rfq-entry-foot { display: flex; justify-content: space-between; gap: var(--space-6); align-items: flex-start; }
+.rfq-entry-charges { flex: 1 1 auto; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-3); max-inline-size: 760px; }
+.rfq-entry-foot .rfq-totals { flex: 0 0 300px; padding: var(--space-3); border-radius: var(--radius-md); background: var(--color-surface-muted); }
+.rfq-entry-actions { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-2); }
+.rfq-entry-actions .note-line { flex: 1 1 auto; margin: 0; color: var(--color-danger-text); }
+@media (width < 1200px) { .rfq-entry-terms, .rfq-entry-charges { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* ---- Replies read from email ---- */
+.rfq-replies { display: grid; gap: var(--space-3); margin-block-end: var(--space-4); }
+.rfq-replies .panel-title { margin: 0; }
+.rfq-replies-sub { margin: -6px 0 0; color: var(--color-text-muted); font-size: var(--text-sm); }
+.rfq-reply { display: grid; gap: var(--space-3); padding-block-start: var(--space-3); border-block-start: 1px solid var(--color-border); }
+.rfq-reply-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--space-1) var(--space-3); }
+.rfq-reply-head strong { font-size: var(--text-md); }
+.rfq-reply-meta { color: var(--color-text-muted); font-size: var(--text-sm); }
+.rfq-reply-legend { margin: 0; color: var(--color-text-secondary); font-size: var(--text-xs); }
+.rfq-reply-text { margin: 0; }
+.rfq-reply-foot { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--space-6); }
+.rfq-reply-terms { display: flex; flex-wrap: wrap; gap: var(--space-6); margin: 0; font-size: var(--text-sm); }
+.rfq-reply-terms div { display: flex; gap: var(--space-2); }
+.rfq-reply-terms dt { color: var(--color-text-muted); }
+.rfq-reply-terms dd { margin: 0; font-weight: 500; font-variant-numeric: tabular-nums; }
+.rfq-reply-notes { margin: 0; padding-inline-start: 18px; color: var(--color-text-secondary); font-size: var(--text-xs); }
+.rfq-reply-notes.is-problem { color: var(--color-danger-text); }
+.rfq-reply-actions { display: flex; align-items: center; gap: var(--space-2); }
+.rfq-tools-gap { flex: 1 1 auto; }
+.rfq-dismiss-reason { max-inline-size: 420px; }
+.rfq-reply .draftNote:empty { display: none; }
+.rfq-sender-warn { display: flex; align-items: center; gap: 6px; margin: 0; padding: 6px 10px; border-radius: var(--radius-sm);
+  background: var(--color-warning-soft); color: var(--color-warning-text); font-size: var(--text-sm); inline-size: fit-content; max-inline-size: 100%; }
+.rfq-sender-warn i { flex: 0 0 auto; }
+
+/* ---- Suppliers asked ---- */
+.rfq-asked-head { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--space-4); padding: var(--space-4) var(--space-4) var(--space-3); }
+.rfq-asked-head h2 { display: flex; align-items: center; gap: var(--space-2); margin: 0; font-size: var(--text-lg); font-weight: 650; }
+.rfq-asked-head p { margin: 4px 0 0; color: var(--color-text-muted); font-size: var(--text-sm); }
+.rfq-asked-tools { display: flex; gap: var(--space-2); flex: 0 0 auto; }
+.rfq-asked-table { padding: 0 var(--space-4) var(--space-4); }
+.rfq-asked-table td small { display: block; color: var(--color-text-muted); font-size: var(--text-xs); }
+.rfq-asked-name { font-weight: 500; }
+.rfq-asked-actions { display: inline-flex; gap: 2px; white-space: nowrap; }
+.rfq-asked-table td[data-column="quote"] { font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* ---- The add-supplier picker ---- */
+.rfq-picker { inline-size: min(560px, 94vw); }
+.rfq-picker .suite-confirm-body { display: grid; gap: var(--space-3); }
+.rfq-picker h2 { margin: 0; }
+.rfq-picker-search { display: flex; align-items: center; gap: var(--space-2); padding: 0 var(--space-3); border: 1px solid var(--color-input-border);
+  border-radius: var(--radius-sm); background: var(--color-surface); }
+.rfq-picker-search:focus-within { outline: 2px solid var(--color-focus); outline-offset: 0; }
+.rfq-picker-search i { color: var(--color-text-muted); }
+.rfq-picker-search input { flex: 1 1 auto; min-block-size: 36px; border: 0; outline: 0; background: transparent; font: inherit; color: var(--color-text); }
+.rfq-picker-list { max-block-size: 52vh; overflow-y: auto; display: grid; gap: var(--space-3); }
+.rfq-picker-group h3 { margin: 0 0 4px; font-size: var(--text-xs); font-weight: 600; color: var(--color-text-secondary); }
+.rfq-picker-group ul { list-style: none; margin: 0; padding: 0; border: 1px solid var(--color-border); border-radius: var(--radius-md); }
+.rfq-picker-row { position: relative; display: flex; align-items: center; gap: var(--space-3); padding: 8px var(--space-3); }
+.rfq-picker-row + .rfq-picker-row { border-block-start: 1px solid var(--color-border); }
+.rfq-picker-row:not(.is-off):hover { background: var(--color-hover); }
+.rfq-picker-row:has(input:checked) { background: var(--color-primary-soft); }
+.rfq-picker-row input { flex: 0 0 auto; margin: 0; accent-color: var(--color-primary); }
+.rfq-picker-row label { flex: 1 1 auto; display: grid; gap: 1px; cursor: pointer; min-inline-size: 0; }
+.rfq-picker-row label::after { content: ""; position: absolute; inset: 0; }
+.rfq-picker-row.is-off label { cursor: default; }
+.rfq-picker-row.is-off .rfq-picker-name { color: var(--color-text-muted); }
+.rfq-picker-name { font-weight: 500; }
+.rfq-picker-row small { color: var(--color-text-muted); font-size: var(--text-xs); }
+.rfq-picker-score { flex: 0 0 auto; min-inline-size: 44px; padding: 2px 8px; border-radius: var(--radius-pill); background: var(--color-surface-muted);
+  color: var(--color-text-secondary); font-size: var(--text-xs); font-weight: 600; text-align: center; font-variant-numeric: tabular-nums; }
+.rfq-picker-none { margin: 0; color: var(--color-text-muted); font-size: var(--text-sm); }

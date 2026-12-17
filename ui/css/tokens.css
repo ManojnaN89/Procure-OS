@@ -1,0 +1,279 @@
+/* Inter (SIL Open Font License, ui/vendor/inter), variable weight, served by this app so no font service is called. Geist Mono stays for codes. */
+@font-face { font-family: "Inter"; font-style: normal; font-weight: 100 900; font-display: swap; src: url("../vendor/inter/inter-latin-ext-wght-normal.woff2") format("woff2-variations"); unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF; }
+@font-face { font-family: "Inter"; font-style: normal; font-weight: 100 900; font-display: swap; src: url("../vendor/inter/inter-latin-wght-normal.woff2") format("woff2-variations"); unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD; }
+@font-face { font-family: "Geist Mono"; font-style: normal; font-weight: 400; font-display: swap; src: url("../vendor/geist/geist-mono-latin-400-normal.woff2") format("woff2"); }
+@font-face { font-family: "Geist Mono"; font-style: normal; font-weight: 500; font-display: swap; src: url("../vendor/geist/geist-mono-latin-500-normal.woff2") format("woff2"); }
+
+/* Design tokens: the one place for colour, type, spacing, radius and shadow. See docs/ui-guide.md.
+   A quiet working look: Inter, a light side menu, white cards with hairline borders on a cool slate workspace, 14 px
+   text (nothing under 12), one teal for commitments, four status tones, violet for AI content. Light and dark. */
+:root {
+  color-scheme: light;
+
+  /* ---------- Neutrals (cool slate) ---------- */
+  --c-white: #FFFFFF;
+  --c-gray-25: #F7F9FB;
+  --c-gray-50: #F4F6F8;
+  --c-gray-100: #EDF2F5;
+  --c-gray-200: #E3E8EE;
+  --c-gray-300: #CBD5DE;
+  --c-gray-400: #8293A0;
+  --c-gray-500: #516374;
+  --c-gray-600: #405363;
+  --c-gray-700: #263A49;
+  --c-gray-900: #182733;
+
+  /* ---------- Brand ---------- */
+  --c-brand: #0F6F6B;
+  --c-brand-hover: #095B57;
+  --c-brand-press: #074946;
+  --c-brand-soft: #E5F3F1;
+  --c-brand-text: #0B625E;
+
+  /* ---------- Roles of colour ---------- */
+  --color-bg: var(--c-gray-50);           /* the canvas behind cards */
+  --color-surface: var(--c-white);        /* cards, tables, the shell */
+  --color-surface-muted: #F7F9FB;         /* table headers, quiet blocks */
+  --color-surface-sunken: var(--c-gray-100);
+  --color-surface-raised: #FFFFFF;
+  --color-surface-panel: #FFFFFF;
+  --color-hover: #ECF3F6;
+  --color-selected: var(--color-primary-soft);
+  --color-selected-hover: #D8EEEB;
+  --color-border: var(--c-gray-200);
+  --color-border-strong: var(--c-gray-300);
+  --color-input-border: #798B99;           /* the edge of a field: 3:1 on white (WCAG 1.4.11) */
+  --color-placeholder: var(--c-gray-500);  /* 4.5:1 on white */
+  --color-text: var(--c-gray-900);
+  --color-text-secondary: var(--c-gray-600);
+  --color-text-muted: var(--c-gray-500);
+  --color-link: var(--c-brand-text);
+  --color-primary: var(--c-brand);
+  --color-primary-hover: var(--c-brand-hover);
+  --color-primary-press: var(--c-brand-press);
+  --color-primary-text: var(--c-brand-text);  /* brand-coloured text on a light or soft ground */
+  --color-primary-soft: var(--c-brand-soft);
+  --color-on-primary: #FFFFFF;
+  --color-focus: #0F6F6B;
+  --color-on-status: #FFFFFF;
+  --color-toast: #182733;
+  --color-toast-success: #0F5A31;
+  --color-toast-danger: #9B1C14;
+  --color-on-toast: #FFFFFF;
+  --color-toast-check: #79C69D;
+  --color-toast-alert: #F08A80;
+  --color-toast-link: #8FE0D6;
+  --color-chart-1: #0F6F6B;
+  --color-chart-2: #2F64A8;
+  --color-chart-3: #427244;
+  --color-chart-4: #9B6009;
+  --color-chart-5: #6C568E;
+  --color-chart-grid: var(--color-border);
+
+  --color-success: #1F7A44;  --color-success-soft: #E3F1E7;  --color-success-text: #1A6B3A;
+  --color-warning: #B26B00;  --color-warning-soft: #FAEED3;  --color-warning-text: #855000;
+  --color-danger: #B8322A;   --color-danger-soft: #FAE5E2;   --color-danger-text: #A1261E;
+  --color-info: #2F64A8;     --color-info-soft: #E4EDF8;     --color-info-text: #25508A;
+
+  /* ---------- Document status (one tone per state, used by every badge and pill) ---------- */
+  --status-draft-bg: #ECECE7;    --status-draft-fg: #405363;    --status-draft-dot: #7A8088;
+  --status-waiting-bg: #FAEED3;  --status-waiting-fg: #855000;  --status-waiting-dot: #B26B00;
+  --status-approved-bg: #E3F1E7; --status-approved-fg: #1A6B3A; --status-approved-dot: #1F7A44;
+  --status-sent-bg: #E4EDF8;     --status-sent-fg: #25508A;     --status-sent-dot: #2F64A8;
+  --status-received-bg: #E5F3F1; --status-received-fg: #0F6F6B; --status-received-dot: #0F6F6B;
+  --status-held-bg: #FBE9DC;     --status-held-fg: #93400F;     --status-held-dot: #C2571A;
+  --status-paid-bg: #1A6B3A;     --status-paid-fg: #FFFFFF;     --status-paid-dot: #FFFFFF;
+  --status-rejected-bg: #FAE5E2; --status-rejected-fg: #A1261E; --status-rejected-dot: #B8322A;
+
+  /* AI insights and recommendations */
+  --color-ai: #5B4BB7;
+  --color-ai-soft: #F6F4FE;
+  --color-ai-border: #DCD6F8;
+  --color-ai-text: #3F3296;
+  --color-ai-group: var(--color-surface);
+  --color-ai-group-border: var(--color-ai-border);
+  --color-ai-card: var(--color-ai-soft);
+
+  --kpi-teal-bg: #E8F4F2; --kpi-teal-fg: #2E5B58;
+  --kpi-amber-bg: #FBF1DC; --kpi-amber-fg: #6E4B00;
+  --kpi-blue-bg: #E7EEF9; --kpi-blue-fg: #24497A;
+  --kpi-red-bg: #FAE5E2; --kpi-red-fg: #8A2620;
+
+  /* ---------- Type: Inter, served locally ---------- */
+  --font-sans: "Inter", "Segoe UI", system-ui, sans-serif;
+  --font-features: "cv02", "cv03", "cv04", "cv11";
+  --font-code: "Geist Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+  --text-xs: 12px;
+  --text-sm: 12.5px;
+  --text-base: 14px;
+  --text-md: 14.5px;
+  --text-lg: 16px;
+  --text-xl: 20px;
+  --text-2xl: 22px;
+  --leading: 1.5;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  /* The named steps of the scale (DESIGN.md headline-xl down to label-sm) */
+  --type-h1: 28px;   --type-h1-line: 36px;
+  --type-h2: 18px;   --type-h2-line: 23px;
+  --type-h3: 14px; --type-h3-line: 20px;
+  --type-body: 14px; --type-body-line: 21px;
+  --type-small: 12.5px; --type-small-line: 18px;
+  --type-label: 12px; --type-label-line: 16px;
+
+  /* ---------- Spacing (4 px steps) ---------- */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 28px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+
+  /* ---------- Radius, shadow (crisp borders, not theatre) ---------- */
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 8px;
+  --radius-xl: 10px;
+  --radius-pill: 999px;
+  --shadow-sm: 0 1px 2px rgba(24, 39, 51, 0.07);
+  --shadow-md: 0 3px 10px rgba(24, 39, 51, 0.10);
+  --shadow-lg: 0 12px 24px -4px rgba(15, 23, 42, 0.12), 0 4px 6px -2px rgba(15, 23, 42, 0.04);
+  --ring: 0 0 0 3px rgba(15, 111, 107, 0.28);
+
+  /* ---------- Density ---------- */
+  --row-h: 40px;          /* every table row: one height, no density switch */
+  --th-h: 34px;
+  --panel-pad: 16px;
+  --decision-bar-h: 56px;
+
+  /* ---------- Shell ---------- */
+  --sidebar-w: 248px;
+  /* the side menu: light on light, dark on dark */
+  --sidebar-bg: #F8FAFC;
+  --sidebar-bg-hover: #EFF4F7;
+  --sidebar-bg-active: #E5F3F1;
+  --sidebar-border: var(--color-border);
+  --sidebar-fg: #405363;
+  --sidebar-fg-muted: #516374;
+  --sidebar-fg-strong: #182733;
+  --sidebar-accent: #0F6F6B;
+  --topbar-h: 64px;
+  --content-max: 1320px;
+  --trace-w: 380px;
+  --suite-panel-w: 540px;
+  --suite-receive-w: 760px;
+  --suite-scrim: rgba(24, 39, 51, 0.38);
+  --scrim-soft: rgba(24, 39, 51, 0.35);
+  --scrim-dialog: rgba(24, 39, 51, 0.48);
+
+  /* ---------- Older names, kept so every screen (and screens still being written) picks up the new look ---------- */
+  --canvas: var(--color-bg);
+  --surface: var(--color-surface);
+  --surface-raised: var(--color-hover);
+  --surface-sunken: var(--color-surface-sunken);
+  --border: var(--color-border);
+  --border-strong: var(--color-border-strong);
+  --accent: var(--color-primary);
+  --accent-dim: var(--color-primary-soft);   /* a soft brand background */
+  --accent-tint: var(--color-link);          /* brand-coloured text and links */
+  --success: var(--color-success);
+  --success-bg: var(--color-success-soft);
+  --success-text: var(--color-success-text);
+  --warning: var(--color-warning);
+  --warning-bg: var(--color-warning-soft);
+  --warning-text: var(--color-warning-text);
+  --danger: var(--color-danger);
+  --danger-bg: var(--color-danger-soft);
+  --danger-text: var(--color-danger-text);
+  --text-primary: var(--color-text);
+  --text-secondary: var(--color-text-secondary);
+  --text-muted: var(--color-text-muted);
+  --font-display: var(--font-sans);
+  --font-body: var(--font-sans);
+  --font-mono: var(--font-code);
+  --radius: var(--radius-lg);
+  --gap: var(--space-3);
+}
+
+/* Dark surfaces step from the graphite canvas to panels, drawers and raised controls. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --c-white: #1B2833;
+  --c-gray-25: #233442;
+  --c-gray-50: #121B23;
+  --c-gray-100: #17222C;
+  --c-gray-200: #2A3A48;
+  --c-gray-300: #536273;
+  --c-gray-400: #78899B;
+  --c-gray-500: #9FB4C0;
+  --c-gray-600: #C1CCD6;
+  --c-gray-700: #D7DFE6;
+  --c-gray-900: #E4EDF2;
+
+  --c-brand: #3FB6AC;
+  --c-brand-hover: #58C8BE;
+  --c-brand-press: #45BEB4;
+  --c-brand-soft: #1B3B3D;
+  --c-brand-text: #77D8CD;
+
+  --color-surface-muted: var(--c-gray-25);
+  --color-surface-raised: var(--c-gray-25);
+  --color-surface-panel: var(--color-surface);
+  --color-hover: var(--color-surface-raised);
+  --color-selected: #213F45;
+  --color-selected-hover: #26494F;
+  --color-input-border: #8294A5;
+  --color-on-primary: #102726;
+  --color-focus: #3FB6AC;
+  --color-on-status: #15242C;
+  --color-toast: #334455;
+  --color-toast-success: #224635;
+  --color-toast-danger: #512F36;
+  --color-on-toast: #E6EBEF;
+  --color-chart-1: var(--color-primary);
+  --color-chart-2: #8BB8EE;
+  --color-chart-3: #94CA9D;
+  --color-chart-4: #E4B36A;
+  --color-chart-5: #C2AEEC;
+  --color-chart-grid: #405060;
+
+  --color-success: #79C69D; --color-success-soft: #20392E; --color-success-text: #A1DAB7;
+  --color-warning: #E7B24E; --color-warning-soft: #3A2E14; --color-warning-text: #F0C887;
+  --color-danger: #EA9698;  --color-danger-soft: #422A31;  --color-danger-text: #F4ADB0;
+  --color-info: #8BB8EE;    --color-info-soft: #253950;    --color-info-text: #AECDF0;
+
+  --status-draft-bg: #2A3642;    --status-draft-fg: #C1CCD6;    --status-draft-dot: #A9B7C5;
+  --status-waiting-bg: var(--color-warning-soft); --status-waiting-fg: var(--color-warning-text); --status-waiting-dot: var(--color-warning);
+  --status-approved-bg: var(--color-success-soft); --status-approved-fg: var(--color-success-text); --status-approved-dot: var(--color-success);
+  --status-sent-bg: var(--color-info-soft); --status-sent-fg: var(--color-info-text); --status-sent-dot: var(--color-info);
+  --status-received-bg: var(--color-primary-soft); --status-received-fg: var(--color-primary-text); --status-received-dot: var(--color-primary);
+  --status-held-bg: #432F29; --status-held-fg: #F2B78F; --status-held-dot: #E9A278;
+  --status-paid-bg: #2A4A3C; --status-paid-fg: #B5E4C6; --status-paid-dot: #94CA9D;
+  --status-rejected-bg: var(--color-danger-soft); --status-rejected-fg: var(--color-danger-text); --status-rejected-dot: var(--color-danger);
+
+  --color-ai: #ABA0F2;
+  --color-ai-soft: #242936;
+  --color-ai-border: #47465F;
+  --color-ai-text: #C9C1F7;
+
+  --kpi-teal-bg: #1B3533; --kpi-teal-fg: #8FD9CF;
+  --kpi-amber-bg: #3A2E14; --kpi-amber-fg: #E7B24E;
+  --kpi-blue-bg: #1C2B42; --kpi-blue-fg: #8DB4EA;
+  --kpi-red-bg: #3E2020; --kpi-red-fg: #F08A80;
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 1px 3px rgba(0, 0, 0, 0.45), 0 1px 2px -1px rgba(0, 0, 0, 0.4);
+  --shadow-lg: 0 16px 32px -6px rgba(0, 0, 0, 0.55), 0 4px 8px -2px rgba(0, 0, 0, 0.4);
+  --ring: 0 0 0 3px rgba(127, 211, 220, 0.4);
+
+  --suite-scrim: rgba(10, 15, 21, 0.64);
+  --scrim-soft: rgba(10, 15, 21, 0.52);
+  --scrim-dialog: rgba(10, 15, 21, 0.68);
+  --sidebar-bg: var(--color-surface-sunken); --sidebar-bg-hover: var(--color-hover); --sidebar-bg-active: var(--color-selected); --sidebar-border: var(--color-border);
+  --sidebar-fg: var(--color-text-secondary); --sidebar-fg-muted: var(--color-text-muted); --sidebar-fg-strong: var(--color-text); --sidebar-accent: var(--color-primary-text);
+}

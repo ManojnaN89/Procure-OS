@@ -1,0 +1,183 @@
+/* The screen standards (ui/STANDARDS.md): one look for work lists, the Next step button, record headers, History,
+   the Tracker and the Autopilot star. Loaded on every page, after the kit. */
+
+/* ---- The Autopilot star: the one mark for anything done by the system ---- */
+.nav-item i.nav-glyph { font-style: normal; line-height: 1; }
+.ap-star { color: var(--color-ai-text); font-size: 0.85em; margin-inline-end: 0.3em; }
+.po-auto { color: var(--color-ai-text); font-weight: 600; }
+
+/* ---- Next step: one soft button per row, the same width on every list ---- */
+.btn.btn-next {
+  min-inline-size: 64px; inline-size: auto; min-block-size: 28px; block-size: 28px; max-inline-size: 100%; padding-inline: 6px;
+  font-size: var(--type-label); font-weight: var(--weight-semibold); white-space: nowrap;
+  background: color-mix(in srgb, var(--color-primary) 12%, var(--color-surface));
+  border-color: color-mix(in srgb, var(--color-primary) 32%, var(--color-surface));
+  color: var(--color-primary-text);
+}
+.btn.btn-next:hover {
+  background: color-mix(in srgb, var(--color-primary) 20%, var(--color-surface));
+  border-color: color-mix(in srgb, var(--color-primary) 48%, var(--color-surface));
+  color: var(--color-primary-text);
+}
+.suite-table td[data-column="actions"]:has(> .btn-next) { text-align: center; }
+
+/* ---- Status: a chip only when someone must act, else plain words ---- */
+.status-plain { color: var(--color-text-secondary); white-space: nowrap; }
+.list-money { font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* ---- Work lists (dataTable worklist: true): fixed widths, no wrapping, no sideways scroll ---- */
+.suite-table.is-worklist :is(th, td).num { text-align: end; font-variant-numeric: tabular-nums; }
+.suite-table.is-worklist :is(th, td).table-date { text-align: center; }
+@media (900px < width < 1400px) { /* a narrow laptop: the person column hides (owner, 11 Dec); its name is on the item's hover */
+  .suite-table.is-worklist :is(th, td, col).col-person { display: none; }
+}
+@media (width > 900px) {
+  .suite-table-scroll:has(> .suite-table.is-worklist) { overflow-x: auto; } /* a list over the width budget shows a bar, never hides Next step */
+  .suite-table-scroll .suite-table.is-worklist { table-layout: fixed; inline-size: 100%; min-width: 0; }
+  .suite-table.is-worklist :is(th, td) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
+  .suite-table.is-worklist td :is(.suite-cell-text, .suite-record, .pill, .badge) {
+    max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle;
+  }
+  .suite-table.is-worklist .suite-record { display: block; }
+}
+
+/* ---- Record page header: number, title, value, status; five facts; the trail; one primary and More ----
+   One font (the body sans) for every part; the number is smaller and muted, the title and value carry the weight, the
+   status is always the same pill, and every fact is a muted label with a value of one weight. */
+.rec-std-head { display: grid; gap: var(--space-2); padding-block: var(--space-2) var(--space-3); }
+.rec-std-top { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; }
+.rec-std-title {
+  display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1) var(--space-3); min-width: 0; margin: 0;
+  font-family: var(--font-sans); font-size: var(--text-xl); font-weight: 700; line-height: 1.3;
+}
+.rec-std-title > .document-number { font-size: var(--text-lg); font-weight: 600; color: var(--color-text-secondary); white-space: nowrap; }
+.rec-std-title > .document-number .doc-no { font-family: inherit; }
+.rec-std-name { color: var(--color-text); }
+.rec-std-value { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rec-std-status { display: inline-flex; align-items: center; font-size: var(--text-sm); font-weight: 500; }
+.rec-std-title > .document-number + :is(.rec-std-name, .rec-std-value)::before, .rec-std-name + .rec-std-value::before {
+  content: "·"; margin-inline-end: var(--space-3); color: var(--color-text-muted); font-weight: 400;
+}
+.rec-std-facts { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-5); min-width: 0; margin: 0; font-size: var(--text-sm); }
+.rec-std-facts div { display: flex; align-items: baseline; gap: var(--space-2); min-width: 0; white-space: nowrap; }
+.rec-std-facts dt { color: var(--color-text-muted); font-weight: 400; }
+.rec-std-facts dd { min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 500; color: var(--color-text); }
+.rec-std-facts dd :is(.document-number, .doc-no, a, span) { font-family: inherit; font-size: inherit; font-weight: inherit; }
+.rec-std-facts dd .document-number > i { color: var(--color-text-muted); }
+.rec-std-head .rec-head-actions { display: flex; align-items: center; gap: var(--space-2); }
+.rec-std-head:has(.suite-overflow[open]) { overflow: visible; }
+
+/* The one-line trail under the header: done (filled, tick), now (ring with a dot), to come (hollow ring), aligned on one
+   baseline. Scoped to the header so the old full trail's big marks (.po-record) never reach it. */
+.rec-std-head .rec-std-trail .rec-train-compact {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); padding: 0; grid-template-columns: none;
+}
+.rec-std-head .rec-std-trail .rec-train-compact > li {
+  display: inline-flex; flex-direction: row; align-items: center; gap: 6px; padding: 0; white-space: nowrap; text-align: start;
+}
+.rec-std-head .rec-std-trail .rec-train-compact > li::before { display: none; }
+.rec-std-head .rec-std-trail .rec-train-compact > li + li::after { content: "›"; order: -1; margin-inline-end: 2px; color: var(--color-text-muted); }
+.rec-std-head .rec-std-trail .rec-train-compact .rec-step-mark {
+  flex: 0 0 14px; inline-size: 14px; block-size: 14px; margin: 0; padding: 0; box-sizing: border-box;
+  border: 1.5px solid var(--color-border-strong); border-radius: 50%; background: var(--color-surface);
+  box-shadow: none; outline: 0; color: transparent; font-size: 9px; font-weight: 700; line-height: 1;
+}
+.rec-std-head .rec-std-trail .rec-train-compact .is-done .rec-step-mark {
+  border-color: var(--color-success); background: var(--color-success); color: var(--color-on-status);
+}
+.rec-std-head .rec-std-trail .rec-train-compact .is-now .rec-step-mark {
+  border: 2px solid var(--color-primary); background: var(--color-primary); box-shadow: inset 0 0 0 2px var(--color-surface);
+}
+.rec-std-head .rec-std-trail .rec-train-compact .is-part:not(.is-done) .rec-step-mark {
+  border-color: var(--color-success); background: linear-gradient(90deg, var(--color-success) 50%, var(--color-surface) 50%);
+  box-shadow: none;
+}
+.rec-std-head .rec-std-trail .rec-train-compact .is-bad .rec-step-mark {
+  border-color: var(--color-danger); background: var(--color-danger); color: var(--color-on-status); box-shadow: none;
+}
+.rec-std-head .rec-std-trail .rec-train-compact .is-skipped .rec-step-mark { border-style: dashed; color: var(--color-text-muted); }
+.rec-std-head .rec-std-trail .rec-step-name { font-size: var(--text-xs); font-weight: 600; color: var(--color-text); }
+.rec-std-head .rec-std-trail .is-todo .rec-step-name { font-weight: 500; color: var(--color-text-secondary); }
+.rec-std-head .rec-std-trail .rec-step-lines {
+  display: inline-flex; gap: 4px; font-size: var(--text-xs); color: var(--color-text-muted); overflow-wrap: normal; white-space: nowrap;
+}
+.rec-std-head .rec-std-trail .rec-step-lines br { display: none; }
+.rec-std-head .rec-std-trail .is-bad .rec-step-lines { color: var(--color-danger-text); }
+.rec-std-head .rec-std-trail .rec-chip { padding: 0; border: 0; background: none; color: var(--color-text-secondary); font-size: var(--text-xs); font-weight: 500; }
+
+/* The header's More menu (the same on every record page): plain rows with an icon; a destructive action sits last,
+   under a line, in red. */
+.rec-std-head .suite-overflow-body { min-width: 200px; gap: 0; padding: var(--space-1); }
+.rec-std-head .suite-overflow-body > :is(.btn, a, button) {
+  justify-content: flex-start; gap: var(--space-2); inline-size: 100%; min-height: 32px; padding-inline: var(--space-2);
+  border-color: transparent; background: transparent; color: var(--color-text); font-weight: 500;
+}
+.rec-std-head .suite-overflow-body > :is(.btn, a, button) > i { inline-size: 16px; color: var(--color-text-muted); font-size: 16px; }
+.rec-std-head .suite-overflow-body > :is(.btn, a, button):hover { background: var(--color-hover); border-color: transparent; }
+.rec-std-head .suite-overflow-body > .is-danger { color: var(--color-danger-text); }
+.rec-std-head .suite-overflow-body > .is-danger > i { color: var(--color-danger-text); }
+.rec-std-head .suite-overflow-body > .is-danger:hover { background: var(--color-danger-soft); }
+.rec-std-head .suite-overflow-body > :not(.is-danger) + .is-danger {
+  position: relative; margin-block-start: 9px;
+}
+.rec-std-head .suite-overflow-body > :not(.is-danger) + .is-danger::before {
+  content: ""; position: absolute; inset-inline: calc(-1 * var(--space-1)); inset-block-start: -5px; border-block-start: 1px solid var(--color-border);
+}
+
+/* ---- History: When, Who, What, oldest first ---- */
+.tl-table :is(th, td).tl-when, .tl-table th:first-child { inline-size: 12rem; white-space: nowrap; text-align: start; color: var(--color-text-secondary); }
+.tl-table :is(th, td).tl-who, .tl-table th:nth-child(2) { inline-size: 14rem; font-weight: 500; }
+.tl-table td { vertical-align: top; }
+.tl-table .tl-detail { color: var(--color-text-muted); font-size: var(--text-sm); }
+
+/* ---- Tracker: one step per stage, opening to its documents ---- */
+.trk { display: grid; gap: var(--space-3); padding: var(--space-4); }
+.trk-summary { margin: 0; font-weight: 600; font-size: var(--text-sm); color: var(--color-text-muted); }
+.trk-steps, .trk-docs { list-style: none; margin: 0; padding: 0; }
+.trk-steps { display: grid; gap: var(--space-1); }
+.trk-toggle {
+  display: inline-flex; align-items: center; gap: var(--space-2); min-height: 32px; padding: 0 var(--space-2);
+  border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-text); font: inherit; font-weight: 600; cursor: pointer;
+}
+.trk-toggle:hover { background: var(--color-hover); }
+.trk-toggle:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 1px; }
+.trk-toggle i { transition: transform 0.12s ease; color: var(--color-text-muted); }
+.trk-toggle[aria-expanded="true"] i { transform: rotate(90deg); }
+.trk-step-count { color: var(--color-text-muted); font-weight: 500; font-variant-numeric: tabular-nums; }
+.trk-docs { margin-inline-start: 15px; padding-inline-start: var(--space-5); border-inline-start: 1px solid var(--color-border-strong); }
+.trk-doc {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 2px var(--space-2); min-height: 28px; padding: 2px var(--space-2);
+  border-radius: var(--radius-sm); border-inline-start: 3px solid transparent;
+}
+.trk-doc.is-current { background: var(--color-primary-soft); border-inline-start-color: var(--color-primary); }
+.trk-label { font-weight: 600; }
+.trk-status, .trk-date { color: var(--color-text-muted); font-size: var(--text-sm); }
+.document-number + :is(.trk-label, .trk-status)::before, .trk-label + .trk-status::before, .trk-status + .trk-date::before {
+  content: "·"; margin-inline-end: var(--space-2);
+}
+
+/* ---- Tracker tab tree (TrackerTab): the request, what was made from it nested under it, one row per document ---- */
+.trk-tree, .trk-children { list-style: none; margin: 0; padding: 0; }
+.trk-tree { display: grid; gap: 2px; }
+.trk-children { display: grid; gap: 2px; margin-inline-start: 9px; padding-inline-start: var(--space-4); border-inline-start: 1px solid var(--color-border); }
+.trk-tree .trk-doc {
+  display: flex; align-items: center; flex-wrap: nowrap; gap: var(--space-3); min-height: 34px; padding: 3px var(--space-2);
+  border-radius: var(--radius-sm); border-inline-start: 3px solid transparent;
+}
+.trk-tree .trk-doc:hover { background: var(--color-hover); }
+.trk-tree .trk-doc.is-current { background: var(--color-primary-soft); border-inline-start-color: var(--color-primary); }
+.trk-tree .trk-toggle { flex: none; inline-size: 20px; min-height: 20px; padding: 0; justify-content: center; }
+.trk-tree .trk-leaf { flex: none; inline-size: 20px; }
+.trk-tree .trk-kind { flex: none; inline-size: 7.5rem; color: var(--color-text-muted); font-size: var(--text-sm); }
+.trk-tree .trk-no { flex: none; inline-size: 11.5rem; white-space: nowrap; }
+.trk-tree .trk-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.trk-tree .trk-status { flex: none; inline-size: 11.5rem; }
+.trk-tree .trk-date { flex: none; inline-size: 3.75rem; color: var(--color-text-muted); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
+.trk-tree .trk-next { flex: none; inline-size: 7.5rem; color: var(--color-text-muted); font-size: var(--text-sm); white-space: nowrap; }
+.trk-tree :is(.trk-label, .trk-status, .trk-date)::before { content: none; }
+
+/* ---- Items tab status: the buying word, then the documents it rests on ---- */
+.rq-status { display: grid; justify-items: start; gap: 2px; }
+.rq-status-refs { display: flex; flex-wrap: wrap; gap: 0 var(--space-2); color: var(--color-text-muted); font-size: var(--text-xs); }
+.rq-status-refs > span { white-space: nowrap; }
+.rq-status-refs .document-number { font-size: inherit; }

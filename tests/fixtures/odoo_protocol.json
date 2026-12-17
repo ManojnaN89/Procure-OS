@@ -1,0 +1,48 @@
+{
+  "stock_opening": [
+    {"key": "[\"RM-01\",\"PLT-CKN\"]", "row": {"item_code": "RM-01", "location_code": "PLT-CKN", "qty": "5", "uom": "NOS"}},
+    {"key": "[\"RM-02\",\"PLT-CKN\"]", "row": {"item_code": "RM-02", "location_code": "PLT-CKN", "qty": "1", "uom": "NOS"}},
+    {"key": "[\"RM-03\",\"PLT-SND\"]", "row": {"item_code": "RM-03", "location_code": "PLT-SND", "qty": "2", "uom": "NOS"}}
+  ],
+  "stock_moved": [
+    {"key": "[\"RM-01\",\"PLT-CKN\"]", "row": {"item_code": "RM-01", "location_code": "PLT-CKN", "qty": "0", "uom": "NOS"}},
+    {"key": "[\"RM-01\",\"PLT-SND\"]", "row": {"item_code": "RM-01", "location_code": "PLT-SND", "qty": "5", "uom": "NOS"}}
+  ],
+  "feeds": {
+    "plants": {"code": "PLT-CKN", "name": "Chakan", "is_stock_location": true},
+    "store_locations": {"code": "CKN-WH", "name": "Main stores", "plant_code": "PLT-CKN"},
+    "cost_centres": {"code": "CC-PRD", "name": "Production", "active": true},
+    "gl_accounts": {"code": "1410", "name": "Raw materials"},
+    "supplier_master": {"code": "SUP-001", "legal_name": "Apex Fixture Supplier", "pan": "APXCA0000P"},
+    "item_master": {"code": "RM-01", "name": "Casting", "category_code": "RAW", "base_uom": "NOS", "external_key": "83"},
+    "unit_conversions": {"item_code": "RM-01", "from_uom": "BOX", "to_uom": "NOS", "factor": "5"},
+    "contracts": {"code": "CNT-0001", "supplier_code": "SUP-001", "type": "rate_contract", "valid_from": "2026-09-01"},
+    "prices": {"supplier_code": "SUP-001", "item_code": "RM-01", "uom": "NOS", "price": "125.00", "min_qty": "1", "version": 2},
+    "item_supplier_sources": {"item_code": "RM-01", "supplier_code": "SUP-001", "order_uom": "NOS", "status": "active"},
+    "budgets": {"cost_centre_code": "CC-PRD", "gl_code": "1410", "period": "2026-11", "version": 2, "amount": "50000.01"},
+    "bom": {"parent_item_code": "PMP-100", "version": 1, "line_no": 1, "effective_from": "2026-09-01", "component_item_code": "SMA-IMP", "qty_per": "1", "uom": "NOS"},
+    "stock": {"item_code": "RM-01", "location_code": "PLT-CKN", "qty": "0", "uom": "NOS"},
+    "open_po": {"po_no": "P00008", "supplier_code": "SUP-001", "location_code": "PLT-CKN", "item_code": "RM-01", "qty": "0", "ordered_qty": "2", "received_qty": "2", "uom": "NOS", "price": "125.00", "status": "closed", "source_line": 182},
+    "production_plan": {"order_no": "MO-01", "product_code": "PMP-100", "qty": "2", "need_by": "2026-11-30", "status": "open"},
+    "production_order_line": {"order_no": "MO-01", "item_code": "RM-01", "qty": "2", "unit": "NOS", "status": "open"},
+    "mrp_results": {"plan_no": "PLN-01", "line_no": 1, "item_code": "RM-01", "qty": "6", "need_by": "2026-11-30", "basis": "net"},
+    "planned_orders": {"plan_no": "PLN-01", "line_no": 1, "item_code": "RM-01", "qty": "6", "need_by": "2026-11-30", "basis": "net", "proposal_no": "P00009"},
+    "erp_purchase_requests": {"pr_no": "ERP-01", "line_no": 1, "item_code": "RM-01", "qty": "2", "need_by": "2026-11-30", "basis": "gross"},
+    "sales_orders": {"order_no": "SO-0001", "product_code": "PMP-100", "qty": "2", "need_date": "2026-11-30", "status": "cancelled"},
+    "demand_plan": {"plan_no": "DP-01", "product_code": "PMP-100", "qty": "5", "period": "2026-11"},
+    "goods_receipts": {"erp_receipt_no": "CKN/IN/00002", "erp_line": "300", "po_no": "P00008", "po_line_no": 182, "received_on": "2026-11-30", "qty_received": "2", "reverses": "CKN/IN/00001"},
+    "invoices": {"supplier_code": "SUP-001", "invoice_no": "INV-01", "invoice_date": "2026-11-30", "taxable": "250.00", "gst": "45.00", "total": "295.00", "currency": "INR", "status": "paid"},
+    "payment_status": {"payment_ref": "PMT-01", "invoice_no": "INV-01", "supplier_code": "SUP-001", "status": "paid", "amount": "295.00", "currency": "INR", "as_of": "2026-11-30"}
+  },
+  "purchase": {
+    "supplier_code": "SUP-001",
+    "ship_to_location": "PLT-CKN",
+    "currency": "INR",
+    "ordered_on": "2026-11-06",
+    "total": "412.76",
+    "lines": [
+      {"line_no": 1, "item_code": "RM-01", "uom": "NOS", "qty": "2", "unit_price": "125.00", "need_by": "2026-11-10", "gst_rate": "18", "cgst": "22.50", "sgst": "22.50", "igst": "0.00"},
+      {"line_no": 2, "item_code": "RM-02", "uom": "NOS", "qty": "1", "unit_price": "99.80", "need_by": "2026-11-11", "gst_rate": "18", "cgst": "8.98", "sgst": "8.98", "igst": "0.00"}
+    ]
+  }
+}

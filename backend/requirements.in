@@ -1,0 +1,29 @@
+fastapi
+uvicorn[standard]
+pydantic
+pydantic-settings
+sqlalchemy
+alembic
+psycopg[binary]
+argon2-cffi
+pyjwt
+httpx
+cryptography
+zen-engine
+python-multipart
+# The model clients take an httpx2 client (ai_steps/adapters.py). openai 2.x and anthropic 1.x take httpx instead and
+# refuse it at runtime, so both and their HTTP client are pinned together (docs/dependencies.md).
+openai==3.46.0
+anthropic==2.5.0
+langgraph
+langgraph-checkpoint-postgres
+pypdfium2
+zxing-cpp
+reportlab
+httpx2==2.16.0
+docling
+pillow
+jinja2
+langchain-core
+openpyxl
+mammoth
