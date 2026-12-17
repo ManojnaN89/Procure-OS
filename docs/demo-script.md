@@ -22,7 +22,7 @@ Most requisitions have several lines, as in a real plant: the split requisition 
 
 New purchase requests use `PR-CKN-2627-00001` and payment runs use `PYR-2627-0001`. The production orders use the ERP's `PRO-CKN-2627-00001` format. Supplier selection scores price at 50%, delivery at 30%, quality at 15% and payment terms at 5%.
 
-For an ERP-to-MRP rehearsal, run `python -m p2p.cli demo reset apex --mrp`. Admin opens the ERP connection and syncs, Operations opens **MRP**, runs planning, releases the buy lines and confirms the stock check. Buyer opens **Purchase requisitions**, sources the approved lines, and confirms sending the RFQs from **Quotations**.
+Apex's Autopilot no longer keeps **MRP** with a person: with the worker running, a production order loaded in **Demand imports** is planned, released, checked and bought by itself (requests/autoflow.py), and the buyer finds the approved request. For an ERP-to-MRP rehearsal, run `python -m p2p.cli demo reset apex --mrp`. Admin opens the ERP connection and syncs, Operations opens **MRP**, runs planning, releases the buy lines and confirms the stock check. Buyer opens **Purchase requisitions**, sources the approved lines, and confirms sending the RFQs from **Quotations**.
 
 ## Services and goods with no order (Brightwave)
 

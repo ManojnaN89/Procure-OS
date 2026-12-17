@@ -1,6 +1,7 @@
 """The daily jobs of the store: the store check at 05:30 India time and replenishment at 06:00 (so restock sees the stock
-set aside). Each runs for a company when its setting is on (`auto_store_check`, `auto_replenishment`) and always queues
-the next morning's run, so switching a setting on later takes effect without anyone starting anything again."""
+set aside). Each runs for a company when its setting is on (`auto_store_check`, `auto_replenishment`; replenishment also
+when Autopilot runs the chain) and always queues the next morning's run, so switching a setting on later takes effect
+without anyone starting anything again."""
 
 from datetime import UTC, date, datetime, time, timedelta
 
@@ -9,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from p2p.formulas.calendar import IST, business_today
 from p2p.platform import audit, company_state, routing, settings, tenants, worker
-from p2p.requests import material, reorder_cards
+from p2p.requests import autoflow, material, reorder_cards
 
 JOB = "replenishment"
 RUN_AT = time(6, 0)  # India time
@@ -45,7 +46,10 @@ def queue_daily_check(db: Session, tenant: str, now: datetime | None = None) -> 
 def _run(ctx: worker.JobContext) -> None:
     with Session(routing.engine_for(ctx.tenant)) as db:
         state = company_state.state_of(ctx.tenant)
-        automatic = settings.value(db, "auto_replenishment", "false") == "true"
+        # the setting, or Autopilot running the chain (requests/autoflow.py): the run creates and submits the requests
+        automatic = settings.value(db, "auto_replenishment", "false") == "true" or autoflow.running(
+            db, ctx.now.astimezone(IST).date()
+        )
         if state == "live" or (state == "setup" and automatic):
             reorder_cards.watch(db, ctx.tenant, ctx.now, automatic=automatic)
     worker.enqueue_unique(ctx.tenant, JOB, {}, next_run(ctx.now), exclude_id=ctx.id)

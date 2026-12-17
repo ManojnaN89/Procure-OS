@@ -163,7 +163,7 @@ def test_nothing_is_open_yet_and_the_settings_are_in_place(apex: Apex) -> None:
     policy = autopilot_policy.policy_in_force(db, business_today())
     assert policy.enabled and not policy.trial_mode
     assert policy.autopilot_limit == Decimal("50000.00")
-    assert set(policy.person_actions) == {"mrp.run", "quote.read", "receipt.reconcile", "rfq.award"}
+    assert set(policy.person_actions) == {"quote.read", "receipt.reconcile", "rfq.award"}  # MRP runs by itself
     assert db.scalar(text("select count(*) from autopilot_policy_version")) == 2
     assert settings.value(db, "auto_store_check", "false") == "true"
     auto = (

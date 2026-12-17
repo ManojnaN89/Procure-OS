@@ -6,6 +6,10 @@ Start on **Dashboard** for shortages and stock checks. Use **Planning** for prod
 
 Load sales orders in **Demand imports** (file kind Sales orders). Each line needs the product and the stock location it ships from. The import says what each line became: a made product gets a production order for **Run MRP** (unless your ERP sends production orders), a bought product is checked against stock and only the shortfall is bought, and a subcontracted product is bought from its subcontractor. Send the line again to change it or with status `cancelled` to cancel it: what it made follows, and the buyer gets a high-priority case when an order is already with the supplier.
 
+## With Autopilot on
+
+When the company's Autopilot policy is enabled (and not in trial), the chain runs by itself: a production order with no components from the ERP, or one a sales order made, is planned by MRP for its place and released through the release guard; the store check on it is confirmed by Autopilot, and what is short goes into approval as a purchase request. A company whose ERP plans material never runs MRP here: its MRP results are the demand. Each step keeps its checks: if the policy keeps **MRP** with a person, the release guard holds a run, or stock on quality hold could cover a need, the step stops and its owner gets a task that says why. With Autopilot off, everything below is done by hand as before.
+
 ## Run MRP
 
 If the company's ERP sends its own MRP results, **MRP** shows them and does not offer **Run MRP**.

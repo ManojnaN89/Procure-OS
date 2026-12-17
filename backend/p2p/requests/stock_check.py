@@ -47,6 +47,7 @@ RULE_VERSION = "stock check v2 (D-5)"
 FRESHNESS_DEFAULT = "90"  # days a stock figure may be old before a confirmation is refused
 KIND_DISCREPANCY = "stock_discrepancy"
 
+AUTOPILOT_IDENTITY = "service:autopilot"  # agents.autopilot.ACTOR, which builds on this module
 log = logging.getLogger(__name__)
 
 
@@ -985,10 +986,15 @@ def _confirmed(
     manual_requester = db.scalar(
         text("select requested_by from material_request where no = :no and source_kind = 'manual'"), {"no": mr_no}
     )
+    # a check Autopilot confirmed sends what it made into approval: under Autopilot no shortfall waits as a draft
+    # (requests/autoflow.py); the approval rules and Autopilot's own request checks still decide what happens there
+    by_autopilot = automatic and actor.identity == AUTOPILOT_IDENTITY
     submit_setting = (
         explicit
         if explicit is not None
-        else auto_to_approval or ((manual_requester is not None or policy == "") and material.submit_setting(db))
+        else auto_to_approval
+        or by_autopilot
+        or ((manual_requester is not None or policy == "") and material.submit_setting(db))
     )
     cuts: list[reservation.Cut] = []
     result = material._reserve_and_buy(  # noqa: SLF001 - the one service that sets stock aside and buys
@@ -1063,6 +1069,7 @@ def _confirmed(
             "purchases": purchases,
             "automatic": automatic,
             "auto_submit_stock_check_requests": auto_to_approval,
+            "submitted_by_autopilot": by_autopilot and bool(submit_setting),
             **({"on_behalf_of": on_behalf} if on_behalf else {}),
         },
     )
@@ -1075,7 +1082,7 @@ def _confirmed(
     if tenant and submit_setting:
         now = datetime.combine(as_of, business_now().astimezone(IST).timetz())
         # A pre-existing draft may include a restock or another check's need.
-        for no in sorted(new_requests) if auto_to_approval or manual_requester else requests_made:
+        for no in sorted(new_requests) if auto_to_approval or by_autopilot or manual_requester else requests_made:
             try:
                 if manual_requester:
                     submitted_requests[no] = workflow.submit(

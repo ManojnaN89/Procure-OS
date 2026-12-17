@@ -46,9 +46,11 @@ from p2p.masters.schema import label
 from p2p.mrp.quantities import STORED_QTY_LIMIT
 from p2p.platform import audit, company_state, tenants
 from p2p.platform.sod import Actor
-from p2p.requests import demand_list, material, reservation, sales_orders
+from p2p.requests import autoflow, demand_list, material, reservation, sales_orders
 from p2p.requests.demand_changes import Applier, Change, classify
 from p2p.requests.demand_files import KINDS, TEMPLATES, DemandFile, Reference, status_of
+
+PLANNED_KINDS = ("production_order", "production_order_line", "sales_order")  # changes MRP may have to plan again
 
 
 class DemandError(Exception):
@@ -403,6 +405,9 @@ def import_demand(
                 mr_nos=check_nos,
                 trigger="import",
             )
+        # under Autopilot, the orders MRP plans here are planned and released by themselves (requests/autoflow.py)
+        changed = sorted({c.doc_no for c in report.changes if c.kind in PLANNED_KINDS})
+        autoflow.after_import(db, tenant, import_id, changed)
     report.seconds = round(time.monotonic() - started, 2)
     return report
 
