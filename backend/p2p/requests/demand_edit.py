@@ -213,6 +213,7 @@ def edit_sales_order(
     cancel = cancel or new_qty == 0
     new_need = need_by or row["need_by"]
     line = {"order_no": order_no, "customer": row["customer"], "product_code": product_code,
+            "location_code": row["location_code"],
             "qty": Decimal(row["qty"]) if cancel else new_qty, "need_date": new_need,
             "status": "cancelled" if cancel else row["status"]}  # fmt: skip
     report = _load(db, actor, _tenant(db, tenant), {"sales_order": [line]}, f"{order_no} {product_code}")
