@@ -52,6 +52,13 @@ DEFAULT_SERIES: dict[str, dict[str, str]] = {
         "format": "{prefix}-{loc}-{fy4}-{seq:05d}",
         "reset": "fy",
     },
+    # a production order made here from a sales order line (requests/sales_orders.py); the ERP's keep their own numbers
+    "production_order": {
+        "prefix": "WO",
+        "scope": "location",
+        "format": "{prefix}-{loc}-{fy4}-{seq:05d}",
+        "reset": "fy",
+    },
 }
 
 

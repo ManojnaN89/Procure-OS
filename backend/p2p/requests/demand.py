@@ -46,7 +46,7 @@ from p2p.masters.schema import label
 from p2p.mrp.quantities import STORED_QTY_LIMIT
 from p2p.platform import audit, company_state, tenants
 from p2p.platform.sod import Actor
-from p2p.requests import demand_list, material, reservation
+from p2p.requests import demand_list, material, reservation, sales_orders
 from p2p.requests.demand_changes import Applier, Change, classify
 from p2p.requests.demand_files import KINDS, TEMPLATES, DemandFile, Reference, status_of
 
@@ -65,6 +65,7 @@ class DemandReport(ImportReport):
     changed: dict[str, int] = field(default_factory=dict)  # kind -> rows that changed what was loaded
     changes: list[Change] = field(default_factory=list)
     skipped_rows: list[dict[str, Any]] = field(default_factory=list)
+    routed: list[sales_orders.Routed] = field(default_factory=list)  # what each new sales order line became
 
     @property
     def already_loaded(self) -> int:
@@ -248,10 +249,19 @@ def _insert(db: Session, f: DemandFile, records: list[dict[str, Any]], import_id
         ).scalar_one()
 
 
-def _apply_checked(db: Session, f: DemandFile, checked: Checked, applier: Applier, import_id: int) -> None:
+def _apply_checked(
+    db: Session, f: DemandFile, checked: Checked, applier: Applier, import_id: int
+) -> list[sales_orders.Routed]:
+    """Write the new records and the changes; a new sales order line is routed (make, buy or subcontract)."""
     _insert(db, f, checked.records, import_id)
+    routed = (
+        sales_orders.route_lines(db, applier.actor, checked.records, import_id=import_id)
+        if f.kind == "sales_order"
+        else []
+    )
     for change in checked.changes:
         applier.apply(change)
+    return routed
 
 
 def import_demand(
@@ -324,7 +334,7 @@ def import_demand(
         report.rejected[rejected_before:] = sorted(report.rejected[rejected_before:], key=lambda p: p.line)
         line_orders |= got.docs
         if import_id is not None and applier is not None:
-            _apply_checked(db, f, got, applier, import_id)
+            report.routed += _apply_checked(db, f, got, applier, import_id)
         for rec in got.records:
             f.accepted(rec, ref)
         report.loaded[f.kind] = got.rows
@@ -343,6 +353,8 @@ def import_demand(
         }
         if got.duplicate_orders:
             per_file[f.kind]["duplicate_orders"] = sorted(got.duplicate_orders)
+        if f.kind == "sales_order" and report.routed:
+            per_file[f.kind]["routed"] = [r.view() for r in report.routed]
     for change in report.changes:  # the ERP explodes the bill of materials: a header's quantity alone moves no line
         if "header_qty" in change.what and change.doc_no not in line_orders:
             report.warnings.append(
@@ -375,6 +387,7 @@ def import_demand(
         db.commit()
         report.import_id = import_id
         applier.finish()
+        sales_orders.mark_subcontractors(db, actor, report.routed)
         report.material_requests = material.make_requests(db, actor)
         why = f"the ERP's demand changed (import {import_id})"
         reservation.stock_rose(db, tenant, sorted(applier.released), why=why)
@@ -435,7 +448,7 @@ def import_rows(
         },
     ).scalar_one()
     applier = Applier(db, tenant, actor, import_id)
-    _apply_checked(db, f, got, applier, import_id)
+    routed = _apply_checked(db, f, got, applier, import_id)
     audit.record(
         db,
         actor,
@@ -446,6 +459,7 @@ def import_rows(
     )
     db.commit()
     applier.finish()
+    sales_orders.mark_subcontractors(db, actor, routed)
     return got.outcomes, report.rejected
 
 
@@ -458,7 +472,7 @@ class Requirement:
     own request or a restock."""
 
     id: int
-    source_kind: str  # production_order, mrp, joiner, erp_pr, manual or replenishment
+    source_kind: str  # production_order, mrp, joiner, erp_pr, sales_order, manual or replenishment
     source_doc_no: str  # the ERP's document number (MO-1, the MRP plan, the requisition), or the request raised for it
     item_code: str
     qty: Decimal  # in `unit`, as it was given
@@ -466,7 +480,7 @@ class Requirement:
     base_qty: Decimal  # in the item's base unit
     need_by: date
     location_code: str
-    requirement_kind: str = "stock"  # stock, non_stock, service or replenishment
+    requirement_kind: str = "stock"  # stock, non_stock, service, replenishment or subcontract
     status: str = "open"  # open, issued, cancelled, or raised (an order met it; the store never covers it)
 
 

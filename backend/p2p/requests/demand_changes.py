@@ -13,7 +13,9 @@ the one material request line of each requirement it touches:
 
 The stock released goes at once to the open lines that need it (`reservation.stock_rose`), earliest need-by first. A
 header change of a production order moves its lines' dates or cancels its lines; its quantity alone changes no line (the
-ERP explodes the bill of materials). The manual Cancel on the Material requests screen uses the same rules.
+ERP explodes the bill of materials). A sales order line reaches what it made (requests/sales_orders.py): the production
+order made here moves or is cancelled with its components, a bought or subcontracted requirement is cut or grown. The
+manual Cancel on the Material requests screen uses the same rules.
 """
 
 import json
@@ -29,7 +31,7 @@ from p2p.formulas import demand_change as rules
 from p2p.formulas.money import format_qty, round_money
 from p2p.platform import audit
 from p2p.platform.sod import Actor
-from p2p.requests import demand_cases, reservation
+from p2p.requests import demand_cases, reservation, sales_orders
 from p2p.requests.combining import LIVE_REQUEST
 from p2p.requests.demand_files import DemandFile, Reference, status_of
 
@@ -164,8 +166,13 @@ def classify(
 
 def _what(f: DemandFile, pairs: list[tuple[dict[str, Any], dict[str, Any]]]) -> list[str]:
     old, new = pairs[0]
-    if f.table == "product_demand":
+    if f.kind == "demand_plan":
         return ["reference"] if any(old[c] != new[c] for c in f.compared) else []
+    if f.kind == "sales_order":  # routed demand: what it made follows (requests/sales_orders.py)
+        qty = rules.qty_change(Decimal(old["qty"]), Decimal(new["qty"]))
+        moved = rules.date_change(old["need_by"], new["need_by"]) if old.get("need_by") and new.get("need_by") else None
+        customer = ["customer"] if old.get("customer") != new.get("customer") else []
+        return [w for w in (qty, moved) if w] + customer
     what: list[str] = []
     if f.kind == "production_order":
         if old["qty"] != new["qty"]:
@@ -291,8 +298,11 @@ class Applier:
             ).scalar_one()
         )  # fmt: skip
         self.changes.append(change)
-        if change.kind in ("sales_order", "demand_plan"):
+        if change.kind == "demand_plan":
             self._reference(change)
+        elif change.kind == "sales_order":
+            self._reference(change)
+            self._sales_order(change)
         elif change.kind == "production_order":
             self._header(change)
         else:
@@ -305,7 +315,7 @@ class Applier:
         )  # fmt: skip
 
     def _reference(self, change: Change) -> None:
-        """A sales order or demand plan row is kept as sent; it changes no material."""
+        """A sales order or demand plan row is kept as sent (a demand plan changes no material)."""
         old, new = change.pairs[0]
         self.db.execute(
             text(
@@ -314,6 +324,45 @@ class Applier:
             ),
             {**{k: new.get(k) for k in ("customer", "qty", "need_by", "period", "status")}, "id": old["id"]},
         )
+
+    def _sales_order(self, change: Change) -> None:
+        """A changed or cancelled sales order line reaches what it made: the production order made here (cancelled, or
+        its quantity and date moved, and its components with it), or the requirement it raised for a bought or
+        subcontracted product. A line the ERP makes changes nothing here: the ERP sends its production order's change."""
+        old, new = change.pairs[0]
+        so, product = old["doc_no"], old["product_code"]
+        cancel = new.get("status") == "cancelled"
+        order = sales_orders.production_order_of(self.db, so, product)
+        if order is not None and order["status"] != "cancelled":
+            self._made_order(change, order, Decimal(new["qty"]), new["need_by"], cancel)
+            return
+        item = sales_orders.items(self.db, [product])[product]
+        for r in sales_orders.requirements_of(self.db, so, product):
+            sent = {
+                **r, "qty": Decimal(new["qty"]).quantize(sales_orders.QTY), "base_qty": sales_orders.base_qty(item, new["qty"]),
+                "need_by": new["need_by"], "status": "cancelled" if cancel else r["status"],
+            }  # fmt: skip
+            change.requirement_id = change.requirement_id or r["id"]
+            self.requirement(change, r, sent)
+
+    def _made_order(self, change: Change, order: dict[str, Any], qty: Decimal, need_by: date, cancel: bool) -> None:
+        status = "cancelled" if cancel else order["status"]
+        self.db.execute(
+            text("update production_order set qty = :q, need_by = :d, status = :s where id = :i"),
+            {"q": order["qty"] if cancel else qty, "d": order["need_by"] if cancel else need_by, "s": status,
+             "i": order["id"]},
+        )  # fmt: skip
+        audit.record(
+            self.db, self.actor, "production_order.change", "production_order", order["order_no"],
+            before={"qty": format_qty(order["qty"]), "need_by": order["need_by"].isoformat(), "status": order["status"]},
+            after={"qty": format_qty(qty), "need_by": need_by.isoformat(), "status": status},
+            reason=change.words(),
+        )  # fmt: skip
+        ratio = qty / Decimal(order["qty"]) if order["qty"] else Decimal(1)
+        days = (need_by - order["need_by"]).days
+        for r in sales_orders.components_of(self.db, order):
+            sent = {**r, "status": "cancelled"} if cancel else sales_orders.scaled(self.db, r, ratio, days)
+            self.requirement(change, r, sent)
 
     def _header(self, change: Change) -> None:
         old, new = change.pairs[0]

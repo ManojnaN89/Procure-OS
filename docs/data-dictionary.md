@@ -404,7 +404,7 @@ task, notification, alert, proposal, audit_event, agent_run, agent_step, model_c
 | stock_check_line | The snapshot one line of that request shows the storekeeper, in the item's stock unit: `need_by`, `need_qty`, and what was already `issued_qty` and `reserved_qty` before the check. The stock it saw: `usable` (on hand), `quarantine` and `blocked` (held out of use), `safety` (kept back) and `free` (what may be set aside), and `stock_as_of` (the day that shelf last moved, which the freshness gate reads). The supply dated for that need, by the one rule D-5: `timely` (usable by the need-by: the arrival plus `receiving_buffer_days` working days of receiving and inspection) and `late` (later, so it covers nothing here). `from_incoming` is the part of the timely supply that stands on an order the supplier has promised. What the check would do: `from_stock` (set aside for the line) and `uncovered` (still short, to be bought). The storekeeper's own figure: `counted_qty` with its `correction_reason`, which may only lower the usable quantity (more stock is a stock count, never this screen) |
 | supply_peg | Which order line a confirmed stock check relies on for which material request line (D-5, Q11): the order and its line, the item and place, the material request and its line, the quantity, who pegged it and the day. Written only by a confirmation; MRP never counts a pegged order line again |
 | stock_count_proposal | A stock count a correction asked for (G11): the check and line it came from, the item and place, `books_qty` (what the check saw as usable), `counted_qty` (what the storekeeper counted), the difference and the reason. `status` proposed, approved or rejected; `proposed_by` and `proposed_at`; `decided_by`, `decided_at` and `decision_note`. One waits per item and location. Only an approval by a person other than the one who counted changes the balance, through `receiving.stock.post_count` (one audited adjustment) |
-| product_demand | Sales orders and demand plan lines (finished products): why production orders exist; kept for reference |
+| product_demand | Sales orders and demand plan lines (finished products). A sales order line has its stock location (`location_code`) and `route` (`make`, `buy` or `subcontract`, set when it is routed); a demand plan line is kept for reference |
 | demand_import | One ERP import: source file or folder, per file what loaded, what changed, what was loaded before, what was left out and the mapping version used, `changed` (rows applied as changes), who and when. A cancel on Material requests is recorded as an import of its own. The action `demand.import` is held by the store and by Admin (the ERP administrator) |
 | erp_column_map | The client's column names for each kind of ERP file (`columns`: our column -> theirs), versioned; also the confirmed columns of a bank's own statement for a company bank account (kind `bank_statement:<account code>`) and of a supplier's own ledger (kind `vendor_statement:<supplier>`, with `_debit_is`: whether a debit in their books is their invoice or our payment), audited as `statement.mapping`; an import uses the latest version and records which |
 | vendor_statement | One supplier statement of account as imported (plan step 13): supplier, the period compared, the file's name and hash (the same file for the same supplier is imported once), how many lines, and how many came out matched, amount differs, only on their side, only on ours; who imported it and when |
@@ -486,7 +486,7 @@ ours by `erp_column_map`. Quantities are in the item's unit unless `unit` names 
 |---|---|---|
 | product.csv | product_code, name, unit | What the company makes |
 | bom.csv | product_code, item_code, qty, unit | Materials for one product (optional; used to work out the production order lines) |
-| sales_order.csv | order_no, customer, product_code, qty, need_date | A customer order |
+| sales_order.csv | order_no, customer, product_code, qty, need_date, location_code, status | A customer order line, the main demand: the product must be an active item and the place a stock location (else the row is left out with the reason). Each line is routed by `item.make_or_buy` (see Sales orders routed below) |
 | demand_plan.csv | plan_no, product_code, qty, period, status | Planned sales for a month (`YYYY-MM`) |
 | production_order.csv | order_no, product_code, qty, need_by, reason, location_code, status | What to make by when; reason is the sales order or demand plan; status blank or `open`, or `cancelled` (sent again cancelled) |
 | production_order_line.csv | order_no, item_code, qty, unit, need_by, status | The materials an order needs: the bill of materials times the order quantity (unit and need_by may be blank: the item's unit, the order's date) |
@@ -494,6 +494,19 @@ ours by `erp_column_map`. Quantities are in the item's unit unless `unit` names 
 | joiner_kit.csv | kit, item_code, qty, unit | An office's "materials per joiner": what each kind of new joiner gets (unit may be blank: the item's unit) |
 | joiner_plan.csv | plan_no, department, kit, count, start_date, location_code, status | How many people join a department, with which kit, from when; each row becomes its kit's items times the count, needed by the start date, and one material request per plan and department (location may be blank: the main stock location). A moved start date is the old row cancelled and a new row |
 | erp_pr.csv | pr_no, line_no, item_code, qty, unit, need_by, location_code, department_code, basis, status | The ERP's own purchase requisitions, one row per requisition line: demand like an order's component, one material request per requisition (`source_kind` erp_pr), `basis` `gross` (blank) or `net` (the ERP already netted stock, so `netted_by_erp` is set and the store does not count the shelf again). A department that is not the company's is left out with the reason |
+
+**Sales orders routed** (`requests/sales_orders.py`). A new sales order line becomes, by its product's `make_or_buy`:
+`make`, a `production_order` with `source` `sales_order`, `sales_order_no` and the reason the sales order, numbered by
+the `production_order` series (`WO-<loc>-<fy>-<seq>` by default), which the MRP run here plans; none is made when the
+company's ERP sends production orders (an ERP operating profile) or an open one for the product already names the sales
+order. `buy`, a `material_requirement` with `source_kind` `sales_order` and `requirement_kind` `stock` (a stocked item)
+or `non_stock`, for the product at the line's place, which the store check nets against free stock. `subcontract`, a
+requirement of kind `subcontract` netted the same way; the item's subcontractor becomes its single source
+(`item_single_source`), so the purchase request is bought from that firm by the line's need-by. A line sent again
+changed or cancelled reaches what it made (rule Q21): the made production order is cancelled or its quantity and date
+moved with its components (including what an MRP release pegged to it), a requirement is cut or cancelled; more
+ordered buys only the extra. Audit `sales_order.route`, `production_order.create`, `production_order.change`.
+A buyer's demand-change case on an order or RFQ already with a supplier has `task.priority` `high`.
 
 A row of these files sent again with other values is applied as a change (rule Q21; refused only for a changed product,
 location or item: cancel and send a new one). `changes/<scenario>/` holds the changes of the demo scenarios (Apex A1-A5,
@@ -647,7 +660,9 @@ app (`/api/setup/forward-buy`, answered 202 with a proposal a second administrat
 
 ## ERP to MRP (the feed from the client's system to the store)
 
-An item now says how it is supplied: `item.make_or_buy` (`make` or `buy`), `item.low_level_code` (the level at which MRP
+An item now says how it is supplied: `item.make_or_buy` (`make`, `buy` or `subcontract`: an outside firm makes it,
+`item.subcontractor_code`, an active supplier, required for a subcontract item and refused on any other, with
+`item.subcontract_lead_days`), `item.low_level_code` (the level at which MRP
 nets it; a component's code is higher than its parent's) and `item.lot_size_min` (the smallest quantity it is bought in).
 The lead time is the item's `default_lead_days`, or `item_location.lead_days_override` at a place.
 

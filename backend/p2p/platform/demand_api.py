@@ -186,6 +186,7 @@ async def import_file(
         "column_matching": matching.view() if matching else None,
         "material_requests": report.material_requests,
         "changes": [c.view() for c in report.changes],
+        "routed": [r.view() for r in report.routed],
         "warnings": [p.reason for p in report.warnings],
         "rejected": [{"line": p.line, "reason": p.reason} for p in report.rejected],
         "documents": demand_results.documents(db, report.import_id, ctx.user_id)

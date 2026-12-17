@@ -673,9 +673,9 @@ inputs:
       - [FG-02, RM-11, "0.15", LTR]
       - [FG-02, PK-01, "1", NOS]
   sales_order:
-    columns: [order_no, customer, product_code, qty, need_date]
+    columns: [order_no, customer, product_code, qty, need_date, location_code]
     rows:
-      - [SO-1001, Sahyadri Pump Distributors, FG-01, "60", "2026-12-10"]
+      - [SO-1001, Sahyadri Pump Distributors, FG-01, "60", "2026-12-10", PLT-CKN]
   demand_plan:
     columns: [plan_no, product_code, qty, period, status]
     rows:

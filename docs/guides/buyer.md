@@ -1,6 +1,6 @@
 # Buyer guide
 
-Start on **Dashboard** for buying work that needs you. Use **Exceptions** for late supply, changed demand and missing supplier replies. Open the case, act on it and use **Close case** when offered.
+Start on **Dashboard** for buying work that needs you. Use **Exceptions** for late supply, changed demand and missing supplier replies. Open the case, act on it and use **Close case** when offered. A changed sales order on an order or RFQ already with a supplier is marked high priority. A subcontracted item is bought from its subcontractor only.
 
 ## Source an approved request
 

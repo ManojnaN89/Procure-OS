@@ -612,6 +612,14 @@ const DemandView = {
     const warningList = warnings.length
       ? `<div class="u-mt-3">${UI.callout("info", "Warnings", `<ul class="u-list">${warnings.map((w) => `<li>${UI.documentText(w)}</li>`).join("")}</ul>`)}</div>`
       : "";
+    // each sales order line, routed by how its product is fulfilled: made, bought or subcontracted
+    const routed = Array.isArray(r.routed) ? r.routed : [];
+    const routedList = routed.length
+      ? `<div class="u-strong u-mt-4 u-mb-2">Sales order lines routed</div>
+         <ul class="u-list u-text-sm">
+           ${routed.map((x) => `<li>${this.esc(`${x.order_no} ${x.product_code} at ${x.location_code}: ${x.note}`)}</li>`).join("")}
+         </ul>`
+      : "";
     const changeList = changes.length
       ? `<div class="u-strong u-mt-4 u-mb-2">Changes applied</div>
          <ul class="u-list u-text-sm">
@@ -623,7 +631,7 @@ const DemandView = {
       actions: r.dry_run ? "" : '<button type="button" class="btn btn-sm" data-dismiss-import>Dismiss</button>',
       sub: this.esc(r.mapping_version ? `Column mapping version ${r.mapping_version}` : "Default column mapping"),
       body: UploadColumns.result(r.column_matching, r.dry_run) + stats + this.rowReasons("Rows left out", refused) +
-        this.rowReasons("Skipped rows", r.skipped_rows || []) + warningList + changeList +
+        this.rowReasons("Skipped rows", r.skipped_rows || []) + warningList + routedList + changeList +
         (r.dry_run ? "" : this.documentResult(r.documents, { refused: refused.length, changed: r.changed, loaded: r.loaded })) +
         this.mrpNext(r) +
         UI.pageActions(!r.dry_run && r.documents?.materials?.some((row) => row.stock_check) && Auth.can("material.manage")

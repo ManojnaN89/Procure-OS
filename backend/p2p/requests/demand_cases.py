@@ -3,7 +3,7 @@ ordered or out for quotation (or the supplier promises later than the new date),
 than is now needed.
 
 A case is a task of kind `demand_change` (owner, due date in working days on the place's calendar, escalation to the
-owner's manager) with its document, lines and excess in `demand_change_case`. The platform does not touch the order:
+owner's manager; priority `high` when the buyer's document is already with a supplier, an order or an RFQ) with its document, lines and excess in `demand_change_case`. The platform does not touch the order:
 the person revises it, cancels it or keeps the goods, then closes the case with what they did.
 """
 
@@ -35,6 +35,14 @@ LINKS = {
     "request": "#/requisitions/{}",
     "material_request": "#/material-requests",
 }
+
+
+WITH_SUPPLIER = ("po", "rfq")  # a change on an order or a quotation request already with a supplier is urgent
+
+
+def priority(case: "Pending") -> str:
+    """`high` for the buyer's case on a document already with a supplier, else `normal`."""
+    return "high" if case.owner_kind == "buyer" and case.doc_type in WITH_SUPPLIER else "normal"
 
 
 class CaseError(Exception):
@@ -115,6 +123,13 @@ def open_case(db: Session, tenant: str, case: Pending) -> dict[str, Any]:
         db, tenant, kind=KIND, title=case.title[:200], assignee=login, sla_hours=days * calendar.hours_per_day,
         escalation_chain=chain(db, tenant, login), payload=payload, calendar=calendar, email_note=case.next_step,
     )  # fmt: skip
+    urgency = priority(case)
+    if urgency != "normal":
+        db.execute(text("update task set priority = :p where id = :i"), {"p": urgency, "i": task_id})
+        audit.record(
+            db, audit.SYSTEM, "task.priority", "task", task_id, before={"priority": "normal"},
+            after={"priority": urgency}, reason=f"{case.doc_no} is already with the supplier",
+        )  # fmt: skip
     db.execute(
         text(
             "insert into demand_change_case (task_id, change_id, owner_kind, doc_type, doc_no, lines, excess, amount) "
@@ -133,7 +148,7 @@ def open_case(db: Session, tenant: str, case: Pending) -> dict[str, Any]:
         "task_id": task_id, "owner_kind": case.owner_kind, "doc_type": case.doc_type, "doc_no": case.doc_no,
         "assignee": name_of(db, code) if code else f"user {login}", "assignee_id": login, "assignee_code": code,
         "due_at": due.isoformat(), "excess": {k: f"{v.normalize():f}" for k, v in case.excess.items()},
-        "amount": None if case.amount is None else str(case.amount), "lines": case.lines,
+        "amount": None if case.amount is None else str(case.amount), "lines": case.lines, "priority": urgency,
     }  # fmt: skip
 
 
@@ -187,7 +202,7 @@ def open_cases(db: Session) -> list[dict[str, Any]]:
     rows = db.execute(
         text(
             "select c.task_id, c.owner_kind, c.doc_type, c.doc_no, c.amount, t.title, t.assignee, t.created_at, "
-            "t.payload from demand_change_case c join task t on t.id = c.task_id "
+            "t.payload, t.priority from demand_change_case c join task t on t.id = c.task_id "
             "where c.closed_at is null and t.status in ('open', 'overdue') order by c.task_id"
         )
     ).mappings()

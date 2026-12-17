@@ -428,6 +428,8 @@ TABLES: tuple[Table, ...] = (
             ("active", "boolean"),
             ("batch_controlled", "boolean"),
             ("shelf_life_days", "integer"),
+            ("subcontractor_code", "text"),  # a subcontract item's maker and its lead time (0317)
+            ("subcontract_lead_days", "integer"),
         ),
         ("code",),
         (("category_code", "item_category", "code"),),

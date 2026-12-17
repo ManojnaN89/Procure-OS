@@ -659,11 +659,11 @@ inputs:
       - [FG-GL-250, PK-SHRINK, "0.08", KGS]
       - [FG-GL-250, PK-TAPE, "0.01", NOS]
   sales_order:
-    columns: [order_no, customer, product_code, qty, need_date]
+    columns: [order_no, customer, product_code, qty, need_date, location_code]
     rows:
-      - [SO-2627-0451, Sunrise Distributors, FG-CC-75, "900", "2026-12-10"]
-      - [SO-2627-0458, Metro Retail, FG-BT-150, "520", "2026-12-14"]
-      - [SO-2627-0463, Coastal Traders, FG-CS-100, "360", "2026-12-21"]
+      - [SO-2627-0451, Sunrise Distributors, FG-CC-75, "900", "2026-12-10", PLT-BLR]
+      - [SO-2627-0458, Metro Retail, FG-BT-150, "520", "2026-12-14", PLT-BLR]
+      - [SO-2627-0463, Coastal Traders, FG-CS-100, "360", "2026-12-21", PLT-BLR]
   demand_plan:
     columns: [plan_no, product_code, qty, period, status]
     rows:

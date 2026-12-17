@@ -78,8 +78,9 @@ def make_requests(
 ) -> list[str]:
     """A material request for every open production order (joiner plan of a department, MRP plan at a location) whose
     lines have none yet; lines loaded later are added to its open material request, or make a new one when it is issued
-    or cancelled. An MRP plan's request is numbered `<plan>/<location>` and has no product. Only a `stock` requirement asks
-    the store: a non-stock, service or replenishment one is met by the order raised for it and never becomes a line here.
+    or cancelled. An MRP plan's request is numbered `<plan>/<location>` and has no product. Only an open requirement asks
+    the store (`stock`, or a sales order's bought or subcontracted product); a non-stock, service or replenishment one
+    recorded `raised` is met by the order raised for it and never becomes a line here.
     Returns the numbers made or added to. Commits."""
     today = today or business_today()
     rows = db.execute(
@@ -93,7 +94,9 @@ def make_requests(
             "as product_code, coalesce(p.need_by, r.need_by) as order_need_by, i.base_uom "
             "from material_requirement r left join production_order p on p.id = r.production_order_id "
             "join item i on i.code = r.item_code "
-            "where r.status = 'open' and coalesce(p.status, 'open') = 'open' and r.requirement_kind = 'stock' "
+            # an open requirement asks the store; a sales order's bought or subcontracted product is netted the same way
+            "where r.status = 'open' and coalesce(p.status, 'open') = 'open' "
+            "and r.requirement_kind in ('stock', 'non_stock', 'subcontract') "
             "and (cast(:run as bigint) is null or r.mrp_run_id = :run) "
             "and not exists (select 1 from material_request_line l where l.requirement_id = r.id) "
             "order by coalesce(p.need_by, r.need_by), order_no, r.id"

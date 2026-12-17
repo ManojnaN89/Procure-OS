@@ -166,7 +166,7 @@ class PlanMaker:
                     if self.R.bern(cfg["sales_share"]):
                         reason = f"SO-{2000 + len(sales) + 1}"
                         need = self._work(start + timedelta(days=self.R.randint(5, 10)))
-                        sales.append([reason, self.R.choice(cfg["customers"]), product, str(qty), need.isoformat()])
+                        sales.append([reason, self.R.choice(cfg["customers"]), product, str(qty), need.isoformat(), self.loc])
                     else:
                         reason = f"DP-{month:%Y-%m}"
                         planned += qty

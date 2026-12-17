@@ -2,6 +2,10 @@
 
 Start on **Dashboard** for shortages and stock checks. Use **Planning** for production orders, MRP runs and follow-up.
 
+## Sales orders
+
+Load sales orders in **Demand imports** (file kind Sales orders). Each line needs the product and the stock location it ships from. The import says what each line became: a made product gets a production order for **Run MRP** (unless your ERP sends production orders), a bought product is checked against stock and only the shortfall is bought, and a subcontracted product is bought from its subcontractor. Send the line again to change it or with status `cancelled` to cancel it: what it made follows, and the buyer gets a high-priority case when an order is already with the supplier.
+
 ## Run MRP
 
 If the company's ERP sends its own MRP results, **MRP** shows them and does not offer **Run MRP**.
