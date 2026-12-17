@@ -282,6 +282,7 @@ def test_the_catalogue_estimate_and_create_refuse_items_made_in_house(world: Ses
 def test_the_form_lists_only_usable_department_centres_and_applies_its_default(world: Session) -> None:
     requester = _asker(world)
     world.execute(text("insert into location (code, name) values ('WH-OTHER', 'Other store')"))
+    world.execute(text("delete from cost_centre where code = 'CC-LOG'"))  # this test lays out its own centres
     world.execute(
         text("""
         insert into cost_centre (code, name, department_code, location_code, active) values

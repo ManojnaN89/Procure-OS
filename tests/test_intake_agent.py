@@ -50,6 +50,13 @@ def world(shop: Session) -> Session:  # noqa: F811
         )
     )
     x(text("update item set standard_price = 100 where code in ('A', 'B', 'D')"))
+    # the keeper's department (LOG) has a cost centre to charge: a person's request is refused without one
+    x(
+        text(
+            "insert into cost_centre (code, name, department_code, location_code, active) "
+            "values ('CC-LOG', 'Logistics', 'LOG', 'WH-BLR', true) on conflict (code) do nothing"
+        )
+    )
     shop.commit()
     return shop
 
