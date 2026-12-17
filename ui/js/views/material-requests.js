@@ -335,6 +335,7 @@ const MaterialRequestsView = {
       ? `<a class="btn btn-primary" href="${StoreCheckView.href(r.store_check_no)}">Confirm stock check</a>`
       : anySetAside ? `<button type="button" class="btn btn-primary" data-mr="issue" data-i="${i}" aria-label="Issue for production">Issue</button>` : "";
     return [primary, [anySetAside ? UI.moreItem("Issue part", { icon: "package-export", data: { mr: "part" } }) : "",
+      r.lines.some((l) => l.status === "open") ? UI.moreItem("Change a line", { icon: "adjustments", data: { mr: "edit" } }) : "",
       UI.moreItem("Cancel request", { icon: "x", danger: true, data: { mr: "cancel", i } })].filter(Boolean)];
   },
 
@@ -635,6 +636,7 @@ const MaterialRequestsView = {
 
   act(kind, r, box) {
     if (!box) return;
+    if (kind === "edit") { this.editLine(r, box); return; }
     const issue = kind === "issue" || kind === "part";
     const partial = kind === "part";
     box.innerHTML = `
@@ -704,6 +706,54 @@ const MaterialRequestsView = {
         href: "#/material-requests/" + encodeURIComponent(r.no) });
       const panel = box.closest("dialog");
       if (panel) { UI.moveToasts(panel); panel.querySelector("[data-close-panel]").click(); }
+      await this.load();
+    });
+  },
+
+  /**
+   * Change one open line: a new quantity (in the stock unit; zero cancels the line) or need-by, with a reason. Less needed
+   * releases stock and cuts requests not yet with the buyer; more is bought by the stock check that runs again.
+   */
+  editLine(r, box) {
+    const open = r.lines.filter((l) => l.status === "open");
+    box.innerHTML = `
+      <div class="panel" data-mr-edit>
+        <div class="panel-title">Change a line: ${this.esc(r.no)}</div>
+        <div class="form-grid">
+          <label>Line<select name="line">${open.map((l) => `<option value="${this.esc(l.line_no)}" data-qty="${this.esc(l.need_qty)}" data-need="${this.esc(l.need_by || r.need_by || "")}">${this.esc(l.item_code)} · ${this.esc(l.item_name || "")} (${this.esc(UI.quantity(l.need_qty, l.uom))})</option>`).join("")}</select></label>
+          <label>Quantity needed<input name="qty" inputmode="decimal" required></label>
+          <label>Needed by<input type="date" name="need_by" required></label>
+          <label>Reason<input name="reason" required autocomplete="off"></label>
+        </div>
+        <p class="help">Zero cancels the line. Less releases what is set aside and cuts requests the buyer does not have yet; more is bought through the stock check.</p>
+        ${UI.formActions({ primary: '<button type="button" class="btn btn-primary btn-sm" data-mr-edit-save>Save change</button>',
+          secondary: '<button type="button" class="btn btn-sm" data-mr-edit-back>Back</button>' })}
+        <div class="field-error" data-mr-edit-error role="alert"></div>
+      </div>`;
+    const panel = box.querySelector("[data-mr-edit]");
+    const pick = panel.querySelector('[name="line"]');
+    const fill = () => {
+      const option = pick.selectedOptions[0];
+      panel.querySelector('[name="qty"]').value = option ? formatQty(option.dataset.qty) : "";
+      panel.querySelector('[name="need_by"]').value = option ? String(option.dataset.need).slice(0, 10) : "";
+    };
+    pick.addEventListener("change", fill);
+    fill();
+    panel.querySelector("[data-mr-edit-back]").addEventListener("click", () => { box.innerHTML = ""; });
+    panel.querySelector('[name="qty"]').focus();
+    const save = panel.querySelector("[data-mr-edit-save]");
+    save.addEventListener("click", async () => {
+      const err = panel.querySelector("[data-mr-edit-error]");
+      const reason = panel.querySelector('[name="reason"]').value.trim();
+      err.textContent = reason ? "" : "Say why the line changes.";
+      if (!reason) return;
+      save.disabled = true;
+      const res = await API.putJSON(`/api/material-requests/${encodeURIComponent(r.no)}/lines/${encodeURIComponent(pick.value)}`, {
+        qty: panel.querySelector('[name="qty"]').value.trim(), need_by: panel.querySelector('[name="need_by"]').value || null, reason,
+      }).catch(() => ({ ok: false, data: { detail: "The screen could not reach the server just now. Try again." } }));
+      save.disabled = false;
+      if (!res.ok) { err.textContent = OpsKit.errorText(res.data); return; }
+      UI.toast(`${r.no} line ${pick.value} changed`, "success", "#/material-requests/" + encodeURIComponent(r.no));
       await this.load();
     });
   },

@@ -1,8 +1,11 @@
 ﻿/**
- * Bills of material: every bill the ERP sends, one row per parent item, read only. A row opens the whole tree in
+ * Bills of material: every bill, one row per parent item. A row opens the whole tree in
  * force today: each part with its place in the tree, how much one parent takes, the unit, the scrap it carries and
  * whether the part is made or bought. The parent row stays where it is while its tree opens under it, and a part
- * that is itself made folds away into itself, so a deep tree stays readable.
+ * that is itself made folds away into itself, so a deep tree stays readable. Where the platform keeps the bills (no
+ * ERP owns them) the Planner changes one on its page: Edit opens its components with their quantity and scrap, adds or
+ * takes off a component, and Save makes the next version from a date with a reason (PUT /api/bom/{parent}). The ERP's
+ * bills stay read only, with the reason in words.
  */
 const BomsView = {
   rows: [],
@@ -70,7 +73,7 @@ const BomsView = {
       ], "components") :
         UI.emptyState({ title: "No bill of material for this item", compact: true,
           actions: `<a href="#/items/${encodeURIComponent(wanted)}">Open item</a>` });
-      if (row) await this.show(row, body.querySelector("[data-bom-full]"));
+      if (row) await this.show(row, body.querySelector("[data-bom-full]"), { edit: true });
       return;
     }
     body.innerHTML = (this.rows.length ?
@@ -179,7 +182,7 @@ const BomsView = {
     ], "Bill of material summary") + Master.bomTable(rows);
   },
 
-  async show(row, box) {
+  async show(row, box, { edit = false } = {}) {
     const code = this.codeOf(row);
     box.innerHTML = UI.skeletonRows(3, "Components");
     if (!this.trees.has(code) || this.trees.get(code)?.state === "error") {
@@ -190,7 +193,98 @@ const BomsView = {
       }
     }
     if (!box.isConnected) return;
-    box.innerHTML = this.treeMarkup(code, row);
+    box.innerHTML = this.treeMarkup(code, row) + (edit ? this.editNote(this.trees.get(code)) : "");
     Master.wireBomTree(box);
+    box.querySelector("[data-bom-edit]")?.addEventListener("click", () => this.openEditor(box, code));
+  },
+
+  // ---- changing a bill: a new version from a date -------------------------------------------------------
+
+  /** Edit for a bill the platform keeps; the reason in words where it is read only. */
+  editNote(payload) {
+    if (!payload || payload.state) return "";
+    if (payload.editable) {
+      return '<div class="btn-row u-mt-3"><button type="button" class="btn btn-sm" data-bom-edit>Edit bill</button></div>';
+    }
+    return payload.read_only_reason ? `<p class="cell-muted u-mt-3" data-bom-read-only>${Master.esc(payload.read_only_reason)}</p>` : "";
+  },
+
+  editRow(line) {
+    const code = line.component_item_code || "";
+    const name = Master.esc(line.component_name || "");
+    const component = code
+      ? `${Master.esc(code)}${name ? ` <span class="cell-muted">${name}</span>` : ""}`
+      : '<input name="component_item_code" aria-label="Component item code" placeholder="Item code" required>';
+    return `<tr data-bom-edit-line data-line-no="${Master.esc(line.line_no || "")}" data-code="${Master.esc(code)}">
+      <td>${component}</td>
+      <td><input name="qty_per" inputmode="decimal" required aria-label="Quantity per of ${Master.esc(code || "the new component")}" value="${Master.esc(line.qty_per || "")}"></td>
+      <td><input name="scrap_pct" inputmode="decimal" aria-label="Scrap percentage of ${Master.esc(code || "the new component")}" value="${Master.esc(line.scrap_pct || "0")}"></td>
+      <td><button type="button" class="btn btn-sm btn-ghost" data-bom-remove>Remove</button></td></tr>`;
+  },
+
+  openEditor(box, code) {
+    const payload = this.trees.get(code);
+    if (!payload || box.querySelector("[data-bom-editor]")) return;
+    const lines = (payload.lines || []).filter((line) => Number(line.level || 1) === 1);
+    const form = document.createElement("form");
+    form.dataset.bomEditor = "";
+    form.className = "card u-stack-sm u-mt-3";
+    form.innerHTML = `<h2 class="panel-title">Change ${Master.esc(code)}: a new version</h2>
+      <div class="table-wrap"><table class="data-table"><thead><tr><th>Component</th><th>Quantity per</th><th>Scrap %</th><th><span class="sr-only">Remove</span></th></tr></thead>
+      <tbody data-bom-edit-lines>${lines.map((line) => this.editRow(line)).join("")}</tbody></table></div>
+      <div class="btn-row"><button type="button" class="btn btn-sm" data-bom-add>Add component</button></div>
+      <div class="form-grid">
+        <label>In force from<input type="date" name="effective_from" required min="${businessToday()}" value="${businessToday()}"></label>
+        <label>Reason<input name="reason" required placeholder="Why the bill changes"></label>
+      </div>
+      <p class="help">The version in force now stays for history. A plan made before this change has to run again.</p>
+      ${UI.formActions({
+        primary: '<button type="submit" class="btn btn-primary btn-sm">Save new version</button>',
+        secondary: '<button type="button" class="btn btn-sm" data-bom-edit-cancel>Cancel</button>',
+      })}
+      <div class="field-error" data-bom-edit-error role="alert"></div>`;
+    box.append(form);
+    const body = form.querySelector("[data-bom-edit-lines]");
+    form.addEventListener("click", (event) => {
+      const remove = event.target.closest("[data-bom-remove]");
+      if (remove) remove.closest("tr").remove();
+    });
+    form.querySelector("[data-bom-add]").addEventListener("click", () => {
+      body.insertAdjacentHTML("beforeend", this.editRow({}));
+      body.lastElementChild.querySelector("input")?.focus();
+    });
+    form.querySelector("[data-bom-edit-cancel]").addEventListener("click", () => form.remove());
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      void this.saveVersion(form, box, code);
+    });
+    form.querySelector('input[name="qty_per"]')?.focus();
+  },
+
+  async saveVersion(form, box, code) {
+    const error = form.querySelector("[data-bom-edit-error]");
+    error.textContent = "";
+    const lines = [...form.querySelectorAll("[data-bom-edit-line]")].map((tr) => ({
+      ...(tr.dataset.lineNo ? { line_no: Number(tr.dataset.lineNo) } : {}),
+      component_item_code: tr.dataset.code || tr.querySelector('[name="component_item_code"]').value.trim(),
+      qty_per: tr.querySelector('[name="qty_per"]').value.trim(),
+      scrap_pct: tr.querySelector('[name="scrap_pct"]').value.trim() || "0",
+    }));
+    const button = form.querySelector('button[type="submit"]');
+    button.disabled = true;
+    const { ok, data } = await API.putJSON("/api/bom/" + encodeURIComponent(code), {
+      lines, effective_from: form.elements.effective_from.value, reason: form.elements.reason.value.trim(),
+    }).catch(() => ({ ok: false, data: {} }));
+    button.disabled = false;
+    if (!ok) {
+      error.textContent = (typeof data.detail === "string" && data.detail) || "The bill could not be saved. Try again.";
+      return;
+    }
+    const orders = (data.orders || []).length;
+    UI.toast(`Version ${data.version} of ${code} saved, in force from ${UI.date(data.effective_from)}` +
+      (orders ? `. Run MRP again for ${plural(orders, "open production order")}` : ""), "success");
+    this.trees.delete(code);
+    const row = this.rows.find((entry) => this.codeOf(entry) === code) || { parent_item_code: code };
+    await this.show(row, box, { edit: true });
   },
 };

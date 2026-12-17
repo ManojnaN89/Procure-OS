@@ -19,7 +19,7 @@ from starlette.datastructures import UploadFile as FormFile
 
 from p2p.formulas.calendar import IST, business_now, business_today
 from p2p.formulas.orders import current_gst_rate
-from p2p.masters import bulk, categories, item_inventory, prospects, supplier_status, suppliers
+from p2p.masters import bom_edit, bulk, categories, item_inventory, prospects, supplier_status, suppliers
 from p2p.masters import documents_and_contracts as masters
 from p2p.masters.importer import UPLOAD_TABLES
 from p2p.masters.schema import upload_title
@@ -952,4 +952,54 @@ def get_bom(parent_item_code: str, db: Db, ctx: MasterView) -> dict[str, Any]:
     tree = _bom_tree(db, parent_item_code, business_today())
     if tree is None:
         raise HTTPException(404, f"There is no bill of materials in force for {parent_item_code}.")
-    return tree
+    return {**tree, **_bom_editable(db, ctx)}
+
+
+def _bom_editable(db: Session, ctx: routing.TenantContext) -> dict[str, Any]:
+    """Whether this person may change the bill here, and why not when they may not."""
+    reason = bom_edit.read_only_reason(db)
+    if reason is None and not can(db, ctx.user_id, "master.edit"):
+        reason = "Only a person who may change items and bills of material (the Planner) changes a bill."
+    return {"editable": reason is None, "read_only_reason": reason}
+
+
+@router.get("/bom/{parent_item_code}/versions")
+def bom_versions(parent_item_code: str, db: Db, ctx: MasterView) -> list[dict[str, Any]]:
+    """Every version of one parent's bill, newest first: a change makes a new version and the old one stays."""
+    return bom_edit.versions(db, parent_item_code)
+
+
+class BomLineIn(BaseModel):
+    line_no: int | None = None
+    component_item_code: str
+    qty_per: str
+    scrap_pct: str = "0"
+
+
+class BomChange(BaseModel):
+    lines: list[BomLineIn]
+    effective_from: date | None = None
+    reason: str = ""
+
+
+@router.put("/bom/{parent_item_code}")
+def change_bom(
+    parent_item_code: str,
+    payload: BomChange,
+    db: Db,
+    ctx: Annotated[routing.TenantContext, Depends(require("master.edit"))],
+) -> dict[str, Any]:
+    """A new version of the bill from a date (today by default): quantities, scrap, components added or taken off.
+    Refused where the ERP keeps the bills; the version before stays for history."""
+    try:
+        return bom_edit.save_version(
+            db,
+            user_actor(ctx.user_id),
+            parent_item_code,
+            [line.model_dump() for line in payload.lines],
+            effective_from=payload.effective_from,
+            reason=payload.reason,
+        )
+    except bom_edit.BomEditError as exc:
+        db.rollback()
+        raise HTTPException(exc.status, str(exc)) from None
