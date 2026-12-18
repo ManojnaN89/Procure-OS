@@ -19,7 +19,7 @@ from p2p.formulas.quantities import STORAGE_MAX
 from p2p.masters import standard_prices
 from p2p.masters.importer import ImportReport, Problem, read_table
 from p2p.masters.schema import Table
-from p2p.platform import audit, company_state, settings
+from p2p.platform import audit, company_state, settings, tenants
 from p2p.platform.sod import Actor, user
 from p2p.receiving import batches
 
@@ -79,6 +79,34 @@ _RESERVED = (
 )
 
 
+# per open order line: what a store check's confirmation pegged on it for open material request lines that did not buy it
+# (requests/supply_dates.py, B1), at most what the line still brings. Those goods are on order, but for the orders.
+FREE_PEGGED = """
+    select pl.po_no, pl.line_no, pl.item_code, po.ship_to_location as location_code,
+           least(pg.qty, greatest(coalesce(pl.base_qty, pl.qty) * greatest(pl.qty - pl.received_qty, 0) / pl.qty, 0))
+           as qty
+    from (select sp.po_no, sp.po_line_no, sum(sp.qty) as qty from supply_peg sp
+          join material_request_line m on m.id = sp.mr_line_id and m.status = 'open'
+          where not exists (select 1 from po_line_source s join material_request_buy b
+                            on b.request_no = s.request_no and b.request_line_no = s.request_line_no
+                            where s.po_no = sp.po_no and s.po_line_no = sp.po_line_no and b.mr_line_id = sp.mr_line_id)
+          group by sp.po_no, sp.po_line_no) pg
+    join po_line pl on pl.po_no = pg.po_no and pl.line_no = pg.po_line_no
+    join po on po.no = pl.po_no
+    where pl.status in ('open', 'part_received') and pl.qty > 0
+      and po.status in ('draft', 'submitted', 'approved', 'sent', 'acknowledged', 'part_received')
+"""
+
+
+def _pegged_on_order(db: Session) -> dict[tuple[str, str], Decimal]:
+    """Per item-location, what is on order but pegged for material requests by a confirmed store check."""
+    found: dict[tuple[str, str], Decimal] = {}
+    sql = f"select item_code, location_code, sum(qty) from ({FREE_PEGGED}) p group by 1, 2"  # noqa: S608 - fixed SQL
+    for item, place, qty in db.execute(text(sql)):
+        found[(item, place)] = Decimal(qty)
+    return found
+
+
 @dataclass
 class StockLine:
     item_code: str
@@ -98,7 +126,7 @@ class StockLine:
     last_movement: str | None
     status: str  # judged on the free stock: what is set aside for material requests is not there for anything else
     reserved: Decimal = Decimal(0)  # set aside for open material requests
-    for_requests: Decimal = Decimal(0)  # of on_order, what is bought for material requests
+    for_requests: Decimal = Decimal(0)  # of on_order, what is bought (or pegged) for material requests
     quarantine: Decimal = Decimal(0)  # held, waiting for a quality decision (not in on_hand)
     blocked: Decimal = Decimal(0)  # held, judged bad (not in on_hand)
     holds: int = 0  # open holds
@@ -164,10 +192,13 @@ def stock_levels(db: Session, *, location: str | None = None, item: str | None =
     out = []
     held = _material_held(db)
     quality = _held_quality(db)
+    pegged = _pegged_on_order(db)
     for r in db.execute(text(sql + " order by l.location_code, l.item_code"), params).mappings():
         on_order = r["on_order"]
-        reserved, coming = held.get((r["item_code"], r["location_code"]), (Decimal(0), Decimal(0)))
-        for_requests = min(coming, on_order)  # what was requested for them and has not arrived is still on order
+        key = (r["item_code"], r["location_code"])
+        reserved, coming = held.get(key, (Decimal(0), Decimal(0)))
+        # what was requested for them, or a confirmed check pegged for them, and has not arrived is still on order
+        for_requests = min(coming + pegged.get(key, Decimal(0)), on_order)
         out.append(
             StockLine(
                 item_code=r["item_code"],
@@ -726,6 +757,11 @@ def post_issue(
         db.rollback()
         raise
     db.commit()
+    from p2p.requests import autoflow  # noqa: PLC0415 - the requests build on the stock services
+
+    autoflow.after_stock_fell(
+        db, tenants.slug_of(str(db.get_bind().engine.url.database or "")), item, location, movement
+    )
     return movement
 
 

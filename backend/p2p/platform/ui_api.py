@@ -1255,7 +1255,7 @@ def get_requisition(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         db,
         "select rl.line_no, rl.item_code, coalesce(i.name, rl.free_text) as name, rl.qty, rl.uom, rl.est_price, rl.need_by, "
         "i.base_uom, i.attributes, "
-        "rl.est_source, rl.reason, rl.status, rl.delivery_location, rl.cost_centre_code, rl.project_code, "
+        "rl.est_source, rl.reason, rl.status, rl.delivery_location, rl.cost_centre_code, rl.project_code, rl.order_by, "
         "d.method as source_method, d.reason as source_reason, "
         "d.rfq_no as source_rfq, d.contract_code as source_contract, d.route, d.route_rule, d.checks as route_checks, "
         "coalesce(f.min_quotes, d.min_quotes) as min_quotes, d.window_value, "
@@ -1408,6 +1408,7 @@ def get_requisition(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
                 "allocations": allocations_by_line.get(int(line["line_no"]), []),
                 "value": str(round_money(line["qty"] * line["est_price"])) if line["est_price"] is not None else None,
                 "need_by": line["need_by"].isoformat() if line["need_by"] else None,
+                "order_by": line["order_by"].isoformat() if line["order_by"] else None,
                 "reason": rows[0]["justification"]
                 if rows[0]["channel"] == "form" and (line["reason"] or "").startswith("Asked for in the message as ")
                 else line["reason"],

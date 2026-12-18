@@ -680,12 +680,12 @@ inputs:
     - [NSMO-2702-01, NSW-APFC, 2, '2027-02-10', NSSO-2713, NSW-VAD]
     - [NSMO-2703-01, NSW-TRUNK, 6, '2027-03-02', NSSO-2714, NSW-HSR]
   sales_order:
-    columns: [order_no, customer, product_code, qty, need_date, status]
+    columns: [order_no, customer, product_code, qty, need_date, location_code, status]
     rows:
-    - [NSSO-2711, Mahi Textile Utilities, NSW-LTDB, 3, '2027-01-22', open]
-    - [NSSO-2712, Nilgiri Cold Storage Systems, NSW-MCC, 2, '2027-02-02', open]
-    - [NSSO-2713, Dharini Ceramic Kilns, NSW-APFC, 2, '2027-02-22', open]
-    - [NSSO-2714, Vetrin Solar Fabrication, NSW-TRUNK, 6, '2027-03-09', open]
+    - [NSSO-2711, Mahi Textile Utilities, NSW-LTDB, 3, '2027-01-22', NSW-VAD, open]
+    - [NSSO-2712, Nilgiri Cold Storage Systems, NSW-MCC, 2, '2027-02-02', NSW-HSR, open]
+    - [NSSO-2713, Dharini Ceramic Kilns, NSW-APFC, 2, '2027-02-22', NSW-VAD, open]
+    - [NSSO-2714, Vetrin Solar Fabrication, NSW-TRUNK, 6, '2027-03-09', NSW-HSR, open]
   demand_plan:
     columns: [plan_no, product_code, qty, period, status]
     rows:

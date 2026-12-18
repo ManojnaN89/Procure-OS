@@ -271,7 +271,7 @@ def _run_mrp(ctx: worker.JobContext) -> None:
         if allowed:
             # The existing MRP service commits its own work. Hold that commit under the run marker.
             with Session(bind=db.connection(), join_transaction_mode="create_savepoint") as writer:
-                mrp.run(writer, audit.SYSTEM, today=day)
+                mrp.run(writer, audit.SYSTEM, today=day, release_by_autopilot=True)
             db.execute(text("update erp_sync_run set mrp_completed = true where id = :r"), {"r": run_id})
             audit.record(db, audit.SYSTEM, "erp.local_mrp", "erp_sync_run", run_id)
         db.commit()

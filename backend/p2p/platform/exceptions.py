@@ -585,7 +585,7 @@ def _demand(db: Session) -> Iterator[Stuck]:
             act=act, people=frozenset({code}) if code else frozenset(), see=(act,),
             case={
                 "task_id": c["task_id"], "owner_kind": kind, "outcomes": list(demand_cases.OUTCOMES[kind]),
-                "note_needed": list(demand_cases.NOTE_NEEDED),
+                "note_needed": list(demand_cases.NOTE_NEEDED), "priority": c["priority"],
             },
             task_id=c["task_id"],
         )  # fmt: skip

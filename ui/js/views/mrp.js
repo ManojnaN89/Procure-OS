@@ -22,6 +22,7 @@ const MrpView = {
   listFilter: "all",
   releaseResult: null,
   pendingNote: null,
+  pendingSweep: null,
 
   esc(value) {
     return escapeText(value);
@@ -126,6 +127,7 @@ const MrpView = {
       this.note(this.pendingNote);
       this.pendingNote = null;
     }
+    this.showSweep();
     this.runsError = null;
     try {
       this.runs = await API.getJSON("/api/mrp/runs");
@@ -322,6 +324,14 @@ const MrpView = {
       this.note(this.pendingNote);
       this.pendingNote = null;
     }
+    this.showSweep();
+  },
+
+  showSweep() {
+    const box = document.getElementById("mrpNote");
+    if (!this.pendingSweep || !box) return;
+    box.insertAdjacentHTML("beforeend", `<div role="status">${this.pendingSweep}</div>`);
+    this.pendingSweep = null;
   },
 
   // ---------------------------------------------------------------- 1. the trail, from the ERP file to purchase orders
@@ -755,9 +765,12 @@ const MrpView = {
       return;
     }
     const placeNames = new Map(choices.locations.map((place) => [place.code, place.name]));
+    const planned = choices.locations.filter((place) => place.open_orders > 0);
+    const everywhere = `${plural(planned.length, "place")} · ${plural(choices.orders.length, "open order")}. Each place is netted on its own stock and supply.`;
     options.innerHTML = `<label class="field">Plan by<select name="scope">
-      <option value="location">Place</option><option value="plan">Production order</option></select></label>
-      <label class="field" data-run-place>Place<select name="location" required>
+      <option value="all" selected>All places</option><option value="location">Place</option><option value="plan">Production order</option></select></label>
+      <p class="cell-muted" data-run-all>${this.esc(everywhere)}</p>
+      <label class="field" data-run-place hidden>Place<select name="location" required disabled>
         <option value="">Choose a place</option>${choices.locations.map((place) => `<option value="${this.esc(place.code)}"
           ${place.code === choices.default_location ? "selected" : ""}>${this.esc(place.name)} · ${plural(place.open_orders, "open order")}</option>`).join("")}
       </select></label>
@@ -766,12 +779,13 @@ const MrpView = {
           ${this.esc(order.order_no)} · ${this.esc(order.product_code)} · ${this.esc(placeNames.get(order.location_code))} · ${UI.date(order.need_by)}</option>`).join("")}
       </select></label>`;
     const { scope, location, plan } = form.elements;
+    const allNote = form.querySelector("[data-run-all]");
     form.addEventListener("change", () => {
-      const byPlace = scope.value === "location";
-      for (const [select, active] of [[location, byPlace], [plan, !byPlace]]) {
+      for (const [select, active] of [[location, scope.value === "location"], [plan, scope.value === "plan"]]) {
         select.disabled = !active;
         select.parentElement.hidden = !active;
       }
+      allNote.hidden = scope.value !== "all";
       error.hidden = true;
     });
     submit.disabled = false;
@@ -779,13 +793,13 @@ const MrpView = {
       event.preventDefault();
       if (running) return;
       const key = scope.value;
-      const value = form.elements.namedItem(key).value;
+      const chosen = key === "all" ? null : form.elements.namedItem(key);
       running = true;
-      cancel.disabled = submit.disabled = true;
-      scope.disabled = form.elements.namedItem(key).disabled = true;
+      cancel.disabled = submit.disabled = scope.disabled = true;
+      if (chosen) chosen.disabled = true;
       submit.textContent = "Running…";
       error.hidden = true;
-      const result = await this.runMrp({ [key]: value });
+      const result = await this.runMrp(chosen ? { [key]: chosen.value } : {}); // an empty body sweeps every place
       running = false;
       if (!dialog.isConnected) return;
       if (result.ok) {
@@ -793,8 +807,8 @@ const MrpView = {
         await this.showNewRun(result.data);
       } else {
         submit.textContent = "Run MRP";
-        cancel.disabled = submit.disabled = false;
-        scope.disabled = form.elements.namedItem(key).disabled = false;
+        cancel.disabled = submit.disabled = scope.disabled = false;
+        if (chosen) chosen.disabled = false;
         showError(result.message);
         UI.toast(result.message, "error");
       }
@@ -814,6 +828,8 @@ const MrpView = {
   },
 
   async showNewRun(run) {
+    // one place planned reads as that run; several places, a failure or items at a reorder point show the sweep
+    if (run?.sweep && (!run.no || run.sweep.reorder_points?.length)) this.pendingSweep = this.sweepNote(run.sweep);
     const lines = Array.isArray(run?.lines) ? run.lines : [];
     const short = lines.filter((line) => String(line.make_or_buy || "").toLowerCase() !== "make" && this.num(line.net) > 0).length;
     const made = lines.filter((line) => String(line.make_or_buy || "").toLowerCase() === "make" && this.num(line.net) > 0).length;
@@ -834,8 +850,30 @@ const MrpView = {
       if (container && window.location.hash === target) await this.renderRun(container, no);
       else window.location.hash = target; // the list leads to the run it just made
     } else if (container) {
+      if (run?.sweep) UI.toast(`MRP ran for ${plural(run.sweep.planned, "place")}`, run.sweep.failed ? "info" : "success");
       await this.renderList(container);
     }
+  },
+
+  /** What a sweep over every place did, place by place, and the items at their reorder point (shown, not requested). */
+  sweepNote(sweep) {
+    const places = (sweep.places || []).map((place) => {
+      const name = this.esc(place.location_name || place.location);
+      if (place.outcome !== "planned") return `<li><strong>${name}</strong>: not planned. ${this.esc(place.detail || "")}</li>`;
+      const run = `<a href="#/mrp/${encodeURIComponent(place.no)}">${this.esc(place.no)}</a>`;
+      const made = place.make ? `, ${plural(place.make, "planned production order")}` : "";
+      const held = place.release_guard?.status === "held" ? ` Held: ${this.esc(place.release_guard.reason)}` : "";
+      const released = place.status === "released" ? " Released to the store check." : "";
+      return `<li><strong>${name}</strong>: ${run}, ${plural(place.lines, "item")}, ${plural(place.short, "buy item")} short${made}.${released}${held}</li>`;
+    });
+    const reorder = sweep.reorder_points || [];
+    const restock = reorder.length
+      ? `<p>${plural(reorder.length, "item")} at or below the reorder point: ${reorder.slice(0, 8).map((row) =>
+        `${this.esc(row.item_name)} at ${this.esc(row.location_name)} (${this.esc(row.free)} ${this.esc(row.uom || "")} free, point ${this.esc(row.reorder_point)})`).join("; ")}${reorder.length > 8 ? "; …" : ""}.</p>
+        <p class="cell-muted">${this.esc(sweep.reorder_note)}</p>`
+      : "";
+    const title = `MRP ran for ${plural(sweep.planned, "place")}${sweep.failed ? `; ${plural(sweep.failed, "place")} not planned` : ""}`;
+    return UI.callout(sweep.failed ? "warning" : "success", title, `<ul>${places.join("")}</ul>${restock}`);
   },
 
   note(html) {

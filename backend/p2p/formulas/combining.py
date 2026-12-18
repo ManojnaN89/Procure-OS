@@ -3,7 +3,7 @@
 from datetime import date
 from decimal import Decimal
 
-from p2p.formulas.replenishment import purchase_quantity
+from p2p.formulas.replenishment import Sized, size_purchase
 
 
 def within_window(need_by: list[date], days: int) -> bool:
@@ -22,10 +22,26 @@ def combined_quantity(
 ) -> Decimal:
     """The combined line's quantity in the purchase unit: what all its sources need (stock unit), rounded up once to the
     pack and the minimum order, so two small needs are not rounded up twice."""
-    return purchase_quantity(
+    return combined_size(
+        sources, base_per_purchase_unit=base_per_purchase_unit, moq=moq, whole=whole, whole_purchase=whole_purchase
+    ).qty
+
+
+def combined_size(
+    sources: list[Decimal],
+    *,
+    base_per_purchase_unit: Decimal,
+    moq: Decimal,
+    whole: bool = False,
+    whole_purchase: bool = False,
+    round_up_moq: bool = True,
+) -> Sized:
+    """`combined_quantity` with what the rounding bought above the sources and why (`size_purchase`)."""
+    return size_purchase(
         sum(sources, Decimal(0)),
         base_per_purchase_unit=base_per_purchase_unit,
         moq=moq,
         whole=whole,
         whole_purchase=whole_purchase,
+        round_up_moq=round_up_moq,
     )

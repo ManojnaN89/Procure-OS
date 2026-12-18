@@ -65,7 +65,7 @@ TRUTH = {
 STYLES = ("formal", "terse", "chatty")
 # inputs/history/: the planning files of inputs/ over the year, each with a status; material requests are new
 PLANNING = {
-    "sales_order": "order_no,customer,product_code,qty,need_date,status",
+    "sales_order": "order_no,customer,product_code,qty,need_date,location_code,status",
     "demand_plan": "plan_no,product_code,qty,period,status",
     "production_order": "order_no,product_code,qty,need_by,reason,status",
     "production_order_line": "order_no,item_code,qty,unit,need_by,status",

@@ -16,7 +16,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 from test_orders import TODAY, _quote, shop  # noqa: F401 - fixtures
-from test_sourcing import Outbox, _request, _sender, db, outbox  # noqa: F401 - fixtures
+from test_sourcing import Outbox, _price, _request, _sender, db, outbox  # noqa: F401 - fixtures
 
 from p2p.orders import quotes
 from p2p.orders import service as ordering
@@ -251,3 +251,24 @@ def test_a_combined_award_is_refused_when_one_of_its_requests_moved(shop: Sessio
         quotes.award(shop, created.rfq_no, {1: "S1", 2: "S1", 3: "S1"}, sod.user(1), as_of=TODAY)
 
     assert shop.execute(text("select count(*) from award")).scalar_one() == 0
+
+
+def test_a_combined_rfq_asks_only_suppliers_with_a_price_on_file_when_there_are_enough(shop: Session) -> None:
+    # Given S2 and S3 have an active price for the seal (B) and the category wants two quotes
+    _price(shop, "S2", "B", "70", contract=None)
+    _price(shop, "S3", "B", "72", contract=None)
+    _three(shop)
+
+    created = _create(shop)
+
+    # Then the suppliers without a price on file are not asked
+    assert sorted(created.invited) == ["S2", "S3"]
+
+
+def test_a_combined_rfq_with_one_price_on_file_asks_as_before(shop: Session) -> None:
+    _price(shop, "S3", "B", "72", contract=None)
+    _three(shop)
+
+    created = _create(shop)
+
+    assert len(created.invited) == 3 and "S3" in created.invited

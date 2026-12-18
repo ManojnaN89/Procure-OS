@@ -720,8 +720,13 @@ def create_from_form(
                         f"Cost-centre splits require a purchase request line. {code} is handled by the store."
                     )
     centres = request_structure.form_cost_centres(db, user_id, person["department_code"])
+    # a line a project or a cost-centre split charges needs no cost centre of its own
+    charged = all(
+        id(line) in indexed_allocations or _project_centre(db, project)
+        for (line, _, _), project in zip(resolved, normal_projects, strict=True)
+    )
     try:
-        cost_centre = request_structure.form_cost_centre(centres, str(place), cost_centre)
+        cost_centre = request_structure.form_cost_centre(centres, str(place), cost_centre, required=not charged)
     except request_structure.StructureError as exc:
         raise FormError(str(exc)) from None
     gl_code = _checked_gl(db, gl_code)
@@ -760,6 +765,21 @@ def create_from_form(
         input_allocations=indexed_allocations,
         input_projects={id(line): code for (line, _, _), code in zip(resolved, normal_projects, strict=True)},
         priority=priority,
+    )
+
+
+def _project_centre(db: Session, project: str | None) -> bool:
+    """Whether a project charges its own active cost centre."""
+    if not project:
+        return False
+    return bool(
+        db.execute(
+            text(
+                "select 1 from project p join cost_centre c on c.code = p.cost_centre_code "
+                "where p.code = :p and c.active"
+            ),
+            {"p": project},
+        ).first()
     )
 
 

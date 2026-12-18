@@ -161,7 +161,7 @@ const DemandView = {
     }
     this.pendingFile = null; // a new visit starts with an empty file chooser
     this.importAllowed = false;
-    this.tab = ["load", "loaded", "changes", "need"].includes(params.tab) ? params.tab : null;
+    this.tab = ["load", "loaded", "orders", "changes", "need"].includes(params.tab) ? params.tab : null;
     this.needRows = null;
     this.needNames = new Map();
     this.needCursor = 0;
@@ -282,6 +282,7 @@ const DemandView = {
     const tabs = [
       { key: "load", label: "Load from the ERP", html: this.mayImport() ? (this.kind ? this.loadTab() : this.noKinds()) : "" },
       { key: "loaded", label: "Import history", count: this.imports.length || "", html: this.importsCard() },
+      { key: "orders", label: "Open orders", html: this.mayImport() ? DemandOrders.placeholder() : "" },
       { key: "mapping", label: "Column mapping", html: this.kind && this.mayImport() ? this.mappingCard() : "" },
       { key: "need", label: "Need checks", html: Auth.can("request.create", "request.approve", "material.manage", "mrp.run", "rfq.create", "grn.create")
         ? this.needCard() : "" },
@@ -612,6 +613,14 @@ const DemandView = {
     const warningList = warnings.length
       ? `<div class="u-mt-3">${UI.callout("info", "Warnings", `<ul class="u-list">${warnings.map((w) => `<li>${UI.documentText(w)}</li>`).join("")}</ul>`)}</div>`
       : "";
+    // each sales order line, routed by how its product is fulfilled: made, bought or subcontracted
+    const routed = Array.isArray(r.routed) ? r.routed : [];
+    const routedList = routed.length
+      ? `<div class="u-strong u-mt-4 u-mb-2">Sales order lines routed</div>
+         <ul class="u-list u-text-sm">
+           ${routed.map((x) => `<li>${this.esc(`${x.order_no} ${x.product_code} at ${x.location_code}: ${x.note}`)}</li>`).join("")}
+         </ul>`
+      : "";
     const changeList = changes.length
       ? `<div class="u-strong u-mt-4 u-mb-2">Changes applied</div>
          <ul class="u-list u-text-sm">
@@ -623,7 +632,7 @@ const DemandView = {
       actions: r.dry_run ? "" : '<button type="button" class="btn btn-sm" data-dismiss-import>Dismiss</button>',
       sub: this.esc(r.mapping_version ? `Column mapping version ${r.mapping_version}` : "Default column mapping"),
       body: UploadColumns.result(r.column_matching, r.dry_run) + stats + this.rowReasons("Rows left out", refused) +
-        this.rowReasons("Skipped rows", r.skipped_rows || []) + warningList + changeList +
+        this.rowReasons("Skipped rows", r.skipped_rows || []) + warningList + routedList + changeList +
         (r.dry_run ? "" : this.documentResult(r.documents, { refused: refused.length, changed: r.changed, loaded: r.loaded })) +
         this.mrpNext(r) +
         UI.pageActions(!r.dry_run && r.documents?.materials?.some((row) => row.stock_check) && Auth.can("material.manage")
@@ -632,9 +641,13 @@ const DemandView = {
     });
   },
 
-  // after production orders load, the next step is planning them: one click to MRP
   mrpNext(r) {
-    if (r.dry_run || this.kind?.kind !== "production_order" || !Auth.can("mrp.run") || (typeof Nav !== "undefined" && Nav.company().mrpFromErp)) return "";
+    if (r.dry_run) return "";
+    if (r.mrp_queued) {
+      return UI.callout("info", "Autopilot queued MRP",
+        "Autopilot will plan the imported orders and check stock. Any step that needs a person will appear in Exceptions.");
+    }
+    if (this.kind?.kind !== "production_order" || !Auth.can("mrp.run") || (typeof Nav !== "undefined" && Nav.company().mrpFromErp)) return "";
     if (r.loaded || r.changed) {
       return UI.callout("info", "Next: plan these orders",
         `MRP works out the parts to make and buy for ${plural(r.loaded + r.changed, "new or changed order")}.
@@ -1207,6 +1220,7 @@ const DemandView = {
     const imports = document.querySelector("[data-demand-imports]");
     if (imports) UI.bindTable(imports, { onOpen: (key, opener) =>
       this.previewImport(imports, this.imports.find((entry) => String(entry.id) === key), opener) });
+    DemandOrders.mount(document.querySelector("#dmBody [data-dm-orders]"));
     const changes = document.querySelector("[data-demand-changes]");
     if (changes) UI.bindTable(changes, { onOpen: (key, opener) => this.previewChange(changes, this.changes[Number(key)], opener) });
     document.querySelectorAll('button[data-tabs="dmTabs"]').forEach((button) => {
@@ -1379,5 +1393,103 @@ const DemandView = {
     const at = new Date(iso);
     if (Number.isNaN(at.getTime())) return "";
     return at.toLocaleTimeString(AppConfig.currencyLocale, { hour: "2-digit", minute: "2-digit" });
+  },
+};
+
+/**
+ * Open orders: the open production orders and sales order lines, each with Change and Cancel where they may be changed
+ * here (GET /api/demand/orders). A change goes through the same path as a re-sent file (PUT
+ * /api/demand/production-orders/{no} or /sales-orders/{no}/{product}), so what is cut, released, bought again or put to
+ * the buyer is what the file would do. The ERP's own orders show why they are changed in the ERP instead.
+ */
+const DemandOrders = {
+  data: null,
+
+  placeholder() {
+    return '<div data-dm-orders>' + UI.loadingState(3, "Loading the open orders…") + "</div>";
+  },
+
+  async mount(host) {
+    if (!host) return;
+    try {
+      this.data = await API.getJSON("/api/demand/orders");
+    } catch (error) {
+      if (host.isConnected) host.innerHTML = error?.status === 403 ? UI.noAccess({ what: "the open orders", error })
+        : UI.errorState({ title: "The open orders could not load", text: "Reload the page to try again." });
+      return;
+    }
+    if (host.isConnected) this.draw(host);
+  },
+
+  rows(kind) {
+    return (this.data && this.data[kind === "production" ? "production_orders" : "sales_orders"]) || [];
+  },
+
+  key(kind, row) {
+    return kind === "production" ? row.order_no : `${row.order_no}|${row.product_code}`;
+  },
+
+  table(kind) {
+    const rows = this.rows(kind);
+    const title = kind === "production" ? "Production orders" : "Sales orders";
+    if (!rows.length) return UI.card({ title, body: `<p class="cell-muted">No open ${title.toLowerCase()}.</p>` });
+    return UI.card({ title, body: `<div class="table-wrap"><table class="data-table" aria-label="${title}">
+      <thead><tr><th scope="col">Order</th><th scope="col">Product</th><th scope="col" class="num">Quantity</th><th scope="col">Needed by</th><th scope="col"><span class="sr-only">Change</span></th></tr></thead>
+      <tbody>${rows.map((row) => `<tr data-dm-order="${escapeHtml(this.key(kind, row))}" data-kind="${kind}">
+        <td>${UI.documentNumber(row.order_no)}${row.customer ? ` <span class="cell-muted">${escapeHtml(row.customer)}</span>` : ""}</td>
+        <td>${escapeHtml(row.product_code)}</td><td class="num">${escapeHtml(row.qty)}</td>
+        <td>${row.need_by ? UI.listDate(row.need_by) : "—"}</td>
+        <td>${row.read_only_reason ? `<span class="cell-muted">${escapeHtml(row.read_only_reason)}</span>`
+          : '<button type="button" class="btn btn-sm" data-dm-change>Change</button>'}</td></tr>`).join("")}</tbody></table></div>` });
+  },
+
+  draw(host) {
+    host.innerHTML = this.table("production") + this.table("sales") + '<div data-dm-order-form></div>';
+    host.querySelectorAll("[data-dm-change]").forEach((button) => button.addEventListener("click", () => {
+      const tr = button.closest("tr");
+      const row = this.rows(tr.dataset.kind).find((entry) => this.key(tr.dataset.kind, entry) === tr.dataset.dmOrder);
+      if (row) this.open(host, tr.dataset.kind, row);
+    }));
+  },
+
+  path(kind, row) {
+    return kind === "production" ? `/api/demand/production-orders/${encodeURIComponent(row.order_no)}`
+      : `/api/demand/sales-orders/${encodeURIComponent(row.order_no)}/${encodeURIComponent(row.product_code)}`;
+  },
+
+  open(host, kind, row) {
+    const box = host.querySelector("[data-dm-order-form]");
+    box.innerHTML = `<form class="card u-stack-sm u-mt-3" data-dm-order-edit>
+      <h2 class="panel-title">Change ${escapeHtml(row.order_no)} · ${escapeHtml(row.product_code)}</h2>
+      <div class="form-grid">
+        <label>Quantity<input name="qty" inputmode="decimal" required value="${escapeHtml(row.qty)}"></label>
+        <label>Needed by<input type="date" name="need_by" value="${escapeHtml(row.need_by || "")}"></label>
+        <label>Reason<input name="reason" required autocomplete="off"></label>
+      </div>
+      <p class="help">The change is applied as if the order were sent again: more buys only the difference, less cuts what the buyer does not have yet and releases stock, and the buyer gets a case for what is already ordered. Zero cancels the order.</p>
+      ${UI.formActions({ primary: '<button type="submit" class="btn btn-primary btn-sm">Save change</button>',
+        secondary: '<button type="button" class="btn btn-sm" data-dm-order-back>Back</button>' })}
+      <div class="field-error" data-dm-order-error role="alert"></div></form>`;
+    const form = box.querySelector("form");
+    form.querySelector("[data-dm-order-back]").addEventListener("click", () => { box.innerHTML = ""; });
+    form.elements.qty.focus();
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const err = form.querySelector("[data-dm-order-error]");
+      err.textContent = "";
+      const button = form.querySelector('button[type="submit"]');
+      button.disabled = true;
+      const res = await API.putJSON(this.path(kind, row), {
+        qty: form.elements.qty.value.trim(), need_by: form.elements.need_by.value || null, reason: form.elements.reason.value.trim(),
+      }).catch(() => ({ ok: false, data: {} }));
+      button.disabled = false;
+      if (!res.ok) {
+        err.textContent = (typeof res.data.detail === "string" && res.data.detail) || "The change could not be saved. Try again.";
+        return;
+      }
+      const made = res.data.material_requests || [];
+      UI.toast(`${row.order_no} changed${made.length ? `; ${made.join(", ")} updated` : ""}. The stock check runs again for what needs more.`, "success");
+      await this.mount(host);
+    });
   },
 };

@@ -18,10 +18,13 @@ from p2p.approvals import budget, system_requests, workflow
 from p2p.approvals import rules as approval_rules
 from p2p.formulas.calendar import IST, business_today
 from p2p.formulas.estimate import line_value
-from p2p.formulas.money import format_inr
-from p2p.platform import audit, numbering, permissions, tasks
+from p2p.formulas.money import format_inr, format_qty
+from p2p.formulas.mrp import offset
+from p2p.formulas.sourcing import pick_contract_price
+from p2p.platform import audit, numbering, permissions, reference, settings, tasks
 from p2p.platform.sod import Actor
 
+MOQ_EXCESS_POLICY = "moq_excess_policy"  # round_up (default): buy the supplier's minimum; ask_buyer: buy the need
 STOCK_SHORTFALL = (
     "r.channel = 'planning' and r.requester is null and exists "
     "(select 1 from material_request_buy b where b.request_no = r.no)"
@@ -157,6 +160,9 @@ class DraftLine:
     est_source: str | None = None  # where the estimate came from (formulas/estimate.py Estimate.source)
     cost_centre_code: str | None = None  # where the money is charged (the requirement's department at its location)
     project_code: str | None = None
+    order_by: date | None = None  # the last day to order it and still have it by need-by (worked out on writing)
+    excess: Decimal = Decimal(0)  # stock unit: what a minimum order or pack buys above the need
+    excess_reason: str | None = None  # 'moq' or 'pack'
 
 
 @dataclass
@@ -233,6 +239,70 @@ def cost_centre(db: Session, department: str | None, location: str | None) -> st
     return str(found) if found else None
 
 
+def rounds_up_moq(db: Session) -> bool:
+    """Whether a planned line is lifted to the supplier's minimum order (`moq_excess_policy` round_up, the default) or
+    drafted at the need with a note for the buyer (ask_buyer)."""
+    return settings.value(db, MOQ_EXCESS_POLICY, "round_up").strip().lower() != "ask_buyer"
+
+
+def minimum_note(moq_qty: Decimal, qty: Decimal, unit: str) -> str:
+    """What a line drafted below the supplier's minimum says, for the buyer to decide."""
+    return (
+        f"supplier minimum order is {format_qty(moq_qty)} {unit} ({format_qty(moq_qty - qty)} more than needed): "
+        "the buyer decides whether to order the minimum"
+    )
+
+
+# ---- when a line must be ordered by -----------------------------------------------------------
+
+
+def lead_days(db: Session, item_code: str, location: str, unit: str | None, qty: Decimal, as_of: date) -> int | None:
+    """The supplier lead time of an item bought at a place: the contract price that applies, when it names one; else
+    the place's override or the item's default lead days. None when nothing says."""
+    from p2p.sourcing.service import contract_options  # noqa: PLC0415 - sourcing reads requests; read it lazily
+
+    contract = pick_contract_price(contract_options(db, item_code, unit, as_of, location), qty)
+    if contract is not None and contract.lead_days is not None:
+        return int(contract.lead_days)
+    found = db.execute(
+        text(
+            "select coalesce(il.lead_days_override, i.default_lead_days) from item i "
+            "left join item_location il on il.item_code = i.code and il.location_code = :l where i.code = :i"
+        ),
+        {"i": item_code, "l": location},
+    ).scalar()
+    return int(found) if found is not None else None
+
+
+def order_by(
+    db: Session, item_code: str, location: str, unit: str | None, qty: Decimal, need_by: date, as_of: date
+) -> tuple[date | None, int | None]:
+    """The last day a line can be ordered and still arrive by its need-by: the need-by less the lead time in working
+    days of the delivery place's calendar (the MRP offset). (None, None) when the item has no lead time."""
+    lead = lead_days(db, item_code, location, unit, qty, as_of)
+    if lead is None:
+        return None, None
+    return offset(need_by, lead, reference.calendar_for_location(db, location)), lead
+
+
+def late_note(order_by_day: date, lead: int, as_of: date) -> str:
+    """What a line says when its order-by day has already passed."""
+    return f"order-by date {order_by_day.isoformat()} already passed ({lead} working days lead time)"
+
+
+def _date_line(db: Session, line: DraftLine, location: str, as_of: date) -> None:
+    """Set the line's order-by day, and flag it in its reason when that day is already past."""
+    if line.order_by is not None or not line.item_code:
+        return
+    line.order_by, lead = order_by(db, line.item_code, location, line.uom, line.qty, line.need_by, as_of)
+    if line.order_by is not None and lead is not None and line.order_by < as_of:
+        line.reason = (
+            f"{line.reason}; {late_note(line.order_by, lead, as_of)}"
+            if line.reason
+            else late_note(line.order_by, lead, as_of)
+        )
+
+
 # ---- routing, writing and submitting ----------------------------------------------------------
 
 
@@ -304,11 +374,13 @@ def write(
         },
     )
     for n, line in enumerate(req.lines, start=1):
+        _date_line(db, line, req.location_code, as_of)
         db.execute(
             text(
                 "insert into request_line (request_no, line_no, item_code, qty, uom, base_qty, est_price, need_by, "
-                "delivery_location, gl_code, category_code, reason, status, stock_qty, est_source, cost_centre_code, project_code) "
-                "values (:no, :n, :item, :qty, :uom, :base, :price, :need, :loc, :gl, :cat, :why, 'open', :stock, :src, :cc, :project)"
+                "delivery_location, gl_code, category_code, reason, status, stock_qty, est_source, cost_centre_code, "
+                "project_code, order_by) values (:no, :n, :item, :qty, :uom, :base, :price, :need, :loc, :gl, :cat, "
+                ":why, 'open', :stock, :src, :cc, :project, :order_by)"
             ),
             {
                 "no": req.no,
@@ -327,6 +399,7 @@ def write(
                 "src": line.est_source,
                 "cc": line.cost_centre_code,
                 "project": line.project_code,
+                "order_by": line.order_by,
             },
         )
     audit.record(

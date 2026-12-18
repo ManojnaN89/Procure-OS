@@ -1,6 +1,8 @@
 # Buyer guide
 
-Start on **Dashboard** for buying work that needs you. Use **Exceptions** for late supply, changed demand and missing supplier replies. Open the case, act on it and use **Close case** when offered.
+Start on **Dashboard** for buying work that needs you. Use **Exceptions** for late supply, changed demand and missing supplier replies. Open the case, act on it and use **Close case** when offered. A changed sales order on an order or RFQ already with a supplier is marked high priority. A subcontracted item is bought from its subcontractor only.
+
+With Autopilot on, demand reaches you already as approved purchase requests: production orders, sales orders, the ERP's MRP results, a person's request and stock at its reorder point each run to approval by themselves, and approved requests are sourced under the buying route. What still waits for you is unchanged: sending RFQs, awards, quotes read from email, and orders above the Autopilot limit or outside the touchless rule.
 
 ## Source an approved request
 
@@ -26,7 +28,7 @@ For period prices, choose **New RFQ**, fill in the period and items, then choose
 ## Suppliers and contracts
 
 - Open **Supplier Management** → **Onboarding** → **Add supplier**. Complete the form and choose **Save draft** or **Register prospect**. Use **Add document** on the supplier record. A different person checks documents and identity.
-- On an RFQ, open **Documents** → **Suppliers asked** and choose **Add supplier**. Suppliers with prices for the items come first, then the others approved for the category, then new suppliers (**Invite**); those that cannot be asked say why. A new supplier's quote can count after an independent identity check. A conditional award waits for supplier activation.
+- On an RFQ, open **Documents** → **Suppliers asked** and choose **Add supplier**. When enough suppliers already have a price on file for a line (at least the minimum quotes), suppliers without one are not asked for that line. Suppliers with prices for the items come first, then the others approved for the category, then new suppliers (**Invite**); those that cannot be asked say why. A new supplier's quote can count after an independent identity check. A conditional award waits for supplier activation.
 - Use **Contracts** → **New contract** and **Add price** for agreed rates. Give prices a start date and confirm where they apply. A different person activates the contract. Use **Market prices** to add or upload market evidence, or **Request review** on a contract.
 - Under **Forward Buys**, open a recommendation and choose **Accept recommendation** or **Reject**. The extra purchase goes for approval.
 

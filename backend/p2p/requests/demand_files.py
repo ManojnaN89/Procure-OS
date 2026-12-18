@@ -54,6 +54,7 @@ class Reference:
     policy: Policy | None = None
     today: date = field(default_factory=business_today)
     late_warning_days: int = 0
+    stock_locations: set[str] = field(default_factory=set)  # the places that hold stock (a sales order ships from one)
 
     @classmethod
     def load(cls, db: Session) -> "Reference":
@@ -92,6 +93,7 @@ class Reference:
             {r[0] for r in catalogue if r[4] == "make"},
             input_policy.load(db),
             late_warning_days=int(settings.number(db, "import_need_by_warning_days", "7")),
+            stock_locations={c for c, is_stock in locations.items() if is_stock},
         )
 
     def location(self, row: dict[str, Any]) -> str | None:
@@ -470,10 +472,11 @@ class ErpPurchaseRequests(DemandFile):
 
 
 class SalesOrders(DemandFile):
-    """Customer orders for finished products: why a production order exists. Kept for reference, not bought from."""
+    """Customer orders for finished products, the main demand: each line is routed by how its product is fulfilled
+    (`item.make_or_buy`, requests/sales_orders.py) into a production order, a purchase or a subcontract order."""
 
     kind = "sales_order"
-    title = "Sales orders (one row per product of an order)"
+    title = "Sales orders (one row per product of an order: made, bought or subcontracted)"
     table = "product_demand"
     columns = (
         ("order_no", "text"),
@@ -481,16 +484,34 @@ class SalesOrders(DemandFile):
         ("product_code", "text"),
         ("qty", "numeric"),
         ("need_date", "date"),
+        ("location_code", "text"),
         ("status", "text"),
     )
-    required = ("order_no", "product_code", "qty", "need_date")
+    required = ("order_no", "product_code", "qty", "need_date", "location_code")
     optional = frozenset({"customer", "status"})
     key = ("kind", "doc_no", "product_code")
-    compared = ("customer", "qty", "need_by", "status")
-    example = ("SO-1001", "Sahyadri Pump Distributors", "FG-01", "60", "2026-12-10", "")
+    compared = ("customer", "qty", "need_by", "location_code", "status")
+    fixed = ("location_code",)
+    example = ("SO-1001", "Sahyadri Pump Distributors", "FG-01", "60", "2026-12-10", "PLT-CKN", "")
+
+    def check(self, row: dict[str, Any], ref: Reference) -> str | None:
+        place = row["location_code"]
+        if place not in ref.locations:
+            return f"Location code '{place}' is not a location of the company."
+        if place not in ref.stock_locations:
+            return f"Location {place} does not hold stock: a sales order ships from a stock location."
+        if status_of(row) != "cancelled" and (reason := ref.check_material({"item_code": row["product_code"]})):
+            return reason.replace("Item code", "Product code")
+        return check_status(row)
 
     def doc(self, row: dict[str, Any]) -> tuple[str, str | None]:
         return row["order_no"], row["product_code"]
+
+    def fixed_reason(self, row: dict[str, Any], changed: list[str]) -> str:
+        return f"{', '.join(changed)} cannot change: cancel {self.label(row)} and send a new order line"
+
+    def reopen_reason(self, row: dict[str, Any]) -> str:
+        return f"{self.label(row)} is cancelled and is not reopened; send a new order number"
 
     def record(self, row: dict[str, Any], ref: Reference) -> dict[str, Any]:
         return {
@@ -501,6 +522,7 @@ class SalesOrders(DemandFile):
             "qty": row["qty"],
             "need_by": row["need_date"],
             "period": None,
+            "location_code": row["location_code"],
             "status": row.get("status"),
         }
 

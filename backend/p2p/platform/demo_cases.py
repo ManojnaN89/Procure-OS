@@ -151,13 +151,21 @@ class _Run:
         return max(material_rules.free_stock(level.on_hand, level.reserved, level.safety_stock), Decimal(0))
 
     def stocked_request(
-        self, lines: list[tuple[str, int]], why: str, *, submit: bool = True, gap: int = 0, requester: str = OPERATIONS
+        self,
+        lines: list[tuple[str, int]],
+        why: str,
+        *,
+        submit: bool = True,
+        gap: int = 0,
+        requester: str = OPERATIONS,
+        on_order: dict[str, int] | None = None,
     ) -> str:
         """A request for stocked items, made the way the people make it: the requester asks Operations (a material
         request and its proposed check), Autopilot or the Manager confirms stock, and the draft request for the rest is
         submitted. `lines` is what is to be bought: the store is asked for that much more than it holds, so its check
-        leaves exactly that to buy. Returns the request number."""
-        wanted = [(code, qty + int(self.free_stock(code))) for code, qty in lines]
+        leaves exactly that to buy; `on_order` is what open orders nobody claimed bring in time, which the check also
+        counts. Returns the request number."""
+        wanted = [(code, qty + int(self.free_stock(code)) + (on_order or {}).get(code, 0)) for code, qty in lines]
         mr = demo.seed_material_request(
             self.db,
             self.login(requester),

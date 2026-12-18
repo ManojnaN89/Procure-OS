@@ -231,10 +231,17 @@ def test_material_only_form_records_demand_and_waits_for_the_manager(
     user_id = users.create_user(slug, email, "synthetic test phrase", "Requester", "Requester")
     shop.execute(
         text("""
-        insert into org_user (code, name, designation, email, active, manager_code, location_code)
-        values ('U-REQ', 'Requester', 'Requester', :email, true, 'U-PM', 'WH-BLR')
+        insert into org_user (code, name, designation, email, active, manager_code, location_code, department_code)
+        values ('U-REQ', 'Requester', 'Requester', :email, true, 'U-PM', 'WH-BLR', 'REQ')
     """),
         {"email": email},
+    )
+    shop.execute(text("insert into department (code, name) values ('REQ', 'Requesters') on conflict (code) do nothing"))
+    shop.execute(
+        text(
+            "insert into cost_centre (code, name, department_code, location_code, active) "
+            "values ('CC-REQ', 'Requesters', 'REQ', 'WH-BLR', true) on conflict (code) do nothing"
+        )
     )
     shop.execute(
         text("""
@@ -299,7 +306,9 @@ def test_material_only_form_records_demand_and_waits_for_the_manager(
     assert case.case == {"need_id": demand["id"], "revision": demand["revision"]}
     assert demand_list.review_state(shop, [mr_no]) == {mr_no: {"state": "held", "decider": "Priya Manager"}}
     # When the manager declines it, then it leaves the list and its requester reads that it was declined
-    manager = shop.execute(text("select assignee from task where id = :i"), {"i": submitted.json()["task_id"]}).scalar_one()
+    manager = shop.execute(
+        text("select assignee from task where id = :i"), {"i": submitted.json()["task_id"]}
+    ).scalar_one()
     app.dependency_overrides[routing.tenant_context] = lambda: routing.TenantContext(slug, manager, "Manager")
     declined = client.post(f"{target}/need-decision", json={**case.case, "decision": "decline", "reason": "Repeat"})
     assert declined.status_code == 200, declined.text

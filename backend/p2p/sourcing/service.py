@@ -950,14 +950,19 @@ def _asked_lines(
     db: Session, pool: list[Invitee], invited: int, group: list[tuple[dict[str, Any], LineOutcome]], min_quotes: int
 ) -> list[Invitee]:
     """The suppliers asked and the RFQ lines each is asked for (line_scope): only the items it can supply, every line
-    when it has no record for any. Lines are numbered as `write_rfq` numbers them; an MRP share counts as a record."""
+    when it has no record for any, and not a line enough suppliers already have a price for when it has none. Lines
+    are numbered as `write_rfq` numbers them; an MRP share counts as a record and a price."""
     numbered = [(n, line["item_code"]) for n, (line, _) in enumerate(group, start=1)]
     records = scope.can_supply(db, [s.code for s in pool], numbered)
+    priced = scope.priced(db, [s.code for s in pool], numbered)
     for n, (_, outcome) in enumerate(group, start=1):
         for part in (outcome.supplier_allocation or {}).get("parts", []):
-            if part["supplier_code"] in records:
+            if part["supplier_code"] in records:  # an MRP share is a record and a price on file: never left out
                 records[part["supplier_code"]] |= {n}
-    chosen = line_scope([n for n, _ in numbered], [(s.code, records[s.code]) for s in pool], invited, min_quotes)
+                priced[part["supplier_code"]] |= {n}
+    chosen = line_scope(
+        [n for n, _ in numbered], [(s.code, records[s.code]) for s in pool], invited, min_quotes, priced
+    )
     by_code = {s.code: s for s in pool}
     return [replace(by_code[code], line_nos=nos) for code, nos in chosen.items()]
 

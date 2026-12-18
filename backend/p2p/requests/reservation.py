@@ -306,7 +306,8 @@ def reserve(
     updated in place (set aside, still coming). The caller commits, then calls `settle`. `caps` limits what one line may
     take (a storekeeper corrected the shelf downwards). Returns what each line took now, and the request lines cut."""
     ids = [r["id"] for r in rows]
-    dated = supply_dates.cover_by_date(db, [r for r in rows if r.get("basis") != "net"], today)
+    # stock comes first: an order nobody bought for is counted only for what stock leaves short (supply_dates)
+    dated = supply_dates.cover_by_date(db, [r for r in rows if r.get("basis") != "net"], today, free_orders=False)
     open_cover: dict[int, Decimal] = {
         int(r[0]): Decimal(r[1]) for r in db.execute(text(_OPEN_COVER), {"ids": ids, "live": list(LIVE_REQUEST)})
     }

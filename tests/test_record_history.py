@@ -24,6 +24,7 @@ from test_stock_check_d5 import NEED, tenant, world  # noqa: F401 - fixtures
 from test_stock_check_d5 import _id as _check_id
 from test_supplier_returns import _blocked
 
+from p2p.approvals.workflow import org_code_of
 from p2p.invoices import runs
 from p2p.main import app
 from p2p.masters import suppliers
@@ -305,6 +306,18 @@ def test_purchase_request_history_is_oldest_first_and_refused_without_the_permis
     shop.commit()
     logins = _logins(shop)
     slug = shop.info["slug"]
+    # a person's request needs a cost centre to charge: one for the keeper's department at the place
+    department = shop.execute(
+        text("select department_code from org_user where code = :c"), {"c": org_code_of(shop, logins["keeper"])}
+    ).scalar()
+    shop.execute(
+        text(
+            "insert into cost_centre (code, name, department_code, location_code, active) "
+            "values ('CC-KEEP', 'Keeper', :d, 'WH-BLR', true) on conflict (code) do nothing"
+        ),
+        {"d": department},
+    )
+    shop.commit()
     headers = _headers(slug, logins["keeper"], "Requester")
     made = client.post(
         "/api/requisitions",

@@ -36,6 +36,7 @@ from p2p.platform.company_state import StateError
 from p2p.platform.contract_link_api import router as contract_link_router
 from p2p.platform.cost_recipe_api import router as cost_recipe_router
 from p2p.platform.demand_api import router as demand_router
+from p2p.platform.demand_edit_api import router as demand_edit_router
 from p2p.platform.dev_switch import MarkSwitchedRequests
 from p2p.platform.dev_switch import router as dev_switch_router
 from p2p.platform.email_inbox_api import router as email_inbox_router
@@ -141,6 +142,7 @@ app.include_router(files_router)
 app.include_router(email_inbox_router)
 app.include_router(export_router)
 app.include_router(demand_router)
+app.include_router(demand_edit_router)
 app.include_router(erp_router)
 app.include_router(material_router)
 app.include_router(store_router)

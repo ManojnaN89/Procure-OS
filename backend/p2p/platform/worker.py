@@ -68,6 +68,7 @@ def load_handlers() -> None:
         reading,  # reads invoice mails into drafts
         rematch_jobs,  # the nightly check of held invoices
     )
+    from p2p.mrp import jobs as mrp_jobs  # noqa: F401, PLC0415 - the daily MRP sweep
     from p2p.orders import closure  # noqa: F401, PLC0415 - the daily order closure check
     from p2p.orders import jobs as order_jobs  # noqa: F401, PLC0415
     from p2p.platform import (  # noqa: F401, PLC0415

@@ -137,8 +137,16 @@ def _check_item(r: dict[str, Any]) -> str | None:
     """The ERP's own item fields (0214). A file that does not carry them says nothing: the item is bought and the rest
     stays empty, so the datasets written before they existed still load."""
     r["make_or_buy"] = r.get("make_or_buy") or "buy"
-    if r["make_or_buy"] not in ("make", "buy"):
-        return f"Make or buy must be Make or Buy. The file has '{r['make_or_buy']}'."
+    if r["make_or_buy"] not in ("make", "buy", "subcontract"):
+        return f"Make or buy must be Make, Buy or Subcontract. The file has '{r['make_or_buy']}'."
+    if r["make_or_buy"] == "subcontract" and not r.get("subcontractor_code"):
+        return "A subcontract item needs its subcontractor: fill in Subcontractor code with the supplier who makes it."
+    if r["make_or_buy"] != "subcontract" and (
+        r.get("subcontractor_code") or r.get("subcontract_lead_days") is not None
+    ):
+        return "Subcontractor code and subcontract lead days are only for a subcontract item."
+    if r.get("subcontract_lead_days") is not None and r["subcontract_lead_days"] < 0:
+        return "Subcontract lead days must be zero or more."
     if r.get("kind") and r["kind"] not in {"goods", "service"}:
         return f"Item kind '{r['kind']}' must be Goods or Service."
     for col in ("low_level_code", "lot_size_min", "moq", "standard_price"):
@@ -957,6 +965,9 @@ def _accept(
             if bad_ref:
                 report.rejected.append(Problem(spec.name, line, bad_ref))
                 continue
+            if spec.name == "item" and (reason := _check_subcontractor(db, row, parsed, first=company is None)):
+                report.rejected.append(Problem(spec.name, line, reason))
+                continue
             if company and (reason := upsert.refusal(db, spec, row, company, parsed)):
                 report.rejected.append(Problem(spec.name, line, reason))
                 continue
@@ -973,6 +984,23 @@ def _accept(
             values = [r for _, r in rows] + outside[spec.name]
             keys[spec.name][col] = {r[col] for r in values if r.get(col) is not None}
     return accepted
+
+
+def _check_subcontractor(db: Session, row: dict[str, Any], parsed: dict[str, Lines], *, first: bool) -> str | None:
+    """A subcontract item's maker is an active supplier: the company's, or on a first import one active in this file."""
+    code = row.get("subcontractor_code")
+    if not code:
+        return None
+    status = db.execute(text("select status from supplier where code = :c"), {"c": code}).scalar()
+    if status is None and first:
+        status = next(
+            (r.get("status") or "active" for _, r in parsed.get("supplier", []) if r.get("code") == code), None
+        )
+    if status is None:
+        return f"Subcontractor code '{code}' is not a supplier of the company."
+    if status != "active":
+        return f"Subcontractor {code} is {status}: a subcontract item needs an active supplier."
+    return None
 
 
 def _item_rules(db: Session, policy: quantities.Policy, today: date) -> tuple[set[str], list[Decimal], int]:
@@ -1011,14 +1039,20 @@ def _replace(db: Session, accepted: dict[str, Lines]) -> None:
     for spec in reversed(TABLES):
         if spec.name in accepted:
             db.execute(text(f"delete from {spec.name}"))  # noqa: S608 - table names come from the schema file
+    makers: list[dict[str, Any]] = []  # a subcontract item names a supplier, loaded after the items
     for spec in TABLES:
         rows = [r for _, r in accepted.get(spec.name, [])]
+        if spec.name == "item":
+            makers = [{"c": r["code"], "s": r["subcontractor_code"]} for r in rows if r.get("subcontractor_code")]
+            rows = [{**r, "subcontractor_code": None} for r in rows]
         if rows:
             cols = [c for c, _ in spec.columns]
             db.execute(
                 text(f"insert into {spec.name} ({', '.join(cols)}) values ({', '.join(':' + c for c in cols)})"),  # noqa: S608
                 rows,
             )
+    if makers:
+        db.execute(text("update item set subcontractor_code = :s where code = :c"), makers)
     _close_tolerance_versions(db)
 
 

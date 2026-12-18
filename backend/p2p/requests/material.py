@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session
 from p2p.formulas import material as rules
 from p2p.formulas.calendar import business_now, business_today
 from p2p.formulas.money import format_qty, round_money
-from p2p.formulas.replenishment import purchase_quantity
+from p2p.formulas.replenishment import size_purchase
 from p2p.formulas.words import count
 from p2p.platform import audit, input_policy, numbering, settings, tenants
 from p2p.platform.sod import Actor, user
@@ -47,6 +47,7 @@ from p2p.requests import (
 
 log = logging.getLogger(__name__)
 QTY = Decimal("0.0001")
+ZERO = Decimal(0)
 BuyLink = tuple[int, Decimal]
 # The minimum lot an MRP line's top-up reaches: the part of the planned lot no production order asked for, on a line the
 # item's minimum lot sized (the figure the run used). `q` is the line's material_requirement; null for every other line.
@@ -78,8 +79,9 @@ def make_requests(
 ) -> list[str]:
     """A material request for every open production order (joiner plan of a department, MRP plan at a location) whose
     lines have none yet; lines loaded later are added to its open material request, or make a new one when it is issued
-    or cancelled. An MRP plan's request is numbered `<plan>/<location>` and has no product. Only a `stock` requirement asks
-    the store: a non-stock, service or replenishment one is met by the order raised for it and never becomes a line here.
+    or cancelled. An MRP plan's request is numbered `<plan>/<location>` and has no product. Only an open requirement asks
+    the store (`stock`, or a sales order's bought or subcontracted product); a non-stock, service or replenishment one
+    recorded `raised` is met by the order raised for it and never becomes a line here.
     Returns the numbers made or added to. Commits."""
     today = today or business_today()
     rows = db.execute(
@@ -93,7 +95,9 @@ def make_requests(
             "as product_code, coalesce(p.need_by, r.need_by) as order_need_by, i.base_uom "
             "from material_requirement r left join production_order p on p.id = r.production_order_id "
             "join item i on i.code = r.item_code "
-            "where r.status = 'open' and coalesce(p.status, 'open') = 'open' and r.requirement_kind = 'stock' "
+            # an open requirement asks the store; a sales order's bought or subcontracted product is netted the same way
+            "where r.status = 'open' and coalesce(p.status, 'open') = 'open' "
+            "and r.requirement_kind in ('stock', 'non_stock', 'subcontract') "
             "and (cast(:run as bigint) is null or r.mrp_run_id = :run) "
             "and not exists (select 1 from material_request_line l where l.requirement_id = r.id) "
             "order by coalesce(p.need_by, r.need_by), order_no, r.id"
@@ -250,10 +254,13 @@ def _shortfall_request(
     requester: str | None,
     *,
     allow_unpriced: bool = False,
+    safety_short: dict[int, Decimal] | None = None,
 ) -> list[list[BuyLink]]:
     """The draft purchase request for what a material request lacks (in memory), and per line the material request
     line it buys for and how much of it. Items with no price at all are left out and listed, unless a person asked for
-    the purchase (`allow_unpriced`): then the line is written with no estimate and the approver sees that."""
+    the purchase (`allow_unpriced`): then the line is written with no estimate and the approver sees that. A line is
+    lifted to the supplier's minimum order, recording the excess, unless the company asks the buyer (`moq_excess_policy`);
+    `safety_short` is what of each line's shortage only the safety stock causes, which its reason says (B7)."""
     info = drafts.item_info(db, [ln["item_code"] for ln, _ in short])
     # the account each material request was raised for (a person's manual request names one); else the department's
     accounts = {
@@ -271,6 +278,7 @@ def _shortfall_request(
     lines: list[drafts.DraftLine] = []
     links: list[list[BuyLink]] = []
     policy = input_policy.load(db)
+    round_up = drafts.rounds_up_moq(db)
     for group in groups.values():
         ln = group[0][0]
         qty_short = sum((qty for _, qty in group), Decimal(0))
@@ -278,13 +286,15 @@ def _shortfall_request(
         item = info[ln["item_code"]]
         mr_cost_centre, mr_gl = accounts.get(ln["mr_no"], (None, None))
         unit, factor = drafts.purchase_unit(item)
-        qty = purchase_quantity(
+        sized = size_purchase(
             qty_short,
             base_per_purchase_unit=factor,
             moq=Decimal(item["moq"] or 0),
             whole=policy.whole(item["base_uom"], item["attributes"]),
             whole_purchase=policy.whole(unit),
+            round_up_moq=round_up,
         )
+        qty = sized.qty
         estimate = estimates.for_item(
             db, ln["item_code"], unit, qty, as_of, item["standard_price"], ln["location_code"]
         )
@@ -307,10 +317,12 @@ def _shortfall_request(
                 value=round_money(qty * price) if price is not None else Decimal(0),
                 need_by=ln["need_by"],
                 gl_code=mr_gl or (str(item["gl"]) if item["gl"] is not None else None),
-                reason=(
-                    f"Short for {_for(ln)}: needs {format_qty(need)} {ln['uom']}, "
-                    f"{format_qty(need - qty_short)} covered"
-                ),
+                reason=_short_reason(
+                    ln, need, qty_short, sum(((safety_short or {}).get(src["id"], ZERO) for src, _ in group), ZERO)
+                )
+                + (f"; {drafts.minimum_note(sized.moq_qty, qty, unit)}" if sized.moq_qty > qty else ""),
+                excess=sized.excess,
+                excess_reason=sized.reason,
                 category_code=item["category_code"],
                 project_code=ln.get("project_code"),
                 est_source=estimate.source if estimate else None,
@@ -332,6 +344,37 @@ def _shortfall_request(
         )
         drafts.route(db, checked.request, as_of)
     return links
+
+
+def _short_reason(ln: dict[str, Any], need: Decimal, short: Decimal, by_safety: Decimal) -> str:
+    """Why a line is bought, in words; a shortage that only the safety stock causes says so (B7): the store check keeps
+    the safety stock on the shelf, so stock there below it does not cover the need."""
+    words = f"Short for {_for(ln)}: needs {format_qty(need)} {ln['uom']}, {format_qty(need - short)} covered"
+    held = min(by_safety, short)
+    if held <= 0:
+        return words
+    if held >= short:
+        return f"{words}; short only because {format_qty(held)} {ln['uom']} is kept as safety stock"
+    return f"{words}; {format_qty(held)} {ln['uom']} of it because of the safety stock"
+
+
+def _safety_short(db: Session, short: dict[str, list[tuple[dict[str, Any], Decimal]]]) -> dict[int, Decimal]:
+    """Per short line, what of its shortage stock held back only as safety stock would cover, shared earliest need-by
+    first among the lines of each place (after this check set stock aside)."""
+    lines = sorted((ln for group in short.values() for ln in group), key=lambda x: (x[0]["need_by"], x[0]["id"]))
+    places = sorted({(ln["item_code"], ln["location_code"]) for ln, _ in lines})
+    if not places:
+        return {}
+    safety = reservation.safety_stock(db, places)
+    held = {p: rules.safety_held(f, safety.get(p)) for p, f in reservation.free_by_place(db, places).items()}
+    out: dict[int, Decimal] = {}
+    for ln, lacking in lines:
+        place = (ln["item_code"], ln["location_code"])
+        take = min(lacking, held.get(place, ZERO))
+        if take > 0:
+            out[ln["id"]] = take
+            held[place] -= take
+    return out
 
 
 def _combine(
@@ -436,6 +479,7 @@ def _reserve_and_buy(
         lacking = rules.still_short(r["need_qty"], r["issued_qty"], r["reserved_qty"], coming)
         if lacking and not (automatic and r["id"] in rejected):
             short.setdefault(r["mr_no"], []).append((r, lacking))
+    safety_short = _safety_short(db, short)
     department = drafts.planning_department(db)
     window = combining.window_days(db, as_of)
     safety = reservation.safety_stock(db, sorted({(r["item_code"], r["location_code"]) for r in rows}))
@@ -445,8 +489,15 @@ def _reserve_and_buy(
         dept = checked.department or department
         links = (
             _shortfall_request(
-                db, checked, short[mr_no], as_of, dept, submitting_requester, allow_unpriced=allow_unpriced
-            )
+                db,
+                checked,
+                short[mr_no],
+                as_of,
+                dept,
+                submitting_requester,
+                allow_unpriced=allow_unpriced,
+                safety_short=safety_short,
+            )  # fmt: skip
             if mr_no in short
             else []
         )
@@ -480,6 +531,8 @@ def _reserve_and_buy(
                     for line_id, qty in sources
                 ],
             )
+            for n, bought in enumerate(checked.request.lines, start=1):
+                combining.record_excess(db, no, n, bought.excess, bought.excess_reason)
             written[no] = checked.request
         added = {line_id: qty for sources in links for line_id, qty in sources} | checked.joined
         for line in checked.lines:

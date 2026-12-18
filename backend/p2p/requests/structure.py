@@ -294,8 +294,11 @@ def form_cost_centres(db: Session, user_id: int, department: str | None) -> list
     return centres
 
 
-def form_cost_centre(centres: list[dict[str, Any]], place: str, chosen: str | None) -> str | None:
-    """Use the chosen centre, or prefer the department's centre at the delivery place."""
+def form_cost_centre(
+    centres: list[dict[str, Any]], place: str, chosen: str | None, *, required: bool = False
+) -> str | None:
+    """Use the chosen centre, or prefer the department's centre at the delivery place. A person's request whose lines
+    no project or split charges (`required`) is refused when no cost centre can be found."""
     if chosen:
         if any(row["code"] == chosen for row in centres):
             return chosen
@@ -303,6 +306,8 @@ def form_cost_centre(centres: list[dict[str, Any]], place: str, chosen: str | No
             f"There is no active cost centre {chosen} that you can use in your department. Choose one from the list."
         )
     default = next((row for row in centres if row["location_code"] == place), centres[0] if centres else None)
+    if default is None and required:
+        raise StructureError("Choose a cost centre: your department has none you can charge this request to.")
     return str(default["code"]) if default else None
 
 
