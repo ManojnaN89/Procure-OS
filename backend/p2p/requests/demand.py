@@ -63,6 +63,7 @@ class DemandReport(ImportReport):
     mappings: dict[str, int] = field(default_factory=dict)  # kind -> column mapping version used (0: our template)
     column_matches: dict[str, FileColumns] = field(default_factory=dict)
     import_id: int | None = None
+    mrp_queued: bool = False
     material_requests: list[str] = field(default_factory=list)  # made or added to for the production orders loaded
     changed: dict[str, int] = field(default_factory=dict)  # kind -> rows that changed what was loaded
     changes: list[Change] = field(default_factory=list)
@@ -407,7 +408,7 @@ def import_demand(
             )
         # under Autopilot, the orders MRP plans here are planned and released by themselves (requests/autoflow.py)
         changed = sorted({c.doc_no for c in report.changes if c.kind in PLANNED_KINDS})
-        autoflow.after_import(db, tenant, import_id, changed)
+        report.mrp_queued = autoflow.after_import(db, tenant, import_id, changed)
     report.seconds = round(time.monotonic() - started, 2)
     return report
 

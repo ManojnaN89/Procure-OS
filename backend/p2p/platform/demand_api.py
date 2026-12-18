@@ -183,6 +183,7 @@ async def import_file(
         "already_loaded": report.already_loaded,
         "skipped_rows": report.skipped_rows,
         "mapping_version": report.mappings.get(kind, 0),
+        "mrp_queued": report.mrp_queued,
         "column_matching": matching.view() if matching else None,
         "material_requests": report.material_requests,
         "changes": [c.view() for c in report.changes],
